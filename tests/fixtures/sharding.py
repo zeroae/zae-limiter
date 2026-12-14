@@ -48,6 +48,24 @@ def mark_wcu_hot(repo, entity_id, resource, shard_id) -> None:
     )
 
 
+def treat_wcu_as_hot(monkeypatch, repo, entity_id) -> None:
+    """Report every shard of ``entity_id`` as measured hot, for the whole test (#848).
+
+    For a test that models a hot partition by slowing ``wcu``'s refill rather
+    than by writing at a hot rate, over more requests than one
+    ``mark_wcu_hot`` lasts. Only a shard whose ``wcu`` is already short asks
+    (``RateLimiter._wcu_shard_is_hot``), so a shard with a stock refill is not
+    affected.
+    """
+    images = repo._fill_images
+    measured = images.is_wcu_hot
+
+    def is_wcu_hot(key, tc_milli):
+        return key[1] == entity_id or measured(key, tc_milli)
+
+    monkeypatch.setattr(images, "is_wcu_hot", is_wcu_hot)
+
+
 async def drain_wcu(repo, entity_id, shard_id, resource=RESOURCE):
     """Spend a shard's whole ``wcu`` allowance, and slow its refill so it sticks.
 
