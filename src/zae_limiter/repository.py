@@ -274,6 +274,12 @@ def _stamped_pgen(item: dict[str, Any]) -> int | None:
     return None if raw is None else int(raw)
 
 
+def _stamped_sgen(item: dict[str, Any]) -> int:
+    """The bucket generation an item carries (ADR-157); 0, the oldest, if none."""
+    raw = item.get(schema.BUCKET_FIELD_SGEN, {}).get("N")
+    return 0 if raw is None else int(raw)
+
+
 def _stamped_pinc(item: dict[str, Any]) -> str | None:
     """The entity incarnation a bucket item carries (ADR-150), or None if none."""
     raw = item.get(schema.BUCKET_FIELD_PINC, {}).get("S")
@@ -543,6 +549,8 @@ class Repository:
         # neither moves the cached owner nor teaches `_cascade_cache`. Kept
         # apart so `_entity_cache` keeps its shape. Shared with every scope.
         self._owner_stamp_cache: dict[tuple[str, str], tuple[str | None, int]] = {}
+        # Newest bucket generation seen per (namespace, entity, resource), ADR-157.
+        self._bucket_generations: dict[tuple[str, str, str], int] = {}
         # The last bucket state seen per (namespace, entity, resource, shard),
         # used only to reject a request that cannot fit without a DynamoDB
         # call (ADR-147, #695). Shared with every namespace() scope.
@@ -918,6 +926,7 @@ class Repository:
         scoped._bypass_cache = self._bypass_cache
         scoped._stamp_ttl_seconds = self._stamp_ttl_seconds
         scoped._owner_stamp_cache = self._owner_stamp_cache
+        scoped._bucket_generations = self._bucket_generations
         scoped._rejection_cache = self._rejection_cache
         scoped._fill_images = self._fill_images
         scoped._namespace_cache = self._namespace_cache
@@ -3565,6 +3574,22 @@ class Repository:
             }
         return {"ConditionCheck": check}
 
+    def create_generation(
+        self, entity_id: str, resource: str, shard_id: int, now_ms: int, *, created_empty: bool
+    ) -> int | None:
+        """The bucket generation a shard create stamps (ADR-157), or None for none.
+
+        A shard 0 that starts a bucket (created full: no other shard exists)
+        opens a generation at ``now_ms``. Any other shard joins the generation
+        this process knows for the bucket; a shard 0 created beside siblings
+        stamps none, which reads as generation 0, so it can never make clients
+        forget the siblings' count (it inherits theirs in a later change).
+        """
+        if shard_id == 0 and not created_empty:
+            return now_ms
+        known = self._bucket_generations.get((self._namespace_id, entity_id, resource), 0)
+        return known if known > 0 else None
+
     def build_composite_create(
         self,
         entity_id: str,
@@ -3581,6 +3606,7 @@ class Repository:
         bypass_until_ms: int | None = None,
         pgen: int | None = None,
         pinc: str | None = None,
+        sgen: int | None = None,
     ) -> dict[str, Any]:
         """Build a PutItem for creating a new composite bucket.
 
@@ -3639,6 +3665,8 @@ class Repository:
             item[schema.BUCKET_FIELD_PGEN] = {"N": str(pgen)}
         if pinc is not None:
             item[schema.BUCKET_FIELD_PINC] = {"S": pinc}
+        if sgen is not None:
+            item[schema.BUCKET_FIELD_SGEN] = {"N": str(sgen)}
         # Only add TTL if specified (None means no TTL for entity-level config)
         if ttl_seconds is not None:
             item["ttl"] = {"N": str(schema.calculate_ttl(now_ms, ttl_seconds))}
@@ -5065,7 +5093,12 @@ class Repository:
                     # acquire(parent) would silently stop debiting the
                     # grandparent (the cache has no TTL). Without meta this
                     # still grows the count on an entry that already exists.
-                    self._learn_shard_count(parent_id_cached, resource, parent_result.shard_count)
+                    self._learn_shard_count(
+                        parent_id_cached,
+                        resource,
+                        parent_result.shard_count,
+                        sgen=parent_result.sgen,
+                    )
                 if child_result.success:
                     self._learn_shard_count(
                         entity_id,
@@ -5074,6 +5107,7 @@ class Repository:
                         meta=(child_result.cascade, child_result.parent_id),
                         pgen=child_result.pgen,
                         pinc=child_result.pinc,
+                        sgen=child_result.sgen,
                     )
                 if self._stamp_is_outdated(entity_id, child_result.pinc, child_result.pgen):
                     # A shard the move's fan-out has not reached yet (ADR-150):
@@ -5123,6 +5157,7 @@ class Repository:
                 meta=(result.cascade, result.parent_id),
                 pgen=result.pgen,
                 pinc=result.pinc,
+                sgen=result.sgen,
             )
         if cache_entry is not None and self._stamp_is_outdated(entity_id, result.pinc, result.pgen):
             # An older stamp than the cache's (ADR-150): the cached owner is
@@ -5501,6 +5536,7 @@ class Repository:
                 bypassed=bypassed,
                 pgen=_stamped_pgen(item),
                 pinc=_stamped_pinc(item),
+                sgen=_stamped_sgen(item),
             )
 
         except ClientError as e:
@@ -5541,6 +5577,7 @@ class Repository:
                         meta=(old_cascade, old_parent_id),
                         pgen=old_pgen,
                         pinc=old_pinc,
+                        sgen=_stamped_sgen(old_item),
                     )
 
                     # Disabled wins over every other classification: retrying on
@@ -5734,6 +5771,7 @@ class Repository:
             bypassed=bypassed,
             pgen=_stamped_pgen(item),
             pinc=_stamped_pinc(item),
+            sgen=_stamped_sgen(item),
         )
         if success:
             result.buckets = states
@@ -5769,6 +5807,7 @@ class Repository:
             meta=(item.get("cascade", {}).get("BOOL", False), item.get("parent_id", {}).get("S")),
             pgen=_stamped_pgen(item),
             pinc=_stamped_pinc(item),
+            sgen=_stamped_sgen(item),
         )
 
     async def _speculative_consume_fill(
@@ -6705,6 +6744,7 @@ class Repository:
         meta: tuple[bool, str | None] | None = None,
         pgen: int | None = None,
         pinc: str | None = None,
+        sgen: int | None = None,
     ) -> int:
         """Record an observed shard_count in the entity cache, monotonically.
 
@@ -6721,10 +6761,28 @@ class Repository:
         reached) leaves the cached owner alone and teaches no policy; any
         other stamp with a generation becomes the newest seen.
 
+        ``sgen`` is the bucket generation the same item carries (ADR-157; 0 for
+        an item with none), or None when the caller has no item. Within one
+        generation the count is monotonic as above. A **newer** generation
+        replaces the cached count, which may go down, and forgets this bucket's
+        rejection and fill-instant images (they describe shards that may no
+        longer exist); an **older** one is ignored, so a shard a collapse has
+        not yet deleted cannot put the old count back.
+
         Returns:
             The count now cached (``observed`` when nothing was cached).
         """
         cache_key = (self._namespace_id, entity_id)
+        replace = False
+        if sgen is not None:
+            gen_key = (self._namespace_id, entity_id, resource)
+            known = self._bucket_generations.get(gen_key)
+            if known is None or sgen > known:
+                replace = known is not None
+                self._bucket_generations[gen_key] = sgen
+            elif sgen < known:
+                entry = self._entity_cache.get(cache_key)
+                return entry[2].get(resource, 1) if entry is not None else 1
         if meta is not None and pgen is not None:
             if self._stamp_is_outdated(entity_id, pinc, pgen):
                 meta = None
@@ -6739,7 +6797,12 @@ class Repository:
         else:
             cascade, parent_id = meta if meta is not None else (entry[0], entry[1])
             shards = dict(entry[2])
-        count = max(observed, shards.get(resource, 1))
+        if replace:
+            count = observed
+            self._rejection_cache.forget_bucket(self._namespace_id, entity_id, resource)
+            self._fill_images.forget_bucket(self._namespace_id, entity_id, resource)
+        else:
+            count = max(observed, shards.get(resource, 1))
         shards[resource] = count
         self._entity_cache[cache_key] = (cascade, parent_id, shards)
         if meta is not None and (meta[1] is not None or pgen is not None):

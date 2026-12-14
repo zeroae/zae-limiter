@@ -1059,6 +1059,9 @@ class SyncLease:
                         else None,
                         pgen=owner_entry._parent_generation if owner_entry is not None else None,
                         pinc=owner_entry._parent_incarnation if owner_entry is not None else None,
+                        **_generation_kwargs(
+                            repo, entity_id, resource, shard_id, now_ms, first_entry
+                        ),
                     )
                 )
                 created = items[-1].get("Put") if isinstance(items[-1], dict) else None
@@ -2438,6 +2441,23 @@ def _expressed(group_entries: list[LeaseEntry]) -> tuple[int, int | None]:
         (e.state.stored_expressed_ms for e in group_entries if e.state.stored_vu_read), None
     )
     return (stamped, read)
+
+
+def _generation_kwargs(
+    repo: Any, entity_id: str, resource: str, shard_id: int, now_ms: int, first_entry: LeaseEntry
+) -> dict[str, int]:
+    """The ``sgen`` keyword for a shard create (ADR-157), empty when there is none.
+
+    Asked of the repository only when it offers ``create_generation``: a
+    backend without it stamps no generation, which reads as generation 0.
+    """
+    decide = getattr(repo, "create_generation", None)
+    sgen = (
+        decide(entity_id, resource, shard_id, now_ms, created_empty=first_entry._created_empty)
+        if decide is not None
+        else None
+    )
+    return {} if sgen is None else {"sgen": sgen}
 
 
 def _bypass_deadline(group: list[LeaseEntry], now_ms: int, repo: Any) -> int:

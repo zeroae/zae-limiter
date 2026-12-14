@@ -131,6 +131,7 @@ class SpeculativeResult:
     bypassed: bool = False
     pgen: int | None = None
     pinc: str | None = None
+    sgen: int | None = None
     debited_parent_id: str | None = None
 
     @property
@@ -680,6 +681,7 @@ class SyncRepositoryProtocol(Protocol):
         bypass_until_ms: int | None = None,
         pgen: int | None = None,
         pinc: str | None = None,
+        sgen: int | None = None,
     ) -> dict[str, Any]:
         """Build a PutItem for creating a new composite bucket.
 
@@ -695,6 +697,9 @@ class SyncRepositoryProtocol(Protocol):
             rf_ms: The ``rf`` to stamp, or None for ``now_ms`` (ADR-140)
             bypass_until_ms: The ``bypass`` stamp's deadline for a bucket
                 created under bypass (#311, ADR-151), or None to stamp none
+            sgen: The bucket generation to stamp (ADR-157), or None to stamp
+                none (the item then reads as generation 0). A custom backend
+                must accept this keyword (v0.19.0).
             pgen: The owner's parent generation read with ``cascade`` /
                 ``parent_id`` (ADR-150), or None to stamp none
             pinc: The owner's incarnation read with ``pgen``, or None

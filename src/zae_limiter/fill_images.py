@@ -79,6 +79,11 @@ class FillImageCache:
     def forget(self, key: _Key) -> None:
         self._images.pop(key, None)
 
+    def forget_bucket(self, namespace_id: str, entity_id: str, resource: str) -> None:
+        """Drop every shard image of a bucket: a newer generation replaced them (ADR-157)."""
+        for key in [k for k in list(self._images) if k[:3] == (namespace_id, entity_id, resource)]:
+            self._images.pop(key, None)
+
     def observe(self, key: _Key, limit_name: str, not_full: bool) -> None:
         """Fold one finding, "the bucket was not full", into the limit's estimate."""
         image = self._images.get(key)

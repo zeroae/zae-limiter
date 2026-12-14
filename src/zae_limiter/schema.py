@@ -371,6 +371,13 @@ CONFIG_FIELD_CASCADE = "cascade"
 ENTITY_FIELD_PGEN = "pgen"
 BUCKET_FIELD_PGEN = "pgen"
 
+# Bucket generation (ADR-157, #747): an epoch-ms stamp, written on shard 0 when
+# a bucket is created or collapsed and copied onto every shard created beside
+# it. Absent reads as 0, the oldest. A client replaces its cached shard count
+# only on reading a newer generation; within one generation the count stays
+# monotonic.
+BUCKET_FIELD_SGEN = "sgen"
+
 # Incarnation (ADR-150). A random token `create_entity` writes on META, and
 # every owner stamp copies onto the bucket beside `pgen`. A generation is only
 # comparable within one incarnation: a bucket outliving its entity can carry a
