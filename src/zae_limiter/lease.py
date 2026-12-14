@@ -648,6 +648,18 @@ class OwnerStampLostError(RateLimitExceeded):
     """
 
 
+class ShardGuardLostError(OwnerStampLostError):
+    """A shard N>0 create was cancelled by its guard on shard 0 (ADR-157).
+
+    Shard 0 no longer holds a count above N at the generation the creator
+    knew: a collapse landed, shard 0 was re-created, or a raise is live.
+    Nothing was written. The cached count and generation were already
+    replaced from a strongly consistent read of shard 0, so the acquire
+    re-plans once on a shard drawn from them (`RateLimiter._slow_acquire`);
+    a second loss stands as the contended 429, which only under-admits.
+    """
+
+
 def _mark_granted(entry: LeaseEntry) -> None:
     """Record a quota reset or roll applied at commit time (ADR-145 I3).
 
@@ -1704,6 +1716,14 @@ class Lease:
         meta_checks = _meta_checks(repo, list(groups.items()), self.entries, now_ms)
         first_check = len(items)
         items += meta_checks
+        # ADR-157: a created shard N>0 also checks shard 0 still holds a count
+        # above N at the generation this process knows, so a collapse cannot be
+        # undone by a stale create. Where shard 0 is already in this
+        # transaction (the donor of a quota move) the terms join that write's
+        # own condition: a transaction may touch an item once.
+        shard_guards, merged_guards = _shard_guards(repo, list(groups.items()), now_ms, items)
+        first_guard = len(items)
+        items += shard_guards
 
         # Every send of this transaction goes through `_send_commit`, which
         # retries a TransactionConflict (Issue #332) and turns sustained
@@ -1716,6 +1736,14 @@ class Lease:
             # whole transaction rolled back, so the caller re-plans from a
             # strongly consistent read (ADR-150).
             raise _owner_stamp_lost(self.entries, now_ms) from condition_exc
+
+        if condition_failed and _meta_check_failed(condition_exc, first_guard, len(shard_guards)):
+            # Shard 0 no longer says what this create was planned from
+            # (ADR-157). Learn what it says now before the caller re-plans.
+            guard_repo: Any = repo
+            for guarded_entity, guarded_resource in sorted(set(_guarded_pairs(shard_guards))):
+                await guard_repo.refresh_bucket_generation(guarded_entity, guarded_resource)
+            raise _shard_guard_lost(self.entries, now_ms) from condition_exc
 
         if (
             condition_failed
@@ -1746,6 +1774,12 @@ class Lease:
             # re-plans once from a strongly consistent read instead, as a
             # cancelled create does. Nothing was written.
             raise _owner_stamp_lost(self.entries, now_ms) from condition_exc
+
+        if condition_failed and merged_guards and await _merged_guard_lost(repo, merged_guards):
+            # The donor was shard 0 and its write carried the guard: shard 0
+            # moved on since this plan, so it is the guard that failed, not a
+            # spent donor (ADR-157). The cache is already refreshed.
+            raise _shard_guard_lost(self.entries, now_ms) from condition_exc
 
         if condition_failed and donor_items:
             # The whole transaction rolled back — donor untouched — and the
@@ -3423,6 +3457,87 @@ def _meta_checks(
         repo.build_owner_check(entity_id, exists=exists, pgen=pgen, pinc=pinc)
         for entity_id, (exists, pgen, pinc) in read.items()
     ]
+
+
+def _shard_guards(
+    repo: "RepositoryProtocol",
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    now_ms: int,
+    items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], tuple[int, int]]]:
+    """The shard-0 guards of the shards these groups create (ADR-157).
+
+    One per (entity, resource), pinned for the highest shard created. A guard
+    whose shard 0 is already written by an ``Update`` in ``items`` (the donor
+    of an ADR-145 move) is merged into that write's condition and reported in
+    the second result as ``(shard, generation)`` for the failure check.
+    A repository without ``build_shard_guard`` guards nothing.
+    """
+    build = getattr(repo, "build_shard_guard", None)
+    if build is None:
+        return [], {}
+    highest: dict[tuple[str, str], int] = {}
+    for (entity_id, resource, shard_id), group_entries in groups:
+        if shard_id > 0 and group_entries[0]._is_new:
+            pair = (entity_id, resource)
+            highest[pair] = max(highest.get(pair, 0), shard_id)
+    guards: list[dict[str, Any]] = []
+    merged: dict[tuple[str, str], tuple[int, int]] = {}
+    for (entity_id, resource), shard_id in highest.items():
+        guard = build(entity_id, resource, shard_id, now_ms)
+        check = guard["ConditionCheck"]
+        twin = next(
+            (
+                item["Update"]
+                for item in items
+                if "Update" in item and item["Update"]["Key"] == check["Key"]
+            ),
+            None,
+        )
+        if twin is None:
+            guards.append(guard)
+            continue
+        twin["ConditionExpression"] = (
+            f"({twin['ConditionExpression']}) AND ({check['ConditionExpression']})"
+        )
+        twin.setdefault("ExpressionAttributeNames", {}).update(check["ExpressionAttributeNames"])
+        twin.setdefault("ExpressionAttributeValues", {}).update(check["ExpressionAttributeValues"])
+        merged[(entity_id, resource)] = (
+            shard_id,
+            int(check["ExpressionAttributeValues"][":sgg"]["N"]),
+        )
+    return guards, merged
+
+
+def _guarded_pairs(guards: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """The ``(entity_id, resource)`` each guard check protects, read off its key."""
+    pairs = []
+    for guard in guards:
+        # `{ns}/BUCKET#{entity}#{resource}#0`
+        _ns, entity_id, resource, _shard = parse_bucket_pk(
+            guard["ConditionCheck"]["Key"]["PK"]["S"]
+        )
+        pairs.append((entity_id, resource))
+    return pairs
+
+
+async def _merged_guard_lost(repo: Any, merged: dict[tuple[str, str], tuple[int, int]]) -> bool:
+    """Whether shard 0 no longer satisfies a guard merged into a donor write.
+
+    Refreshes the cache from shard 0 and compares: a count at or below the
+    created shard, or a generation other than the one the create knew.
+    """
+    lost = False
+    for (entity_id, resource), (shard_id, known) in merged.items():
+        count = await repo.refresh_bucket_generation(entity_id, resource)
+        generation = repo._bucket_generations.get((repo._namespace_id, entity_id, resource), 0)
+        lost = lost or count <= shard_id or generation != known
+    return lost
+
+
+def _shard_guard_lost(entries: list[LeaseEntry], now_ms: int) -> "ShardGuardLostError":
+    """The rejection a shard-guard cancellation raises: nothing was written (ADR-157)."""
+    return ShardGuardLostError(_contention_rejection(entries, now_ms).statuses, contended=True)
 
 
 def _meta_check_failed(exc: Exception | None, first: int, count: int) -> bool:

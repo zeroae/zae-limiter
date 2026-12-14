@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from zae_limiter import RateLimitExceeded
 from zae_limiter.repository import Repository
 
 
@@ -110,3 +111,169 @@ class TestCreatedItemCarriesTheGeneration:
         assert repo._bucket_generations[(repo._namespace_id, "e", "api")] == int(
             item[schema.BUCKET_FIELD_SGEN]["N"]
         )
+
+
+async def _shard0_key(repo, entity="e", resource="api"):
+    from zae_limiter import schema
+
+    return {
+        "PK": {"S": schema.pk_bucket(repo._namespace_id, entity, resource, 0)},
+        "SK": {"S": schema.sk_state()},
+    }
+
+
+async def _bucket_with_generation(limiter):
+    """An entity with a bucket on resource defaults whose client has learned its generation."""
+    from zae_limiter import Limit
+
+    repo = limiter._repository
+    await limiter.create_entity("e")
+    await repo.set_resource_defaults("api", [Limit.per_minute("rpm", 100)])
+    for _ in range(2):  # the second, fast-path response teaches the generation
+        async with limiter.acquire("e", "api", {"rpm": 1}):
+            pass
+    return repo
+
+
+class TestShardCreateGuard:
+    async def test_a_create_planned_from_a_stale_count_recreates_nothing(self, limiter):
+        """The guard cancels the create of a shard a collapse removed; the acquire re-plans."""
+        from tests.fixtures.sharding import pinned_shard
+        from zae_limiter import schema
+
+        repo = await _bucket_with_generation(limiter)
+        # This process still believes the bucket has 8 shards; shard 0 says 1.
+        repo._learn_shard_count("e", "api", 8, meta=(False, None))
+        assert _count(repo) == 8
+
+        with pinned_shard(5):
+            async with limiter.acquire("e", "api", {"rpm": 1}):
+                pass
+
+        client = await repo._get_client()
+        gone = await client.get_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e", "api", 5)},
+                "SK": {"S": schema.sk_state()},
+            },
+        )
+        assert "Item" not in gone
+        assert _count(repo) == 1
+
+    async def test_a_newer_generation_on_shard_zero_cancels_the_create(self, limiter):
+        from tests.fixtures.sharding import pinned_shard
+        from zae_limiter import schema
+
+        repo = await _bucket_with_generation(limiter)
+        key = await _shard0_key(repo)
+        client = await repo._get_client()
+        known = repo._bucket_generations[(repo._namespace_id, "e", "api")]
+        await client.update_item(
+            TableName=repo.table_name,
+            Key=key,
+            UpdateExpression="SET shard_count = :c, #g = :g",
+            ExpressionAttributeNames={"#g": schema.BUCKET_FIELD_SGEN},
+            ExpressionAttributeValues={":c": {"N": "8"}, ":g": {"N": str(known + 1000)}},
+        )
+        repo._learn_shard_count("e", "api", 8, meta=(False, None))
+
+        # The guard cancels the create; the re-plan, from the refreshed cache,
+        # creates shard 3 at the new generation. It starts empty (ADR-156), so
+        # this request is the ordinary 429 of an empty shard.
+        with pinned_shard(3), pytest.raises(RateLimitExceeded):
+            async with limiter.acquire("e", "api", {"rpm": 1}):
+                pass
+
+        # Authoritative re-read: the newer generation replaced the cached one,
+        # and the shard the re-plan created carries it.
+        assert repo._bucket_generations[(repo._namespace_id, "e", "api")] == known + 1000
+        made = await client.get_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e", "api", 3)},
+                "SK": {"S": schema.sk_state()},
+            },
+        )
+        assert int(made["Item"][schema.BUCKET_FIELD_SGEN]["N"]) == known + 1000
+
+    async def test_a_create_beside_a_live_shard_zero_still_goes_through(self, limiter):
+        """Nothing changed: the guard passes and the shard is created as before."""
+        from tests.fixtures.sharding import pinned_shard
+        from zae_limiter import schema
+
+        repo = await _bucket_with_generation(limiter)
+        key = await _shard0_key(repo)
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key=key,
+            UpdateExpression="SET shard_count = :c",
+            ExpressionAttributeValues={":c": {"N": "8"}},
+        )
+        repo._learn_shard_count("e", "api", 8, meta=(False, None))
+
+        # The shard starts empty beside a live shard 0 (ADR-156): a 429, written.
+        with pinned_shard(5), pytest.raises(RateLimitExceeded):
+            async with limiter.acquire("e", "api", {"rpm": 1}):
+                pass
+
+        made = await client.get_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e", "api", 5)},
+                "SK": {"S": schema.sk_state()},
+            },
+        )
+        assert "Item" in made
+
+
+class TestGuardMergedIntoADonorWrite:
+    async def test_one_operation_per_item_and_the_terms_still_decide(self, limiter):
+        """A donor on shard 0 carries the guard itself: a transaction touches an item once."""
+        import pytest as _pytest
+        from botocore.exceptions import ClientError
+
+        from zae_limiter import schema
+        from zae_limiter.lease import _shard_guards
+
+        repo = await _bucket_with_generation(limiter)
+        key = await _shard0_key(repo)
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key=key,
+            UpdateExpression="SET shard_count = :c",
+            ExpressionAttributeValues={":c": {"N": "4"}},
+        )
+
+        class _Entry:
+            _is_new = True
+
+        def donor_items():
+            return [
+                {
+                    "Update": {
+                        "TableName": repo.table_name,
+                        "Key": key,
+                        "UpdateExpression": "ADD #tc :one",
+                        "ConditionExpression": "attribute_exists(PK)",
+                        "ExpressionAttributeNames": {"#tc": "donor_probe"},
+                        "ExpressionAttributeValues": {":one": {"N": "1"}},
+                    }
+                }
+            ]
+
+        # Created shard 2 of 4: the guard holds, the merged write lands.
+        items = donor_items()
+        guards, merged = _shard_guards(repo, [(("e", "api", 2), [_Entry()])], repo._now_ms(), items)
+        assert guards == [] and merged == {("e", "api"): (2, merged[("e", "api")][1])}
+        await client.transact_write_items(TransactItems=items)
+
+        # Created shard 4 of 4: the guard fails, and the donor write with it.
+        items = donor_items()
+        _shard_guards(repo, [(("e", "api", 4), [_Entry()])], repo._now_ms(), items)
+        with _pytest.raises(ClientError) as raised:
+            await client.transact_write_items(TransactItems=items)
+        assert raised.value.response["Error"]["Code"] == "TransactionCanceledException"
+        assert schema.BUCKET_FIELD_SGEN  # the attribute the merged terms read

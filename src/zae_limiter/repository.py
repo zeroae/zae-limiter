@@ -3574,6 +3574,69 @@ class Repository:
             }
         return {"ConditionCheck": check}
 
+    def build_shard_guard(
+        self, entity_id: str, resource: str, shard_id: int, now_ms: int
+    ) -> dict[str, Any]:
+        """A ``ConditionCheck`` on shard 0 for a create of shard ``shard_id`` (ADR-157).
+
+        Rides in the create's own transaction: shard 0 must still hold a count
+        above ``shard_id`` at the generation this process knows, so a collapse
+        landing since the count was learned cancels the create instead of
+        recreating a drained shard. Needs ``dynamodb:ConditionCheckItem``.
+        Writes nothing.
+        """
+        known = self._bucket_generations.get((self._namespace_id, entity_id, resource), 0)
+        expression, names, values = schema.shard_guard_condition(shard_id, known, now_ms)
+        return {
+            "ConditionCheck": {
+                "TableName": self.table_name,
+                "Key": {
+                    "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
+                    "SK": {"S": schema.sk_state()},
+                },
+                "ConditionExpression": expression,
+                "ExpressionAttributeNames": names,
+                "ExpressionAttributeValues": values,
+            }
+        }
+
+    async def refresh_bucket_generation(self, entity_id: str, resource: str) -> int:
+        """Re-read shard 0 and make its count and generation the cached truth (ADR-157).
+
+        Authoritative whatever the order of generations: a guard cancelled the
+        create, so what this process knew is wrong, including a generation
+        ahead of a re-created shard 0. Shard 0 absent means no count to trust:
+        the cache falls back to one shard, so the re-plan targets shard 0.
+
+        Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
+
+        Returns:
+            The shard count now cached.
+        """
+        client = await self._get_client()
+        response = await client.get_item(
+            TableName=self.table_name,
+            Key={
+                "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
+                "SK": {"S": schema.sk_state()},
+            },
+            ProjectionExpression="shard_count, #g",
+            ExpressionAttributeNames={"#g": schema.BUCKET_FIELD_SGEN},
+            ConsistentRead=True,
+        )
+        item = response.get("Item")
+        count = int(item.get("shard_count", {}).get("N", "1")) if item else 1
+        generation = _stamped_sgen(item) if item else 0
+        self._bucket_generations[(self._namespace_id, entity_id, resource)] = generation
+        entry = self._entity_cache.get((self._namespace_id, entity_id))
+        if entry is not None:
+            shards = dict(entry[2])
+            shards[resource] = count
+            self._entity_cache[(self._namespace_id, entity_id)] = (entry[0], entry[1], shards)
+        self._rejection_cache.forget_bucket(self._namespace_id, entity_id, resource)
+        self._fill_images.forget_bucket(self._namespace_id, entity_id, resource)
+        return count
+
     def create_generation(
         self, entity_id: str, resource: str, shard_id: int, now_ms: int, *, created_empty: bool
     ) -> int | None:
