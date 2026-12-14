@@ -4,7 +4,7 @@
 **Related:** #745 (stopped the runaway), #765 (manual runbook, v0.17.0), #848 (a clock lag still
 raises the count on light traffic; its follow-on: swept shards come back empty), #840 (shard 0
 created full beside siblings GSI3 has not listed yet).
-**Status:** plan. Needs a new ADR (Proposed) and a `design-validator` pass before code.
+**Status:** plan, owner decisions recorded (section 8). Needs a new ADR (Proposed) and a `design-validator` pass before code.
 
 ## 1. What the issue asks, and what changed since it was filed
 
@@ -36,27 +36,27 @@ The issue was written against v0.16. Three things have moved since:
 
 ## 2. Design summary
 
-A **collapse** lowers one (entity, resource) bucket from `S` shards to `S′` (default 1; any
-power of two ≤ `MAX_SHARD_COUNT`), keeping the total balance:
+A **collapse** lowers one (entity, resource) bucket from `S` shards to **1** (decided; no
+target-count option), keeping every dripping limit's total balance exactly and treating every
+quota as an operator reset (ADR-149):
 
-1. **Flip** shard 0 in one pinned write: `shard_count = S′`, `sgen = max(now, sgen + 1)`, its
-   own balance re-expressed at the new count, and each quota's grant widened to cover the slots
-   no current-period sibling covers (section 3.3).
-2. **Drain** every shard `i ≥ S′` (and, for `S′ > 1`, fold `i` into `i mod S′`): `DeleteItem`
-   with `ReturnValues=ALL_OLD`, then fold the returned balance onto its survivor with an exact,
-   pinned write (a fill-instant return form, or a quota move).
+1. **Flip** shard 0 in one pinned write: `shard_count = 1`, `sgen = max(now, sgen + 1)`, its
+   own dripping balances re-expressed at the new count, and each quota reset (section 3.3).
+2. **Drain** every shard `i ≥ 1`: `DeleteItem` with `ReturnValues=ALL_OLD`, then fold each
+   returned dripping balance onto shard 0 with an exact, pinned write. Quota balances on
+   drained shards are dropped: the flip already reset the quota.
 3. **Clients learn** the lower count from any item carrying a newer `sgen`. A stale client
    drawing a deleted shard is stopped by a `ConditionCheck` on shard 0 in its create
    transaction. It re-reads shard 0 and re-plans.
 
 Order matters, and every failure point is safe:
 
-- **Flip before drain.** Once shard 0 says `S′`, every upgraded client's create of shard
-  `N ≥ S′` fails its guard, so drained shards are not recreated behind the drain.
+- **Flip before drain.** Once shard 0 says 1, every upgraded client's create of shard
+  `N ≥ 1` fails its guard, so drained shards are not recreated behind the drain.
 - **Delete before fold.** The `ALL_OLD` image *is* the shard's final state, so no fence is
   needed on the drained shard. If the process dies between a delete and its fold, that shard's
   balance is lost: **under-admission, never over**.
-- **Resumable.** A re-run finds shard 0 already at `S′` and drains whatever shards `≥ S′`
+- **Resumable.** A re-run finds shard 0 already at 1 and drains whatever shards `≥ 1`
   remain. A shard index at or above shard 0's count is an orphan by construction once the flip
   has landed.
 
@@ -112,26 +112,26 @@ The flip runs once, after reading every shard strongly consistently: GSI3 discov
 slot below shard 0's stored count **by key**, as `_read_shard_items` does. 2048 slots is about
 21 `BatchGetItem` calls and up to 2048 RCU, which is acceptable on an admin path.
 
-The planner is pure, like `plan_raise`, and takes `(shard 0 image, sibling images, S′, now)`.
+The planner is pure, like `plan_raise`, and takes `(shard 0 image, sibling images, now)`.
 It returns one `UpdateItem` for shard 0, pinned like ADR-155 on everything it read: each
 `b_{n}_fi` (or `tk`), `cp`/`ra`/`rp`/`b_{n}_sched`, `xi`, `shard_count`, the `rx` guard and
 `sgen`.
 
-- **Dripping limits:** re-express shard 0's fill instant from share `C/S` to share `C/S′` with
+- **Dripping limits:** re-express shard 0's fill instant from share `C/S` to share `C` with
   the same balance (`fill_sync` re-expression with the count as the changed parameter). The
   siblings' balances arrive later, through the drain.
 - **`wcu`:** full. It is undivided and per-partition.
-- **Quotas (ADR-145):** shard 0 becomes `gc = S′` and covers every slot `≡ 0 (mod S′)`.
-  - The slots of that class that no current-period sibling covers are still-grantable. Grant
-    them to shard 0 in the flip, using the same per-slot amounts `plan_quota_grant` would give.
-    Otherwise collapsing turns still-grantable into nothing (an under-admission that breaks I8).
-  - Covered slots arrive through the drain as moves.
-  - Materialise any pending reset or roll first, with the `bucket_ops` helpers that
-    `reset_bucket` uses.
-  - `tu` (ADR-149) on shard 0 stays. A drained shard's `tu` is added onto its survivor's `tu`, so
-    the survivor's ceiling `C // gc + tu` can hold what it receives.
-  - Session windows: shard 0 keeps its `ws`/`wa`. A drained shard's quota folds only if its
-    window equals the survivor's applied window; otherwise it is dropped (see 4.2).
+- **Quotas (owner decision: operator reset, not exact conservation):** each quota on shard 0
+  is reset exactly as `reset_bucket` does (planned by the same `bucket_ops` helpers):
+  - calendar: `tk` = the full share (`C // 1`), `gc = 1`, `ADD b_{q}_rn 1`, `tu` removed;
+  - session: window ended and applied (`ws = wa = now − rsa·1000`), `wtc` removed, `tk`/`gc`/`tu`
+    left to the next opener, as ADR-149 specifies.
+  Shard 0 therefore starts a fresh period at count 1. The quota balances on the drained shards
+  are discarded, not folded. **Cost, accepted and audited:** up to one extra allowance for the
+  period in which the collapse runs, the same as the manual runbook. ADR-145's I8 holds the way
+  a reset keeps it: the collapse ends a period and starts a new one with
+  `admitted + held + still-grantable = C`. Session-window stagger (ADR-140) is irrelevant,
+  because no window balance is folded.
 - **Raise race:** the flip carries the raise guard and pins `shard_count` as read. A raise that
   lands first cancels the flip, and the collapse re-reads and re-plans (3 attempts, then
   `RateLimiterUnavailable`, as `reset_bucket` does).
@@ -143,31 +143,28 @@ It returns one `UpdateItem` for shard 0, pinned like ADR-155 on everything it re
   429s for up to `RAISE_MARKER_MS` (2 s). It is already near-fully blocked, so that cost is
   acceptable.
 
-### 3.4 The drain, per shard `i ≥ S′`
+### 3.4 The drain, per shard `i ≥ 1`
 
 1. `DeleteItem` with `ReturnValues=ALL_OLD` and condition
    `attribute_not_exists(rx) OR rx <= :now`; a live raise is waited out with
    `_wait_out_raise`. No condition on balances: the returned image is exact whatever landed
    before it.
-2. Fold the image onto survivor `i mod S′`:
+2. Fold the image onto shard 0:
    - **Dripping limit:** the balance at `t = max(now, image xi)`, capped at the image's share,
-     as an exact return `ADD b_{n}_fi −b·S′·rp`. This reuses `build_fill_return`'s form with the
-     survivor's pins, re-sent from the failure's `ALL_OLD` up to `_RETURN_ATTEMPTS`, like a
+     as an exact return `ADD b_{n}_fi −b·rp` (the share at count 1). This reuses
+     `build_fill_return`'s form with shard 0's pins, re-sent from the failure's `ALL_OLD` up to `_RETURN_ATTEMPTS`, like a
      return. A return cannot lift a balance above capacity, so the total stays ≤ `C` by
      construction.
-   - **Quota:** if the image's period is current (`quota_period_is_current`) and its
-     `ws`/`wa` matches the survivor's (for a session quota), `ADD b_{q}_tk +tk` and
-     `ADD b_{q}_tu +tu`. Pin it on the survivor's `gc = S′` and on its period, like a donor
-     debit in reverse. A non-current image's holding belongs to an ended period and is dropped.
+   - **Quota:** nothing; the flip reset it (3.3).
    - **`tc`:** never folded. Usage snapshots are deltas per item, and the aggregator ignores
      `REMOVE` records (`processor.py`: `eventName != "MODIFY"`), so folding `tc` would
      double-count usage.
-3. After one pass, re-discover. A stale pre-upgrade client may have recreated a shard ≥ `S′`.
+3. After one pass, re-discover. A stale pre-upgrade client may have recreated a shard ≥ 1.
    Loop up to N passes, then report what remains.
 
 Parallelism: a small pool, as the provisioner's `workers.WORKERS` does. Serial is too slow for
 2048 shards; unbounded concurrency would throttle the partition being repaired. The deletes
-cost 1 WCU each, plus 1 WCU per fold (a shard with nothing to fold skips its write).
+cost 1 WCU each, plus 1 WCU per fold (a shard with nothing to fold, or holding only quotas, skips its write).
 
 ### 3.5 Readers that must accept a lower count
 
@@ -207,17 +204,16 @@ These cases need to be checked against the proofs; the `design-validator` pass i
 
 ```python
 async def collapse_shards(
-    self, entity_id: str, resource: str, *, shard_count: int = 1, principal: str | None = None
-) -> ShardCollapseResult  # (entity_id, resource, from_count, to_count, drained, remaining)
-
-async def list_over_sharded_buckets(self, threshold: int = MAX_SHARD_COUNT) -> list[tuple[str, str, int]]
+    self, entity_id: str, resource: str, *, principal: str | None = None
+) -> ShardCollapseResult  # (entity_id, resource, from_count, drained, remaining)
 ```
 
-- `list_over_sharded_buckets`: a paginated `Scan`, filter `SK = #STATE AND shard_count > :cap`,
-  projection `PK, shard_count`, grouped per (entity, resource) within the repository's
-  namespace. Scan is in the read and full policies (check `ns-*` reach: the filter must stay
-  namespace-scoped through `begins_with(PK, :ns)`).
-- `@clears_rejection_cache`. Writes an audit event `bucket_shards_collapsed` (from, to,
+- Finding over-sharded buckets is **CLI only** (owner decision; a recorded exception to the
+  API/CLI parity rule): a paginated `Scan`, filter `SK = #STATE AND shard_count > :cap`,
+  projection `PK, shard_count`, grouped per (entity, resource) and kept namespace-scoped through
+  `begins_with(PK, :ns)` (check `ns-*` reach). It lives in `cli.py` or a private helper, not on
+  `Repository`.
+- `@clears_rejection_cache`. Writes an audit event `bucket_shards_collapsed` (from count,
   drained) through `_build_audit_item`, as ADR-149 does.
 - Version gate (ADR-141 machinery): needs `lambda_version >=` the release (the aggregator must
   know `sgen`, and must not clone from a pre-flip image without copying it). Ratchet
@@ -232,8 +228,8 @@ async def list_over_sharded_buckets(self, threshold: int = MAX_SHARD_COUNT) -> l
 
 ```bash
 zae-limiter entity list-over-sharded [--threshold 32] [-N ns]
-zae-limiter entity collapse-shards ENTITY_ID -r RESOURCE [--shards 1] [--yes] [-N ns]
-zae-limiter entity collapse-shards --all [--threshold 32] [--yes]   # scan, then collapse each
+zae-limiter entity collapse-shards ENTITY_ID -r RESOURCE [--yes] [-N ns]
+zae-limiter entity collapse-shards --all [--threshold 32] --yes   # scan, then collapse each
 ```
 
 Both commands are write paths, so they use `cli._connect()` → `open()`.
@@ -259,8 +255,9 @@ Both commands are write paths, so they use `cli._connect()` → `open()`.
 |---|---|
 | Probe reproduction | `tests/unit/test_collapse_shards.py`: write `shard_count = 2048` on all shards of a `per_minute("rpm", 200)` bucket. 200 one-token acquires admit ≤ a few. `collapse_shards`. The next 200 admit up to capacity |
 | **A running client recovers** (the gap the 2026-10-24 comment found) | Same test, with the limiter that cached 2048 **kept**: after the collapse it creates no shard ≥ 1 (assert the item count), and it admits up to capacity |
+| Quota reset | A sharded calendar and a sharded session quota: after the collapse shard 0 holds the full share at `gc = 1`, `rn` bumped / window ended, and the drained balances are not folded |
 | Dripping conservation | The balance summed before (each shard projected to `t`) equals shard 0's balance after, exactly (fill-instant integers). Concurrent fast-path debits interleaved between delete and fold, driven by patching the repository |
-| I8 across a repair | `test_quota_conservation_fuzz.py`: add `collapse_shards` as a step in the seeded sequences (it already drives `top_up` / `reset_bucket`) |
+| I8 across a repair | `test_quota_conservation_fuzz.py`: add `collapse_shards` as a step, modelled like `reset_bucket` (it ends the period) |
 | Invariant 11 | `test_admission_bound.py`: a collapse inside a window keeps `debited − returned ≤ C + R(w) + 2·r·s` |
 | Crash safety | Inject a failure after each delete and after the flip. Assert under-admission only, then that a re-run finishes |
 | Raise race | A raise landing between the fence and the flip cancels the flip; the re-plan succeeds |
@@ -303,18 +300,14 @@ not change ADR-156's empty-create rule. #848 can supersede that rule in its own 
 before or with this work, since otherwise light-traffic entities keep walking back up to 32
 after a collapse.
 
-## 8. Open decisions for the owner
+## 8. Owner decisions (2026-12-14)
 
-1. **Target count.** The default is `S′ = 1`. If the entity is hot, it re-raises through
-   ADR-156 at 5S + 2 WCU per step. Should `--shards` exist at all, or should we always collapse
-   to 1?
-2. **Exact quota conservation vs. an operator reset.** The plan conserves exactly (3.3/3.4).
-   The simpler alternative treats the collapse as an ADR-149 operator reset for quotas: bump
-   `b_{q}_rn`, `tk = C`, `gc = 1`, and drop the drained quota balances. That grants up to one
-   extra allowance per period, is audited, and matches the v0.17 runbook. It is less code, but
-   the issue explicitly asks for I1–I8 conservation.
-3. **Session-window shards with mismatched windows** (millisecond stagger, ADR-140). Folding
-   only matching windows drops a staggered shard's holding, which under-admits. Is that
-   acceptable, or should the fold re-anchor?
-4. **`list-over-sharded --all`** runs a full-table Scan. Keep it CLI-only behind `--yes`, or
-   expose it as API too (parity says API too)?
+1. **Target count: always collapse to 1.** No `--shards` option. A hot entity re-raises through
+   ADR-156 by itself.
+2. **Quotas: operator reset**, not exact conservation (3.3). Up to one extra allowance in the
+   period of the collapse, audited, as the manual runbook already is. Dripping limits are still
+   conserved exactly.
+3. **Session-window stagger:** moot under decision 2 (no window balance is folded).
+4. **Discovery (`list-over-sharded`, `--all`) is CLI only**, with `--yes` for the bulk
+   collapse. The ADR records the parity exception. `collapse_shards` stays on the API, since
+   the 2026-12-14 comment asks for a library method.
