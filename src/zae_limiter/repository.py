@@ -2976,7 +2976,8 @@ class Repository:
         swept by its TTL while a sibling lives would otherwise come back full,
         at the count of a client that knows of no other shard, and claim a
         whole capacity beside the sibling's share (1496 admitted against 1000).
-        GSI3 lists the bucket's shards; the highest one's stored count is read
+        GSI3 lists the bucket's shards; the highest one's stored count (and
+        bucket generation, which a shard 0 created now will carry) is read
         strongly consistent, and a count that slot's id implies is the floor.
 
         Cost: 1 GSI3 KEYS_ONLY Query (0.5 RCU), plus a projected strongly
@@ -2994,10 +2995,15 @@ class Repository:
                 "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, highest)},
                 "SK": {"S": schema.sk_state()},
             },
-            ProjectionExpression="shard_count",
+            ProjectionExpression="shard_count, #sgen",
+            ExpressionAttributeNames={"#sgen": schema.BUCKET_FIELD_SGEN},
             ConsistentRead=True,
         )
-        stored = int(response.get("Item", {}).get("shard_count", {}).get("N", "1"))
+        item = response.get("Item", {})
+        stored = int(item.get("shard_count", {}).get("N", "1"))
+        # A shard 0 created beside siblings joins their generation (ADR-157): it
+        # must never open one older than the bucket's, which strands clients.
+        self.learn_created_generation(entity_id, resource, _stamped_sgen(item))
         # Shard `i` exists only at a count above `i`, a power of two.
         return max(stored, 1 << highest.bit_length())
 
@@ -3651,8 +3657,9 @@ class Repository:
         A shard 0 that starts a bucket (created full: no other shard exists)
         opens a generation at ``now_ms``. Any other shard joins the generation
         this process knows for the bucket; a shard 0 created beside siblings
-        stamps none, which reads as generation 0, so it can never make clients
-        forget the siblings' count (it inherits theirs in a later change).
+        stamps the generation learned from them (``sibling_shard_count``), or
+        none, which reads as generation 0 and so can never make clients forget
+        the siblings' count.
         """
         if shard_id == 0 and not created_empty:
             return now_ms
@@ -7221,6 +7228,11 @@ class Repository:
         )
         if plan is None:
             await release(stamped)
+            first = images.get(0)
+            if first is not None and shard_raise.stored_count(first) < current_count:
+                # Shard 0 stores a lower count than this process believes: a
+                # collapse (ADR-157). Learn what it says now, authoritatively.
+                return await self.refresh_bucket_generation(entity_id, resource)
             return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
         try:
             await client.transact_write_items(

@@ -302,6 +302,29 @@ class TestMergedGuardLoss:
         assert await _merged_guard_lost(repo, {("e", "api"): (2, known + 1)})
 
 
+class TestSiblingGeneration:
+    async def test_a_shard_zero_beside_siblings_joins_their_generation(self, limiter):
+        """ADR-157 (S6): the sibling check teaches the generation the new shard 0 stamps."""
+        from zae_limiter import schema
+
+        repo = await _bucket_with_generation(limiter)
+        client = await repo._get_client()
+        ns = repo._namespace_id
+        # A sibling at a newer generation than this process knows; no shard 0.
+        item = await client.get_item(TableName=repo.table_name, Key=await _shard0_key(repo))
+        sibling = dict(item["Item"])
+        sibling["PK"] = {"S": schema.pk_bucket(ns, "e", "api", 1)}
+        sibling["GSI3SK"] = {"S": schema.gsi3_sk_bucket("api", 1)}
+        sibling["shard_count"] = {"N": "2"}
+        sibling[schema.BUCKET_FIELD_SGEN] = {"N": "999999999999999"}
+        await client.put_item(TableName=repo.table_name, Item=sibling)
+        await client.delete_item(TableName=repo.table_name, Key=await _shard0_key(repo))
+
+        assert await repo.sibling_shard_count("e", "api") == 2
+        assert repo._bucket_generations[(ns, "e", "api")] == 999999999999999
+        assert repo.create_generation("e", "api", 0, 1, created_empty=True) == 999999999999999
+
+
 class TestRefreshBucketGeneration:
     async def test_a_missing_shard_zero_falls_back_to_one_shard(self, limiter):
         repo = await _bucket_with_generation(limiter)

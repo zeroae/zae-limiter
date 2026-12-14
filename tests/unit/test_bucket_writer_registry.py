@@ -121,6 +121,7 @@ REPOSITORY = {
 AGGREGATOR = {
     "try_refill_bucket": (True, True),  # refill ADD; a reset / roll stamps gc, pinned
     "_donor_update_items": (True, False),  # the donor side of a Path 2 move
+    "_clone_shard_guard": (False, False),  # ADR-157 guard on shard 0, merged into the donor
     "_quota_count_freeze": (False, True),  # Path 1 raising a legacy item freezes gc
     "_repair_quota_clones": (False, True),  # raise clones a doubling overtook, freeze
     "propagate_shard_count": (True, True),  # Path 1 raise + Path 2 clone transaction
@@ -288,6 +289,7 @@ RAISE_MARKER = {
     "purge_namespace": "deletes the namespace's items",
     "try_refill_bucket": True,
     "_donor_update_items": _NEVER_DRIPPING,
+    "_clone_shard_guard": _NEVER_DRIPPING,
     "_quota_count_freeze": _NEVER_DRIPPING,
     "_repair_quota_clones": _NEVER_DRIPPING,
     "propagate_shard_count": _NEVER_DRIPPING,

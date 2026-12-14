@@ -172,6 +172,19 @@ class TestTheRaiseGivesUp:
         clock.now += 501
         assert await repo.raise_shards("e1", RESOURCE, 1) == 2
 
+    async def test_a_raise_from_a_count_a_collapse_lowered_is_refused_and_learns(
+        self, limiter, clock
+    ) -> None:
+        """ADR-157: shard 0 stores 1, this process believes 4: nothing is raised."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        repo._learn_shard_count("e1", RESOURCE, 4, meta=(False, None))
+        assert await repo.raise_shards("e1", RESOURCE, 4) == 1
+        assert (await _item(repo, "e1", 0))["shard_count"]["N"] == "1"
+        assert await _item(repo, "e1", 1) is None
+        assert schema.BUCKET_FIELD_RAISE not in (await _item(repo, "e1", 0) or {})
+
     async def test_a_cancelled_transaction_removes_its_own_markers(self, limiter, clock) -> None:
         repo = limiter._repository
         await repo.set_limits("e1", [RPM], resource=RESOURCE)
@@ -869,8 +882,21 @@ class TestTheAggregatorRaise:
         await _hold(repo, "e1", 0, clock.now + 500, clock.now)
         assert raise_bucket_shards(client, *args, 1, clock.now) == 1  # another raise holds it
         clock.now += 501
-        # Asked to raise from 2 while slot 1 has no item: it is created empty
-        # with its split (ADR-156), shard 0 split as ever.
+        # Asked to raise from 2 while shard 0 stores 1: a collapse lowered the
+        # count since the caller learned it (ADR-157), so nothing is raised.
+        assert raise_bucket_shards(client, *args, 2, clock.now) == 2
+        assert (await _item(repo, "e1", 0))["shard_count"]["N"] == "1"
+        # Asked to raise from 2 while slot 1 has no item and shard 0 stores 2:
+        # it is created empty with its split (ADR-156), shard 0 split as ever.
+        client.update_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", RESOURCE, 0)},
+                "SK": {"S": schema.sk_state()},
+            },
+            UpdateExpression="SET shard_count = :c",
+            ExpressionAttributeValues={":c": {"N": "2"}},
+        )
         assert raise_bucket_shards(client, *args, 2, clock.now) == 4
         assert (await _balances(repo, "e1", "rpm", 4, clock.now))[1] == 0
 

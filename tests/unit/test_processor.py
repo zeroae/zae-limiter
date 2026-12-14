@@ -4154,6 +4154,25 @@ class TestQuotaShardCloneIsAMove:
         assert (skip["record_count"], skip["stored_count"]) == (2, 4)
         assert "entity_id" not in skip
 
+    @pytest.mark.parametrize("after", [{"shard_count": 1}, {"sgen": 7}], ids=["count", "gen"])
+    def test_a_clone_is_not_created_beside_a_collapsed_shard_zero(
+        self, mock_dynamodb, after
+    ) -> None:
+        """ADR-157: a record for an old doubling cannot resurrect a drained shard."""
+        table = _moto_table()
+        _put_quota_shard(table, 0, tk=500_000, shard_count=2, b_rpd_gc=1)
+        record = _doubling_record(table, 1)
+        # A collapse lands after the stream image: shard 0 is lower, or newer.
+        names = {f"#a{i}": key for i, key in enumerate(after)}
+        table.update_item(
+            Key={"PK": f"{MOVE_NS}/BUCKET#{MOVE_ENTITY}#{MOVE_RESOURCE}#0", "SK": "#STATE"},
+            UpdateExpression="SET " + ", ".join(f"{n} = :{n[1:]}" for n in names),
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues={f":{n[1:]}": after[k] for n, k in names.items()},
+        )
+        assert propagate_shard_count(table, record, TUE_1400) == 0
+        assert _stored(table, 1) is None
+
     def test_a_spent_parent_funds_nothing(self, mock_dynamodb) -> None:
         """#587 itself, under ADR-145: the parent's grant covers the clone's
         slot, so the clone gets what the parent holds, never a fresh share —
@@ -4164,7 +4183,8 @@ class TestQuotaShardCloneIsAMove:
         with patch.object(table.meta.client, "transact_write_items", side_effect=real) as transact:
             assert propagate_shard_count(table, _doubling_record(table, 1), TUE_1400) == 1
         (items,) = [c.kwargs["TransactItems"] for c in transact.call_args_list]
-        assert [next(iter(item)) for item in items] == ["Put", "ConditionCheck"]
+        # The clone, the ADR-157 guard on shard 0, the owner's META check.
+        assert [next(iter(item)) for item in items] == ["Put", "ConditionCheck", "ConditionCheck"]
         clone = _stored(table, 1)
         assert clone is not None
         assert clone["b_rpd_tk"] == 0
@@ -4231,7 +4251,7 @@ class TestQuotaShardCloneIsAMove:
             assert propagate_shard_count(table, _doubling_record(table, 2), TUE_1400) == 2
         # Only clone 2, with no donor debit: no write for slot 3 at all.
         (items,) = [c.kwargs["TransactItems"] for c in transact.call_args_list]
-        assert [next(iter(item)) for item in items] == ["Put", "ConditionCheck"]
+        assert [next(iter(item)) for item in items] == ["Put", "ConditionCheck", "ConditionCheck"]
         assert items[0]["Put"]["Item"]["PK"].endswith("#2")
         assert _stored(table, 3) is None, "the client creates slot 3 lazily"
         assert _must(table, 1)["b_rpd_tk"] == 500_000, "no debit"
