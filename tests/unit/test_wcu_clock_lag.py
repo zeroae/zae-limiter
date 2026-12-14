@@ -16,6 +16,8 @@ needs it to show writes near the partition's ceiling, timed on the process's own
 monotonic clock (client) or within one stream batch (aggregator).
 """
 
+from types import SimpleNamespace
+
 import boto3
 import pytest
 
@@ -187,6 +189,20 @@ class TestWriteRate:
     def test_no_counter_is_never_hot(self) -> None:
         assert not FillImageCache().is_wcu_hot(self.KEY, None)
 
+    def test_a_shard_never_seen_has_no_rate(self) -> None:
+        assert FillImageCache().wcu_write_rate(self.KEY, 900 * 1000) is None
+
+    def test_anchors_are_bounded_like_the_images(self) -> None:
+        """The oldest anchor goes first once ``max_entries`` shards are measured."""
+        now = [100.0]
+        cache = FillImageCache(max_entries=2, clock=lambda: now[0])
+        keys = [("ns", f"u{i}", RESOURCE, 0) for i in range(3)]
+        for key in keys:
+            cache.store(key, self._item(0))
+        now[0] += 1.0
+        assert cache.wcu_write_rate(keys[0], 900 * 1000) is None
+        assert cache.wcu_write_rate(keys[2], 900 * 1000) == pytest.approx(900)
+
     def test_clear_keeps_the_rate(self) -> None:
         """An admin write clears the images (config may have changed); the
         rate says nothing about config."""
@@ -196,6 +212,26 @@ class TestWriteRate:
         cache.clear()
         now[0] += 1.0
         assert cache.wcu_write_rate(self.KEY, 800 * 1000) == pytest.approx(800)
+
+
+class TestTheBalanceStillDecidesWithoutARate:
+    """Where no rate can be measured, a short ``wcu`` is hot, as before #848."""
+
+    @staticmethod
+    def _wcu(fill_instant: int | None) -> SimpleNamespace:
+        return SimpleNamespace(fill_instant=fill_instant, total_consumed_milli=0)
+
+    async def test_a_wcu_stored_as_tokens(self, limiter) -> None:
+        """An item written before v0.18 stores ``wcu`` as ``tk``, which the
+        clock does not move: the balance is the measurement."""
+        assert limiter._wcu_shard_is_hot("u1", RESOURCE, 0, self._wcu(None))
+
+    async def test_a_backend_without_the_image_cache(self, limiter, monkeypatch) -> None:
+        monkeypatch.delattr(limiter._repository, "_fill_images")
+        assert limiter._wcu_shard_is_hot("u1", RESOURCE, 0, self._wcu(1))
+
+    async def test_a_fill_instant_with_no_measurement_is_not_hot(self, limiter) -> None:
+        assert not limiter._wcu_shard_is_hot("u1", RESOURCE, 0, self._wcu(1))
 
 
 def test_sync_two_gateways_with_skewed_clocks(sync_repository) -> None:
