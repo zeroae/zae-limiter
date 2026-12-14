@@ -340,3 +340,32 @@ class TestMultiResourceGuard:
         )
         assert "Item" not in gone
         assert _count(repo) == 1
+
+    async def test_a_guard_lost_in_the_commit_redraws_every_part(self, limiter):
+        """A loss raised by the merged commit itself re-plans every part once."""
+        from unittest.mock import patch
+
+        from zae_limiter import Limit
+        from zae_limiter.lease import Lease, ShardGuardLostError
+
+        repo = await _bucket_with_generation(limiter)
+        await repo.set_resource_defaults("budget", [Limit.per_minute("rpm", 100)])
+        real = Lease._commit_initial
+        calls = []
+
+        async def lose_once(self):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ShardGuardLostError(_statuses(self), contended=True)
+            return await real(self)
+
+        with patch.object(Lease, "_commit_initial", lose_once):
+            async with limiter.acquire("e", "api", {"rpm": 1}, also={"budget": {"rpm": 1}}):
+                pass
+        assert len(calls) >= 2  # the loss, then the re-plan (and the leases' own no-op commits)
+
+
+def _statuses(lease):
+    from zae_limiter.lease import _contention_rejection
+
+    return _contention_rejection(lease.entries, 0).statuses

@@ -721,6 +721,28 @@ class TestAcceptance:
         assert balances == [500_000, 490_000]
         assert sum(b for b in balances if b is not None) == 1_000_000 - 10_000
 
+    async def test_a_collapse_cancels_a_create_whose_donor_is_shard_zero(self, limiter):
+        """The guard rides in the donor's own write (ADR-157): a collapse that lands
+        before the commit fails that write, and the pass draws again on shard 0."""
+        repo = await self._full_shard0_at_two(limiter, "split")
+        real = repo.transact_write
+        sent: list[int] = []
+
+        async def collapse_before_the_first_send(items):
+            sent.append(len(items))
+            if len(sent) == 1:
+                await _set_attr(repo, "split", 0, "shard_count", 1)
+            return await real(items)
+
+        slow = RateLimiter(repository=repo, speculative_writes=False)
+        with patch.object(repo, "transact_write", collapse_before_the_first_send):
+            with patch("zae_limiter.repository.random.randrange", return_value=1):
+                async with slow.acquire("split", RESOURCE, {"rpd": 10}):
+                    pass
+        assert await _item(repo, "split", 1) in (None, {})
+        assert repo._entity_cache[(repo._namespace_id, "split")][2][RESOURCE] == 1
+        assert await shard_balances(repo, "split", "rpd", 1) == [990_000]
+
     @pytest.mark.parametrize("legacy", [False, True], ids=["gc", "no-gc"])
     @pytest.mark.parametrize("shard1_rf_after_midnight", [False, True])
     async def test_3_idle_across_the_reset_then_seed(
