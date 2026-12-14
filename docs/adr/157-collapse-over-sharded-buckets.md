@@ -3,7 +3,7 @@
 **Status:** Proposed
 **Date:** 2026-12-14
 **Issue:** Refs [#747](https://github.com/zeroae/zae-limiter/issues/747)
-**Amends:** [ADR-156](156-dripping-shard-raises.md) (the raise marker also holds off shard creates while a collapse is in progress)
+**Amends:** [ADR-156](156-dripping-shard-raises.md) (a raise requires shard 0 to still store the count it raises from, pinned on the generation)
 **Related:** [ADR-133](133-client-shard-creation.md), [ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-149](149-reset-and-top-up.md), [ADR-150](150-move-entity-to-new-parent.md), [ADR-153](153-admission-contract-for-dripping-limits.md), [ADR-155](155-fill-instant-writers.md)
 **Design:** [Collapse plan](../plans/2026-12-14-collapse-over-sharded-buckets-plan.md)
 
@@ -27,13 +27,14 @@ A bucket carries a generation, an epoch-millisecond stamp that only goes up, wri
 0 when the bucket is created or collapsed and copied onto every shard created beside it. A
 client replaces its cached shard count, and forgets the rejection and fill-instant images of
 that bucket, only when it reads a newer generation, and ignores the count of an older one; at
-an equal generation the count stays monotonic as before. A shard N>0 is created only in a
-transaction that checks shard 0 still holds a count above N at the generation the client
-knows, otherwise the client re-reads shard 0 and re-plans. `Repository.collapse_shards` then
-lowers a bucket to one shard: it stamps the raise marker on shard 0, flips shard 0 to count 1
-at a newer generation with every dripping balance re-expressed, resets every quota as an
-operator reset (ADR-149), deletes each other shard keeping the image it returns, and adds each
-image's dripping balances to shard 0 as exact returns (ADR-155).
+an equal generation the count stays monotonic as before. A shard N>0 is created, by a client or an aggregator clone, only in a transaction that
+checks shard 0 still holds a count above N at the generation the creator knows; otherwise the
+client re-reads shard 0, takes its count and generation, and re-plans. A shard 0 created beside
+existing shards inherits their generation. `Repository.collapse_shards` lowers a bucket to one
+shard: it flips shard 0 to count 1 at a newer generation with its dripping balances
+re-expressed and every quota reset as an operator reset (ADR-149), deletes each other shard
+unless it already carries the new generation, and adds each deleted image's dripping balances,
+evaluated at the flip instant, to shard 0 as exact returns (ADR-155).
 
 ## Consequences
 
@@ -50,7 +51,8 @@ image's dripping balances to shard 0 as exact returns (ADR-155).
 - A quota loses its held balance and starts a new period at one shard: up to one extra
   allowance in the period of the collapse, audited (ADR-149). The balance on a drained quota
   shard is not folded.
-- A shard N>0 create costs 2 more WCU, once per shard.
+- A shard N>0 create costs 2 more WCU, once per shard, and counts one more item toward a
+  transaction's 100-item limit.
 - A process running a build without the guarded create can still recreate drained shards at
   its old count; the version gate refuses new ones, and the runbook says to restart old ones.
 - Invariant 9 changes: a cached count is monotonic only within one generation.
@@ -75,6 +77,9 @@ count narrows the draw range and stamps new shards with it.
 Rejected for this release because the grant bookkeeping (`gc`, coverage, windows, top-ups) is
 the most intricate in the library, and the reset the operator already accepts in the runbook
 is simpler to verify than a new set of moves.
+
+### Fence shard 0 with the raise marker during the flip
+Rejected because the flip reads only shard 0 and the generation check already blocks creates once it lands, so the marker would only add contended 429s.
 
 ### Make shard 0's `shard_count` writable only through a fenced operator write
 Rejected because it does not reach running clients, which never read shard 0 to learn the count.
