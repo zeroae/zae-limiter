@@ -43,6 +43,7 @@ from .schema import (
     BUCKET_FIELD_RSCHED,
     BUCKET_FIELD_SCHED,
     BUCKET_FIELD_SCHED_TZ,
+    BUCKET_FIELD_SGEN,
     BUCKET_FIELD_SOFT,
     BUCKET_FIELD_TK,
     BUCKET_FIELD_TU,
@@ -1722,6 +1723,7 @@ class Lease:
         # transaction (the donor of a quota move) the terms join that write's
         # own condition: a transaction may touch an item once.
         shard_guards, merged_guards = _shard_guards(repo, list(groups.items()), now_ms, items)
+        guard_repo: Any = repo
         first_guard = len(items)
         items += shard_guards
 
@@ -1740,7 +1742,6 @@ class Lease:
         if condition_failed and _meta_check_failed(condition_exc, first_guard, len(shard_guards)):
             # Shard 0 no longer says what this create was planned from
             # (ADR-157). Learn what it says now before the caller re-plans.
-            guard_repo: Any = repo
             for guarded_entity, guarded_resource in sorted(set(_guarded_pairs(shard_guards))):
                 await guard_repo.refresh_bucket_generation(guarded_entity, guarded_resource)
             raise _shard_guard_lost(self.entries, now_ms) from condition_exc
@@ -1970,14 +1971,34 @@ class Lease:
                     self.entries,
                     now_ms,
                 )
+                # ...and its shard-0 guard (ADR-157): a collapse could land
+                # between the two transactions as well.
+                retry_shard_guards, _ = _shard_guards(
+                    repo,
+                    [
+                        group
+                        for item, group in zip(retry_items, retry_groups, strict=True)
+                        if isinstance(item, dict) and "Put" in item
+                    ],
+                    now_ms,
+                    retry_items,
+                )
                 try:
                     retry_attrs = await _transact_retrying_conflict(
-                        repo, retry_items + retry_checks
+                        repo, retry_items + retry_checks + retry_shard_guards
                     )
                     break
                 except Exception as retry_exc:
                     if _meta_check_failed(retry_exc, len(retry_items), len(retry_checks)):
                         raise _owner_stamp_lost(self.entries, now_ms) from retry_exc
+                    if _meta_check_failed(
+                        retry_exc,
+                        len(retry_items) + len(retry_checks),
+                        len(retry_shard_guards),
+                    ):
+                        for entity, resource in sorted(set(_guarded_pairs(retry_shard_guards))):
+                            await guard_repo.refresh_bucket_generation(entity, resource)
+                        raise _shard_guard_lost(self.entries, now_ms) from retry_exc
                     if not _is_condition_check_failure(retry_exc):
                         if _is_transaction_conflict(retry_exc):
                             # Every write in a transaction lands or none does,
@@ -3107,10 +3128,23 @@ def _remember_fill_images(
     admission (``fill_images``), so a stale one costs at most a failed write.
     A backend without the cache keeps nothing.
     """
+    images = [
+        item["Put"]["Item"]
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("Put"), dict) and "Item" in item["Put"]
+    ]
+    # A create that landed is the generation it stamped (ADR-157): learned at
+    # once, or this process's next shard create would be guarded on 0.
+    learn = getattr(repo, "learn_created_generation", None)
+    if learn is not None:
+        for image in images:
+            pk = image.get("PK", {}).get("S", "")
+            if BUCKET_FIELD_SGEN in image and "/BUCKET#" in pk:
+                _ns, entity_id, resource, _shard = parse_bucket_pk(pk)
+                learn(entity_id, resource, int(image[BUCKET_FIELD_SGEN]["N"]))
     cache = getattr(repo, "_fill_images", None)
     if not isinstance(cache, FillImageCache):
         return
-    images = [item["Put"]["Item"] for item in items if isinstance(item, dict) and "Put" in item]
     if isinstance(written, dict):
         images.append(written)
     for image in images:

@@ -830,6 +830,15 @@ class TestCompositeBuilders:
         check = _repo().build_owner_check("user-1", exists=exists, pgen=pgen, pinc=pinc)
         assert_expression_safe(check["ConditionCheck"])
 
+    @pytest.mark.parametrize("sgen", [0, 1_800_000_000_000])
+    def test_shard_guard(self, sgen) -> None:
+        """ADR-157: the ConditionCheck pinning a shard N>0 create to shard 0."""
+        repo = _repo()
+        if sgen:
+            repo._bucket_generations[(repo._namespace_id, "user-1", "api")] = sgen
+        check = repo.build_shard_guard("user-1", "api", 3, 1_800_000_000_000)
+        assert_expression_safe(check["ConditionCheck"])
+
     def test_self_trimming_credit(self) -> None:
         """#721: each credited limit with a ceiling is conditioned on staying under it."""
         update = _repo().build_composite_adjust(

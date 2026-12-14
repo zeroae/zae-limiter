@@ -277,3 +277,66 @@ class TestGuardMergedIntoADonorWrite:
             await client.transact_write_items(TransactItems=items)
         assert raised.value.response["Error"]["Code"] == "TransactionCanceledException"
         assert schema.BUCKET_FIELD_SGEN  # the attribute the merged terms read
+
+
+class TestMergedGuardLoss:
+    async def test_the_cache_is_refreshed_and_the_loss_judged_from_shard_zero(self, limiter):
+        from zae_limiter.lease import _merged_guard_lost
+
+        repo = await _bucket_with_generation(limiter)
+        key = await _shard0_key(repo)
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key=key,
+            UpdateExpression="SET shard_count = :c",
+            ExpressionAttributeValues={":c": {"N": "4"}},
+        )
+        known = repo._bucket_generations[(repo._namespace_id, "e", "api")]
+
+        # Shard 2 of 4 at the generation known: shard 0 still says so.
+        assert not await _merged_guard_lost(repo, {("e", "api"): (2, known)})
+        # Shard 4 of 4: the count no longer covers it.
+        assert await _merged_guard_lost(repo, {("e", "api"): (4, known)})
+        # A generation the creator did not know.
+        assert await _merged_guard_lost(repo, {("e", "api"): (2, known + 1)})
+
+
+class TestRefreshBucketGeneration:
+    async def test_a_missing_shard_zero_falls_back_to_one_shard(self, limiter):
+        repo = await _bucket_with_generation(limiter)
+        repo._learn_shard_count("e", "api", 8, meta=(False, None))
+        client = await repo._get_client()
+        await client.delete_item(TableName=repo.table_name, Key=await _shard0_key(repo))
+
+        assert await repo.refresh_bucket_generation("e", "api") == 1
+        assert _count(repo) == 1
+        assert repo._bucket_generations[(repo._namespace_id, "e", "api")] == 0
+
+
+class TestMultiResourceGuard:
+    async def test_a_part_planned_from_a_stale_count_draws_again(self, limiter):
+        from tests.fixtures.sharding import pinned_shard
+        from zae_limiter import Limit, schema
+
+        repo = await _bucket_with_generation(limiter)
+        await repo.set_resource_defaults("budget", [Limit.per_minute("rpm", 100)])
+        for _ in range(2):
+            async with limiter.acquire("e", "api", {"rpm": 1}, also={"budget": {"rpm": 1}}):
+                pass
+        repo._learn_shard_count("e", "api", 8, meta=(False, None))
+
+        with pinned_shard(5):
+            async with limiter.acquire("e", "api", {"rpm": 1}, also={"budget": {"rpm": 1}}):
+                pass
+
+        client = await repo._get_client()
+        gone = await client.get_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e", "api", 5)},
+                "SK": {"S": schema.sk_state()},
+            },
+        )
+        assert "Item" not in gone
+        assert _count(repo) == 1

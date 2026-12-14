@@ -105,6 +105,7 @@ REPOSITORY = {
     "create_entity": NOT_BUCKET,
     "_write_parent": NOT_BUCKET,  # META parent_id, GSI1 keys and pgen (ADR-150)
     "build_owner_check": NOT_BUCKET,  # ConditionCheck on META pinning a create (ADR-150)
+    "build_shard_guard": NOT_BUCKET,  # shard 0 guard on a shard N>0 create (ADR-157)
     "delete_limits": NOT_BUCKET,
     "delete_namespace": NOT_BUCKET,
     "delete_resource_defaults": NOT_BUCKET,

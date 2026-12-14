@@ -106,10 +106,13 @@ class TestNewShardJoinsTheWindow:
         # And a live-inherit create never fans out: shard 0 keeps its window.
         assert await _stored_ws_on(repo, "user-1", "session", 0) == T0
 
-    async def test_a_new_shard_with_no_sibling_window_opens_one(self, limiter):
+    async def test_a_swept_shard_zero_is_recreated_before_any_other_shard(self, limiter):
         """Shard 0 swept by TTL (possible only for resource- and system-level
-        configs — ADR-136 gives entity-level buckets none). The degraded case,
-        and the same durability asymmetry ADR-139 records.
+        configs — ADR-136 gives entity-level buckets none). A shard N>0 is only
+        created beside a shard 0 holding a count above N (ADR-157), so the
+        create is cancelled, the count falls back to one shard, and the pass
+        re-plans onto shard 0, which opens its own window (the durability
+        asymmetry ADR-139 records).
         """
         repo = limiter._repository
         await _first_use(limiter, "user-1", T0)
@@ -119,10 +122,9 @@ class TestNewShardJoinsTheWindow:
 
         t_now = T0 + 60_000
         repo._now_ms = lambda: t_now
-        assert await materialise(limiter, "user-1", "session", 1, resource=RESOURCE) == 1
-        assert await _stored_ws_on(repo, "user-1", "session", 1) == t_now
-        # Nothing to transfer from, so the shard takes its full share of 5.
-        assert await _stored_tk_on(repo, "user-1", "session", 1) == 4_000
+        await materialise(limiter, "user-1", "session", 1, resource=RESOURCE)
+        assert await _raw(repo, "user-1", 1) == {}, "no shard 1 without a shard 0"
+        assert await _stored_ws_on(repo, "user-1", "session", 0) == t_now
 
     @pytest.mark.parametrize("offset_ms", [FIVE_HOURS_MS, FIVE_HOURS_MS + 3_600_000])
     async def test_a_new_shard_after_the_window_ended_opens_its_own(self, limiter, offset_ms):

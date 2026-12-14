@@ -2758,6 +2758,11 @@ class SyncRateLimiter:
             )
             planned = [outcome for outcome in outcomes if isinstance(outcome, SyncLease)]
             errors = [outcome for outcome in outcomes if not isinstance(outcome, SyncLease)]
+            if errors and (not reread) and any(isinstance(e, ShardGuardLostError) for e in errors):
+                slow_parts = [(r, c, None, None, h) for r, c, _s, _n, h in slow_parts]
+                return plan_and_commit(
+                    disable_moves, moves_contended, redone, True, enforced, fill_reread
+                )
             if errors:
                 error = self._combined_error(errors, planned)
                 for plan in planned:

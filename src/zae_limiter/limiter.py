@@ -3424,6 +3424,14 @@ class RateLimiter:
             )
             planned = [outcome for outcome in outcomes if isinstance(outcome, Lease)]
             errors = [outcome for outcome in outcomes if not isinstance(outcome, Lease)]
+            if errors and not reread and any(isinstance(e, ShardGuardLostError) for e in errors):
+                # A part planned a shard (and wrote its empty create) from a
+                # count a collapse has lowered (ADR-157): the cache now holds
+                # shard 0's, so every part draws again, once.
+                slow_parts = [(r, c, None, None, h) for r, c, _s, _n, h in slow_parts]
+                return await plan_and_commit(
+                    disable_moves, moves_contended, redone, True, enforced, fill_reread
+                )
             if errors:
                 # Built first: committing a move zeroes the plan's consumption,
                 # and the statuses report what each part was admitted with.

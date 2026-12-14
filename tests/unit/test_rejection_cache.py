@@ -575,12 +575,27 @@ class TestLocalRejection:
         )
 
 
+async def _stored_count(repo, entity_id: str, count: int, resource: str = "r") -> None:
+    """Make shard 0 say ``count`` shards: a shard N>0 is created only beside one that does."""
+    client = await repo._get_client()
+    await client.update_item(
+        TableName=repo.table_name,
+        Key={
+            "PK": {"S": schema.pk_bucket(repo._namespace_id, entity_id, resource, 0)},
+            "SK": {"S": schema.sk_state()},
+        },
+        UpdateExpression="SET shard_count = :c",
+        ExpressionAttributeValues={":c": {"N": str(count)}},
+    )
+
+
 class TestShards:
     """A short shard speaks for itself only (ADR-134, ADR-147 decision 4)."""
 
     async def test_draws_around_a_known_short_shard(self, limiter, repo):
         await _drain(limiter)  # shard 0 exists and is spent
         repo._learn_shard_count("u", "r", 2, meta=(False, None))
+        await _stored_count(repo, "u", 2)
         repo._rejection_cache.store(
             repo._namespace_id,
             "u",
@@ -1425,6 +1440,7 @@ class TestParentShardSteering:
             repo._rejection_cache.parent_of(repo._namespace_id, "u", "r", repo._now_ms()) == "org"
         )
         repo._learn_shard_count("org", "r", 2, meta=(False, None))
+        await _stored_count(repo, "org", 2)
         ns = repo._namespace_id
         parent_targets: list[int] = []
         real = repo._speculative_consume_single

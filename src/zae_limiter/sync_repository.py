@@ -3091,6 +3091,12 @@ class SyncRepository:
         self._fill_images.forget_bucket(self._namespace_id, entity_id, resource)
         return count
 
+    def learn_created_generation(self, entity_id: str, resource: str, sgen: int) -> None:
+        """Record the generation a landed create stamped (ADR-157); never lowers one known."""
+        key = (self._namespace_id, entity_id, resource)
+        if sgen > self._bucket_generations.get(key, -1):
+            self._bucket_generations[key] = sgen
+
     def create_generation(
         self, entity_id: str, resource: str, shard_id: int, now_ms: int, *, created_empty: bool
     ) -> int | None:
