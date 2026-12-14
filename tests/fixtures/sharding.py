@@ -26,6 +26,28 @@ def pinned_shard(shard: int):
         random.randrange, random.choice = real_randrange, real_choice
 
 
+def mark_wcu_hot(repo, entity_id, resource, shard_id) -> None:
+    """Show this process a shard taking writes far past ``wcu``'s ceiling (#848).
+
+    A drained ``wcu`` fill instant is also what a lagging clock reading sees on
+    a quiet shard, so the client splits a shard only when the write rate it
+    measured on its own monotonic clock says it is hot
+    (``FillImageCache.is_wcu_hot``). A helper that sets the balance outright,
+    or folds the writes into one ``ADD``, never let the process watch them
+    land: this records the measurement they would have left. The anchor is
+    placed the shortest measurable span ago with a counter far below any real
+    one, so it reads hot for the next ``WCU_RATE_WINDOW_S`` less that span of
+    this process's clock, until a store re-anchors it.
+    """
+    from zae_limiter.fill_images import WCU_RATE_MIN_SPAN_S
+
+    images = repo._fill_images
+    images._wcu_anchors[(repo._namespace_id, entity_id, resource, shard_id)] = (
+        -(10**15),
+        images._clock() - WCU_RATE_MIN_SPAN_S,
+    )
+
+
 async def drain_wcu(repo, entity_id, shard_id, resource=RESOURCE):
     """Spend a shard's whole ``wcu`` allowance, and slow its refill so it sticks.
 
@@ -60,6 +82,7 @@ async def drain_wcu(repo, entity_id, shard_id, resource=RESOURCE):
                 ":empty": {"N": str(fill_instant.created_empty(repo._now_ms(), slow))},
             },
         )
+        mark_wcu_hot(repo, entity_id, resource, shard_id)
         return
     await client.update_item(
         TableName=repo.table_name,

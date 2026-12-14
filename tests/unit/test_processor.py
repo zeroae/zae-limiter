@@ -13,6 +13,7 @@ from zae_limiter import fill_instant
 from zae_limiter.schedule import ScheduleEntry, decode, decode_reset
 from zae_limiter.schema import BUCKET_SCHED_NONE, MAX_SHARD_COUNT
 from zae_limiter_aggregator.processor import (
+    WCU_PROACTIVE_MIN_BATCH_WRITES,
     BucketRefillState,
     ConsumptionDelta,
     LimitRefillInfo,
@@ -2110,12 +2111,46 @@ class TestTryProactiveShard:
         raise_.assert_not_called()
         assert table.update_item.call_args.kwargs["ExpressionAttributeValues"][":new"] == 4
 
+    @staticmethod
+    def _with_wcu_burst(state: BucketRefillState, writes: int = 100) -> BucketRefillState:
+        """The batch carried ``writes`` admitted writes on the shard (#848)."""
+        state.limits["wcu"] = LimitRefillInfo(
+            tc_delta=writes * 1000,
+            tk_milli=0,
+            cp_milli=1_000_000,
+            ra_milli=1_000_000,
+            rp_ms=1000,
+        )
+        return state
+
+    def test_a_spent_fill_instant_without_a_burst_is_a_lagging_clock(self) -> None:
+        """#848: one write from a client whose clock runs a second ahead of
+        this one leaves the same fill instant a burst does. Without the batch
+        showing the writes, it is not a hot partition."""
+        table = MagicMock()
+        refill = {"wcu_refill_amount_milli": 1_000_000, "wcu_refill_period_ms": 1000}
+        for writes in (0, 1, WCU_PROACTIVE_MIN_BATCH_WRITES - 1):
+            state = self._with_wcu_burst(self._make_state(), writes)
+            now = state.rf_ms
+            with patch("zae_limiter_aggregator.processor.raise_bucket_shards") as raise_:
+                assert not try_proactive_shard(
+                    table,
+                    state,
+                    0,
+                    1_000_000,
+                    now_ms=now,
+                    wcu_fill_instant=(now + 999) * 1_000_000,
+                    **refill,
+                )
+            raise_.assert_not_called()
+        table.update_item.assert_not_called()
+
     def test_wcu_stored_as_a_fill_instant_is_read_exactly(self) -> None:
         """`wcu_fill_instant` is the balance read, and a `tk` beside it is
         ignored: 100 of 1000 tokens left at `now` doubles; a second later
         (`wcu` refills 1000/s) the same fill instant is full and does not."""
         table = MagicMock()
-        state = self._make_state()
+        state = self._with_wcu_burst(self._make_state())
         now = state.rf_ms
         refill = {"wcu_refill_amount_milli": 1_000_000, "wcu_refill_period_ms": 1000}
         # Fill instants are scaled by the refill amount: 900 ms of refill owed.
@@ -2185,8 +2220,8 @@ class TestProactiveShardingFeedback:
         # token (`1000 milli × rp 1000 ms`) further out.
         table.update_item(
             Key=key,
-            UpdateExpression="ADD b_wcu_fi :d",
-            ExpressionAttributeValues={":d": 850_000 * 1000},
+            UpdateExpression="ADD b_wcu_fi :d, b_wcu_tc :c",
+            ExpressionAttributeValues={":d": 850_000 * 1000, ":c": 850_000},
         )
         return table, key
 
@@ -2203,10 +2238,13 @@ class TestProactiveShardingFeedback:
             },
         }
 
-    def _run(self, table, key, now_s: float, invocations: int) -> list[int]:
+    def _run(self, table, key, now_s: float, invocations: int, sustained: bool = True) -> list[int]:
+        """Feed the aggregator its own writes' records. ``sustained``: each
+        batch also carries the 850 writes (#848: a fill-instant `wcu` is hot
+        only when the batch shows them); otherwise only the first does."""
         counts = []
         prev = table.get_item(Key=key)["Item"]
-        rec = self._record(prev, prev)
+        rec = self._record(self._burst_before(prev), prev)
         clock = MagicMock()
         clock.time.return_value = now_s
         clock.perf_counter.return_value = 0.0
@@ -2215,9 +2253,22 @@ class TestProactiveShardingFeedback:
                 process_stream_records([rec], self.TABLE, windows=[])
                 cur = table.get_item(Key=key)["Item"]
                 counts.append(int(cur.get("shard_count", 1)))
-                rec = self._record(prev, cur)
+                rec = self._record(self._burst_before(prev) if sustained else prev, cur)
                 prev = cur
         return counts
+
+    @staticmethod
+    def _burst_before(image: dict) -> dict:
+        """``image`` as it stood 850 writes earlier."""
+        return {**image, "b_wcu_tc": image["b_wcu_tc"] - 850_000}
+
+    def test_its_own_raise_does_not_feed_the_next(self, sync_repository) -> None:
+        """#848: the raise moves no write counter, so its record is no burst."""
+        table, key = self._shard0_after_traffic(sync_repository)
+        xi_s = int(table.get_item(Key=key)["Item"]["xi"]) / 1000
+        counts = self._run(table, key, now_s=xi_s, invocations=4, sustained=False)
+
+        assert counts == [2, 2, 2, 2]
 
     def test_self_fed_doubling_stops_at_max_shard_count(self, sync_repository) -> None:
         table, key = self._shard0_after_traffic(sync_repository)

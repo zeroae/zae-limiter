@@ -1469,6 +1469,13 @@ def try_refill_bucket(
 
 
 WCU_PROACTIVE_THRESHOLD_LOW = 0.2  # Shard when wcu tokens < 20% of capacity
+# The fewest `wcu` writes one batch must show on shard 0 before a `wcu` stored as
+# a fill instant can read as hot (#848). Its fill instant runs 1 ms past the
+# clock of whoever wrote last and its whole range is one second, so a client
+# clock a second ahead of this one read as a spent budget after a single write;
+# the admitted-write counter moves with no clock. A partition really taking
+# over 1000 writes a second fills a batch (`BatchSize` 100) with them.
+WCU_PROACTIVE_MIN_BATCH_WRITES = 50
 
 
 def try_proactive_shard(
@@ -1511,7 +1518,12 @@ def try_proactive_shard(
     reads is low only when a materialising pass stamped ``rf`` less than
     0.2 s before this invocation's clock (``wcu`` refills 1000/s; the
     threshold is 200), so the aggregator rarely doubles before the client
-    already has.
+    already has. A ``wcu`` stored as a fill instant must also show at least
+    ``WCU_PROACTIVE_MIN_BATCH_WRITES`` writes in this batch (#848): its fill
+    instant runs 1 ms past the clock of whoever wrote last, so read at this
+    clock alone a client clock a second ahead looked like a hot partition, and
+    each such write raised the bucket again. The raise's own write moves no
+    counter, so it can no longer feed the next raise either.
 
     Only acts on shard 0 (source of truth for shard_count).
     Uses conditional write to prevent double-bumping.
@@ -1546,6 +1558,13 @@ def try_proactive_shard(
         )
         return False
 
+    if wcu_fill_instant is not None:
+        wcu_info = state.limits.get(WCU_LIMIT_NAME)
+        batch_writes = (wcu_info.tc_delta if wcu_info is not None else 0) // 1000
+        if batch_writes < WCU_PROACTIVE_MIN_BATCH_WRITES:
+            # A lagging clock reads a quiet shard's fill instant as spent
+            # (#848); only a burst in this batch says it is hot.
+            return False
     if (
         wcu_fill_instant is not None
         and now_ms is not None

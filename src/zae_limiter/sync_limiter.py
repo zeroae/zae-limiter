@@ -1452,6 +1452,10 @@ class SyncRateLimiter:
         )
         if wcu_state is not None and try_consume(wcu_state, 1, now_ms).success:
             return (result.shard_id, result.shard_count)
+        if wcu_state is not None and (
+            not self._wcu_shard_is_hot(entity_id, resource, result.shard_id, wcu_state)
+        ):
+            return (result.shard_id, result.shard_count)
         raise_shards = getattr(self._repository, "raise_shards", None)
         if raise_shards is not None and any(
             b.limit_name != WCU_LIMIT_NAME and b.is_dripping_state for b in result.old_buckets or []
@@ -1462,6 +1466,31 @@ class SyncRateLimiter:
         if new_count > result.shard_count:
             return (random.randrange(result.shard_count, new_count), new_count)
         return (result.shard_id, new_count)
+
+    def _wcu_shard_is_hot(
+        self, entity_id: str, resource: str, shard_id: int, wcu_state: BucketState
+    ) -> bool:
+        """Whether a shard whose ``wcu`` reads spent is really taking too many writes (#848).
+
+        A ``wcu`` fill instant runs 1 ms past the clock of whoever wrote last,
+        and its whole range is one second, so a request whose clock reading
+        lags that write by a second (another host's clock, or this request
+        stalled while a concurrent one landed) reads it spent, and no reading
+        of the fill instant can tell that from a hot shard: one request a
+        minute walked a bucket to 32 shards. The shard's admitted-write counter
+        moves with no clock, so the split needs it to show writes arriving
+        near the partition's ceiling, timed on this process's own monotonic
+        clock (``FillImageCache.is_wcu_hot``). Until that can be measured the
+        request takes the slow path on its shard, which neither debits nor
+        rejects on ``wcu``. A ``wcu`` still stored as ``tk`` (an item written
+        before v0.18), or a backend without the image cache, keeps the
+        balance's verdict.
+        """
+        images = getattr(self._repository, "_fill_images", None)
+        if wcu_state.fill_instant is None or images is None:
+            return True
+        key = (self._repository.namespace_id, entity_id, resource, shard_id)
+        return bool(images.is_wcu_hot(key, wcu_state.total_consumed_milli))
 
     def _compensate_child(
         self,

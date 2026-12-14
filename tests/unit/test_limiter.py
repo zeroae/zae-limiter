@@ -11,6 +11,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from tests.fixtures.balances import balance_milli, empty_fill_instant
+from tests.fixtures.sharding import mark_wcu_hot
 from tests.fixtures.windows import FIVE_HOURS_MS, SESSION_10, T0
 from zae_limiter import (
     CacheStats,
@@ -134,6 +135,7 @@ async def exhaust_wcu(repo, entity_id: str, resource: str, shard_id: int = 0) ->
         ExpressionAttributeNames=names,
         ExpressionAttributeValues=values,
     )
+    mark_wcu_hot(repo, entity_id, resource, shard_id)
 
 
 async def owner_stamp(repo, entity_id: str) -> dict:
@@ -213,6 +215,10 @@ async def drain_wcu_at(repo, entity_id: str, resource: str, shard_id: int, rf_ms
     A ``wcu`` stored as a fill instant (#821) is set to the one that is empty
     at ``rf_ms`` (ADR-154); one stored as ``tk`` is set to 0. Either refills
     from there, so it stays drained only while the clock stays at ``rf_ms``.
+
+    A drained fill instant is also what a lagging clock reading sees on a quiet
+    shard (#848), so the split needs the write rate a real drain leaves
+    (``tests.fixtures.sharding.mark_wcu_hot``).
     """
     from zae_limiter import schema
 
@@ -241,6 +247,7 @@ async def drain_wcu_at(repo, entity_id: str, resource: str, shard_id: int, rf_ms
         ExpressionAttributeNames=names,
         ExpressionAttributeValues=values,
     )
+    mark_wcu_hot(repo, entity_id, resource, shard_id)
 
 
 class TestRateLimiterEntities:
