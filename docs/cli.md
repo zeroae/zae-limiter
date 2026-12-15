@@ -38,7 +38,7 @@ The CLI respects standard AWS environment variables:
 Most data-access commands accept `--namespace` / `-N` to scope operations to a specific namespace. When omitted, operations default to the `"default"` namespace.
 
 !!! note "Namespace registration"
-    Commands that **write** (`set-*`, `delete-*`, `entity create`, `disable` / `enable` / `clear-disabled`, `set-cascade` / `clear-cascade`, `entity set-parent`, `entity reset` / `entity top-up`, `limits apply`) register the namespace if it does not exist yet. Commands that only **read** never do: they exit 1 and name the register command (see [Read-Only Commands](#read-only-commands)).
+    Commands that **write** (`set-*`, `delete-*`, `entity create`, `disable` / `enable` / `clear-disabled`, `set-cascade` / `clear-cascade`, `entity set-parent`, `entity reset` / `entity top-up`, `entity collapse-shards`, `limits apply`) register the namespace if it does not exist yet. Commands that only **read** never do: they exit 1 and name the register command (see [Read-Only Commands](#read-only-commands)).
 
 ```bash
 # Entity operations in a specific namespace
@@ -716,6 +716,38 @@ since) exits 1 naming it. A quota top-up needs a stack whose Lambdas are **0.17.
 (an older aggregator would clamp the purchase away): otherwise the command exits 1 and names
 `zae-limiter upgrade`. The
 first top-up raises the stack's minimum client version to 0.17.0. A reset is not gated.
+
+## Collapsing Over-Sharded Buckets
+
+`entity list-over-sharded` finds buckets whose stored shard count is above a threshold, and
+`entity collapse-shards` collapses them back to one shard (#747, [ADR-157](adr/157-collapse-over-sharded-buckets.md)).
+They repair the entities a pre-#745 aggregator left at hundreds or thousands of shards. The
+runbook is [Over-sharded entities](operations/rate-limits.md#over-sharded-entities).
+
+```bash
+# Find them (scans the namespace's items; output is ENTITY_ID  RESOURCE  SHARD_COUNT)
+zae-limiter entity list-over-sharded
+
+# Collapse one bucket, asking first
+zae-limiter entity collapse-shards user-123 --resource gpt-4
+
+# Collapse every bucket stored above 32 shards, without asking
+zae-limiter entity collapse-shards --all --yes
+```
+
+| Command | Option | Meaning |
+|---------|--------|---------|
+| `entity list-over-sharded` | `--threshold N` (default 32) | List buckets storing a shard count above `N` |
+| `entity collapse-shards ID` | `--resource/-r` (required with `ID`) | The resource to collapse, one at a time |
+| | `--all` | Instead of `ID`: collapse every bucket above `--threshold` in the namespace |
+| | `--threshold N` (default 32) | With `--all`: the count above which a bucket is collapsed |
+| | `--yes/-y` | Do not ask for confirmation (required with `--all`) |
+
+No client has to be stopped. A dripping limit keeps its total balance; a quota is reset to a
+fresh period, as `entity reset` does (up to one allowance is granted again). A collapse that
+stopped part-way is finished by running it again; the command exits 1 and says so when shards
+remain. It needs a stack whose Lambdas are **0.19.0 or later** and raises the stack's minimum
+client version to 0.19.0.
 
 ## Moving an Entity to a New Parent
 
