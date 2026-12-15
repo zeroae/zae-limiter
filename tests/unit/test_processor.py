@@ -2158,6 +2158,23 @@ class TestTryProactiveShard:
         state.wcu_untimed = True
         assert not self._raises(state)
 
+    def test_the_span_is_read_off_each_record_stamp(self) -> None:
+        """Whole seconds, rounded down; a missing or garbled stamp measures nothing."""
+        from zae_limiter_aggregator.processor import _note_wcu_write
+
+        state = self._make_state()
+        for stamp in (1_700_000_002.9, 1_700_000_000.2, "1700000001"):
+            _note_wcu_write(state, {"dynamodb": {"ApproximateCreationDateTime": stamp}})
+        assert (state.wcu_first_s, state.wcu_last_s, state.wcu_untimed) == (
+            1_700_000_000,
+            1_700_000_002,
+            False,
+        )
+        for record in ({"dynamodb": {}}, {"dynamodb": {"ApproximateCreationDateTime": "x"}}):
+            untimed = self._make_state()
+            _note_wcu_write(untimed, record)
+            assert untimed.wcu_untimed
+
     def test_a_spent_fill_instant_without_a_burst_is_a_lagging_clock(self) -> None:
         """#848: one write from a client whose clock runs a second ahead of
         this one leaves the same fill instant a burst does. Without the batch
