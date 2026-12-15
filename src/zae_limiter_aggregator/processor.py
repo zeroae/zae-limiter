@@ -1625,8 +1625,11 @@ def try_proactive_shard(
         and wcu_refill_period_ms > 0
         and wcu_refill_amount_milli > 0
     ):
-        # Never read before the item's expression instant: a clock behind the
-        # one that stamped it would see a full budget as spent, and raise.
+        # Never read before the item's expression instant. That alone does not
+        # keep a clock behind the last writer's from reading a quiet budget as
+        # spent: fast-path writes move the fill instant past `xi` without
+        # moving `xi`. The write-rate gate above is what the read relies on
+        # (#848).
         wcu_tk_milli = fill_instant.balance_milli(
             wcu_fill_instant,
             max(now_ms, state.xi_ms or now_ms),
