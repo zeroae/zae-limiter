@@ -1234,14 +1234,14 @@ class TestE2EAWSSpeculativeConsume:
 
 
 class TestE2EAWSFillInstants:
-    """Fill instants on real DynamoDB: a mispredicted write and a shard raise (#825).
+    """Fill instants on real DynamoDB: a mispredicted write, a raise and a collapse (#825, #747).
 
     moto and LocalStack emulate condition expressions and
     ``ReturnValuesOnConditionCheckFailure``; only real DynamoDB shows that the
     fast path's refused first write returns the item it was refused on, that
     the write planned from it lands (ADR-154), and that a raise's marker
     writes and its one transaction with the owner check commit together and
-    move no token (ADR-156). Each test freezes the repositories' clocks, so
+    move no token (ADR-156). Those two freeze the repositories' clocks, so
     nothing refills between the reads and every balance is exact.
     """
 
@@ -1407,6 +1407,157 @@ class TestE2EAWSFillInstants:
         assert balances == [500_000, 200_000]  # min(b, C/2) stays, the rest moves
         assert all(int(item["shard_count"]["N"]) == 2 for item in items)
         assert all(schema.BUCKET_FIELD_RAISE not in item for item in items)
+
+    async def _over_shard(self, repo: Repository, entity_id: str, count: int) -> None:
+        """Store ``entity_id``'s one-shard bucket as a pre-#745 aggregator left it:
+        ``count`` full shards, each storing that count, with no bucket generation."""
+        from tests.fixtures.balances import full_fill_instant
+        from zae_limiter import schema
+
+        client = await repo._get_client()
+        first = await self._item(repo, entity_id)
+        first.pop(schema.BUCKET_FIELD_SGEN, None)
+        xi = int(first[schema.BUCKET_FIELD_XI]["N"])
+        cp, ra, rp = (
+            int(first[schema.bucket_attr("rpm", field)]["N"])
+            for field in (schema.BUCKET_FIELD_CP, schema.BUCKET_FIELD_RA, schema.BUCKET_FIELD_RP)
+        )
+        full = {"N": str(full_fill_instant(xi, cp, ra, rp, count))}
+        puts = [
+            {
+                "PutRequest": {
+                    "Item": {
+                        **first,
+                        "PK": {
+                            "S": schema.pk_bucket(
+                                repo._namespace_id, entity_id, self.RESOURCE, shard
+                            )
+                        },
+                        "GSI2SK": {"S": schema.gsi2_sk_bucket(entity_id, shard)},
+                        "GSI3SK": {"S": schema.gsi3_sk_bucket(self.RESOURCE, shard)},
+                        "shard_count": {"N": str(count)},
+                        schema.bucket_attr("rpm", schema.BUCKET_FIELD_FI): full,
+                    }
+                }
+            }
+            for shard in range(count)
+        ]
+        for start in range(0, count, 25):
+            pending = {repo.table_name: puts[start : start + 25]}
+            for attempt in range(8):
+                response = await client.batch_write_item(RequestItems=pending)
+                pending = response.get("UnprocessedItems") or {}
+                if not pending:
+                    break
+                await asyncio.sleep(0.1 * 2**attempt)
+            assert not pending, "could not seed the over-sharded bucket"
+
+    async def _stored_shards(self, repo: Repository, entity_id: str) -> int:
+        """How many bucket items the entity has, read strongly consistently."""
+        client = await repo._get_client()
+        found = 0
+        params: dict[str, Any] = {
+            "TableName": repo.table_name,
+            "ConsistentRead": True,
+            "FilterExpression": "begins_with(PK, :p) AND SK = :s",
+            "ExpressionAttributeValues": {
+                ":p": {"S": f"{repo._namespace_id}/BUCKET#{entity_id}#"},
+                ":s": {"S": "#STATE"},
+            },
+            "Select": "COUNT",
+        }
+        while True:
+            response = await client.scan(**params)
+            found += response["Count"]
+            if not response.get("LastEvaluatedKey"):
+                return found
+            params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    @pytest.mark.asyncio(loop_scope="class")
+    async def test_a_collapse_under_a_running_client_keeps_every_token(
+        self, fill_repo, unique_name_class
+    ):
+        """2048 shards to one while a client that cached 2048 keeps spending (ADR-157, #747).
+
+        Only real DynamoDB shows the conditional deletes returning the image
+        they removed, the guarded creates racing them, and how long the drain
+        takes: the window in which a client can spend a shard's refill beside
+        shard 0's. The limit refills one token an hour, so every token is
+        accounted for: held before, less spent meanwhile, is held after.
+        """
+        from tests.fixtures.balances import balance_milli
+        from zae_limiter import RateLimitExceeded, schema
+
+        repo = fill_repo
+        entity_id = "fi-collapse"
+        shards, share = 2_048, 100
+        capacity = shards * share
+        slow = Limit.custom("rpm", capacity=capacity, refill_amount=1, refill_period_seconds=3_600)
+        await repo.set_limits(entity_id, [slow], resource=self.RESOURCE)
+        async with RateLimiter(repository=repo).acquire(
+            entity_id, self.RESOURCE, consume={"rpm": 1}
+        ):
+            pass
+        await self._over_shard(repo, entity_id, shards)
+        assert await self._stored_shards(repo, entity_id) == shards
+
+        # A second process, with its own caches, that believes in 2048 shards.
+        stale = await Repository.connect("default", stack=unique_name_class, region="us-east-1")
+        spent = 0
+        contended = 0
+        stop = asyncio.Event()
+        limiter = RateLimiter(repository=stale)
+
+        async def keep_spending() -> None:
+            nonlocal spent, contended
+            while not stop.is_set():
+                try:
+                    async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 1}):
+                        spent += 1
+                except RateLimitExceeded as e:
+                    assert e.contended, e.as_dict()
+                    contended += 1
+
+        try:
+            async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 1}):
+                spent += 1
+            key = (stale._namespace_id, entity_id)
+            # It finds shard 0 missing from its cache, then learns the stored count.
+            while stale._entity_cache[key][2].get(self.RESOURCE) != shards:
+                async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 1}):
+                    spent += 1
+
+            spenders = [asyncio.create_task(keep_spending()) for _ in range(8)]
+            before_collapse = spent
+            started = time.monotonic()
+            result = await repo.collapse_shards(entity_id, self.RESOURCE)
+            elapsed = time.monotonic() - started
+            during = spent - before_collapse
+            # The client goes on spending on the bucket that is left.
+            after_collapse = spent
+            await asyncio.sleep(2)
+            stop.set()
+            await asyncio.gather(*spenders)
+        finally:
+            stop.set()
+            await stale.close()
+
+        print(
+            f"collapse of {shards} shards: {elapsed:.2f} s; client spent {during} during, "
+            f"{spent - after_collapse} after; {contended} contended"
+        )
+        assert (result.from_count, result.drained, result.remaining) == (shards, shards - 1, 0)
+        assert during > 0 and spent > after_collapse
+        assert stale._entity_cache[key][2][self.RESOURCE] == 1
+        assert await self._stored_shards(repo, entity_id) == 1
+
+        item = await self._item(repo, entity_id)
+        assert item["shard_count"] == {"N": "1"}
+        assert int(item[schema.BUCKET_FIELD_SGEN]["N"]) > 0
+        held = balance_milli(repo, item, "rpm", int(time.time() * 1000))
+        # Floors cost under a millitoken a shard; the refill is a token an hour.
+        expected = (capacity - spent) * 1_000
+        assert expected - 2 * shards <= held <= expected + 1_000, (held, expected, spent)
 
 
 class TestE2EAWSProvisioner:

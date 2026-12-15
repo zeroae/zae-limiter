@@ -158,7 +158,9 @@ It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a shard 
 shard raise), run the command again promptly to finish it; the command exits 1 and says so when
 shards remain. Until a leftover shard is deleted, a client that has not yet seen the new
 generation can spend that shard's refill on top of shard 0's, so the entity can exceed its limit
-by up to the refill of that time. A bucket that is already one
+by up to the refill of that time. A collapse of 2048 shards took about 5.5 seconds on AWS, so a
+run that completes can exceed a per-minute limit by at most about 9% of one minute's allowance,
+once. A bucket that is already one
 shard, or has no bucket, is left alone. Each collapse writes a `bucket_shards_collapsed` audit
 event, and the Python API is `Repository.collapse_shards(entity_id, resource)`.
 
