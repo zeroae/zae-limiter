@@ -13406,6 +13406,49 @@ class Repository:
                 ttl = max(ttl, -(-period_end_ms // 1000))
         return ttl
 
+    async def list_over_sharded_buckets(
+        self, threshold: int = schema.MAX_SHARD_COUNT
+    ) -> list[tuple[str, str, int]]:
+        """Every (entity, resource) in the namespace storing a shard count above ``threshold``.
+
+        Returns ``(entity_id, resource, highest stored count)`` sorted by count,
+        largest first. A bucket a pre-#745 aggregator walked past
+        ``MAX_SHARD_COUNT`` is the target; the default threshold finds exactly
+        those, since nothing this version writes exceeds it. Orphan shards a
+        stopped collapse left behind are listed too (under the count they
+        store), which is how an interrupted collapse is found again.
+
+        Cost: a **table scan** filtered to this namespace's bucket items
+        (DynamoDB reads, and bills, every item scanned; ~0.5 RCU per 4 KB
+        eventually consistent). An operator tool, never on a request path.
+        """
+        client = await self._get_client()
+        found: dict[tuple[str, str], int] = {}
+        params: dict[str, Any] = {
+            "TableName": self.table_name,
+            "FilterExpression": "begins_with(PK, :ns) AND SK = :sk AND shard_count > :cap",
+            "ExpressionAttributeValues": {
+                ":ns": {"S": f"{self._namespace_id}/BUCKET#"},
+                ":sk": {"S": schema.sk_state()},
+                ":cap": {"N": str(threshold)},
+            },
+            "ProjectionExpression": "PK, shard_count",
+        }
+        while True:
+            response = await client.scan(**params)
+            for item in response.get("Items", []):
+                _, entity_id, resource, _shard = schema.parse_bucket_pk(item["PK"]["S"])
+                key = (entity_id, resource)
+                found[key] = max(found.get(key, 0), int(item["shard_count"]["N"]))
+            last = response.get("LastEvaluatedKey")
+            if not last:
+                break
+            params["ExclusiveStartKey"] = last
+        return sorted(
+            ((entity_id, resource, count) for (entity_id, resource), count in found.items()),
+            key=lambda row: (-row[2], row[0], row[1]),
+        )
+
     @clears_rejection_cache
     async def collapse_shards(
         self,

@@ -4907,6 +4907,213 @@ def entity_top_up(
 
 
 @entity.command(
+    "list-over-sharded",
+    epilog="""\b
+Examples:
+    \b
+    # Find buckets stored past the shard cap (#747)
+    zae-limiter entity list-over-sharded
+    \b
+    # Anything stored above 8 shards, in one namespace
+    zae-limiter entity list-over-sharded --threshold 8 -N tenant-alpha
+""",
+)
+@click.option(
+    "--threshold",
+    type=click.IntRange(min=1),
+    default=32,
+    show_default=True,
+    help="List buckets storing a shard count above this.",
+)
+@click.option(
+    "--name",
+    "-n",
+    default=DEFAULT_STACK_NAME,
+    show_default=True,
+    help="Stack identifier used as the CloudFormation stack name.",
+)
+@click.option("--region", help="AWS region (default: use boto3 defaults)")
+@click.option(
+    "--endpoint-url",
+    help="AWS endpoint URL (e.g., http://localhost:4566 for LocalStack)",
+)
+@namespace_option
+def entity_list_over_sharded(
+    threshold: int,
+    name: str,
+    region: str | None,
+    endpoint_url: str | None,
+    namespace: str,
+) -> None:
+    """List buckets whose stored shard count is above a threshold.
+
+    An aggregator older than #745 could walk a bucket past the cap of 32
+    shards, leaving the entity almost fully blocked. Each line is
+    ``ENTITY_ID  RESOURCE  SHARD_COUNT``, largest first; repair one with
+    ``entity collapse-shards``. This scans the whole table (every item is read
+    and billed), so run it as an operator, not on a schedule.
+
+    \f
+
+    **Examples:**
+        ```bash
+        zae-limiter entity list-over-sharded
+        zae-limiter entity list-over-sharded --threshold 8 -N tenant-alpha
+        ```
+    """
+
+    async def _run() -> None:
+        repo = await _connect_read_only(name, region, endpoint_url, namespace)
+        try:
+            rows = await repo.list_over_sharded_buckets(threshold)
+            for entity_id, resource, count in rows:
+                click.echo(f"{entity_id}\t{resource}\t{count}")
+            if not rows:
+                click.echo(f"No bucket stores more than {threshold} shards")
+        except Exception as e:
+            click.echo(f"Error: Failed to list over-sharded buckets: {e}", err=True)
+            sys.exit(1)
+        finally:
+            await repo.close()
+
+    asyncio.run(_run())
+
+
+@entity.command(
+    "collapse-shards",
+    epilog="""\b
+Examples:
+    \b
+    # Collapse one over-sharded bucket back to a single shard
+    zae-limiter entity collapse-shards user-123 -r gpt-4 --yes
+    \b
+    # Collapse every bucket stored above 32 shards in the namespace
+    zae-limiter entity collapse-shards --all --yes
+""",
+)
+@click.argument("entity_id", required=False)
+@click.option("--resource", "-r", default=None, help="Resource to collapse (with ENTITY_ID).")
+@click.option(
+    "--all",
+    "collapse_all",
+    is_flag=True,
+    help="Collapse every bucket in the namespace stored above --threshold shards.",
+)
+@click.option(
+    "--threshold",
+    type=click.IntRange(min=1),
+    default=32,
+    show_default=True,
+    help="With --all: collapse buckets storing a shard count above this.",
+)
+@click.option("--yes", "-y", is_flag=True, help="Do not ask for confirmation.")
+@click.option(
+    "--name",
+    "-n",
+    default=DEFAULT_STACK_NAME,
+    show_default=True,
+    help="Stack identifier used as the CloudFormation stack name.",
+)
+@click.option("--region", help="AWS region (default: use boto3 defaults)")
+@click.option(
+    "--endpoint-url",
+    help="AWS endpoint URL (e.g., http://localhost:4566 for LocalStack)",
+)
+@namespace_option
+def entity_collapse_shards(
+    entity_id: str | None,
+    resource: str | None,
+    collapse_all: bool,
+    threshold: int,
+    yes: bool,
+    name: str,
+    region: str | None,
+    endpoint_url: str | None,
+    namespace: str,
+) -> None:
+    """Collapse an over-sharded bucket back to one shard (ADR-157, #747).
+
+    ENTITY_ID is the entity (e.g., 'user-123'); give --resource with it, or
+    --all to find every bucket stored above --threshold shards and collapse
+    each. A dripping limit keeps its balance exactly (every shard's balance is
+    folded onto the one that remains); a quota is reset to a fresh period, as
+    ``entity reset`` does, so up to one allowance is granted again. Running
+    clients adopt the single shard on their next request. Safe to repeat: a
+    collapse that stopped part-way is finished by running it again.
+
+    \f
+
+    **Examples:**
+        ```bash
+        zae-limiter entity collapse-shards user-123 -r gpt-4 --yes
+        zae-limiter entity collapse-shards --all --yes
+        ```
+    """
+    if collapse_all == (entity_id is not None):
+        raise click.UsageError("Give either ENTITY_ID with --resource, or --all.")
+    if entity_id is not None and not resource:
+        raise click.UsageError("--resource is required with ENTITY_ID.")
+    if collapse_all and resource:
+        raise click.UsageError("--resource cannot be used with --all.")
+    if collapse_all and not yes:
+        raise click.UsageError("--all changes many buckets: pass --yes to confirm.")
+
+    async def _run() -> None:
+        repo = await _connect(name, region, endpoint_url, namespace)
+        try:
+            if collapse_all:
+                targets = [
+                    (found_entity, found_resource)
+                    for found_entity, found_resource, _count in (
+                        await repo.list_over_sharded_buckets(threshold)
+                    )
+                ]
+                if not targets:
+                    click.echo(f"No bucket stores more than {threshold} shards")
+                    return
+            else:
+                assert entity_id is not None and resource is not None
+                targets = [(entity_id, resource)]
+                if not yes:
+                    click.confirm(
+                        f"Collapse '{entity_id}' on '{resource}' to one shard? "
+                        "A quota starts a fresh period.",
+                        abort=True,
+                    )
+            failures = 0
+            for target_entity, target_resource in targets:
+                try:
+                    result = await repo.collapse_shards(target_entity, target_resource)
+                except Exception as e:
+                    failures += 1
+                    click.echo(
+                        f"Error: Failed to collapse '{target_entity}' on '{target_resource}': {e}",
+                        err=True,
+                    )
+                    continue
+                if result.from_count <= 1:
+                    click.echo(
+                        f"Nothing to collapse: '{target_entity}' on '{target_resource}' "
+                        "is one shard or has no bucket"
+                    )
+                    continue
+                line = (
+                    f"Collapsed '{target_entity}' on '{target_resource}' "
+                    f"({result.from_count} -> 1 shards; {result.drained} deleted)"
+                )
+                if result.remaining:
+                    failures += 1
+                    line += f"; {result.remaining} left, run the command again"
+                click.echo(line)
+            if failures:
+                sys.exit(1)
+        finally:
+            await repo.close()
+
+    asyncio.run(_run())
+
+
+@entity.command(
     "list",
     epilog="""\b
 Examples:

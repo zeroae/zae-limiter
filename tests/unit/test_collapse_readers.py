@@ -90,3 +90,50 @@ class TestOrphansDoNotWidenAReadSet:
         )
         result = await repo.reset_bucket("e1", RESOURCE)
         assert result.shards == 4
+
+
+class TestListOverShardedBuckets:
+    async def _store_count(self, repo: Any, shard: int, count: int) -> None:
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", RESOURCE, shard)},
+                "SK": {"S": schema.sk_state()},
+            },
+            UpdateExpression="SET shard_count = :c",
+            ExpressionAttributeValues={":c": {"N": str(count)}},
+        )
+
+    async def test_it_lists_buckets_above_the_threshold_largest_first(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        repo = await _sharded(limiter, clock, 4)
+        assert await repo.list_over_sharded_buckets() == []
+        assert await repo.list_over_sharded_buckets(2) == [("e1", RESOURCE, 4)]
+        # An orphan storing more is reported under its own count, once.
+        await self._store_count(repo, 3, 2048)
+        assert await repo.list_over_sharded_buckets() == [("e1", RESOURCE, 2048)]
+
+    async def test_it_pages_through_the_scan(self, limiter, clock) -> None:  # noqa: F811
+        repo = await _sharded(limiter, clock, 4)
+        client = await repo._get_client()
+        original = client.scan
+        calls = 0
+
+        async def one_item_pages(**kwargs):
+            nonlocal calls
+            calls += 1
+            response = await original(**kwargs)
+            if calls == 1:
+                response["LastEvaluatedKey"] = {
+                    "PK": {"S": "x"},
+                    "SK": {"S": schema.sk_state()},
+                }
+            return response
+
+        with patch.object(client, "scan", side_effect=one_item_pages):
+            assert await repo.list_over_sharded_buckets(2) == [("e1", RESOURCE, 4)]
+        assert calls == 2
