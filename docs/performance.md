@@ -257,12 +257,13 @@ infrastructure limit tracks per-partition write pressure.
    arriving at 500 a second or more (#848): `wcu` runs 1 ms past its last writer's clock, so a
    request whose clock reading lags that write (another host's clock, or a stalled request)
    reads a quiet partition as spent. Until the rate shows it hot, the request takes the slow
-   path on the same shard
+   path on the same shard, whose write is counted in the rate like any other
 4. A dripping shard the client creates later, while others of its bucket exist (one a TTL
    swept, say), starts empty and fills at its share's rate
 5. The Lambda aggregator, when deployed, is a backstop: it raises the bucket the same way when
    the stored `wcu` balance, projected to now, is below 20% of capacity and the stream batch
-   carries at least 50 `wcu` writes on shard 0 (never past 32), though
+   shows at least 50 `wcu` writes a second on shard 0, timed on the stream's own record
+   stamps rather than any client's clock (never past 32), though
    it rarely does so before the client has (step 3 is what protects a hot shard)
 6. For a quota-only bucket, shard count changes on shard 0 are propagated to the other shards
    by the aggregator, which also pre-creates the new shard items

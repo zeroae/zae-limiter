@@ -1578,6 +1578,9 @@ class Lease:
                         resource=resource,
                         consumed=consumed,
                         refill_amounts=refill_amounts,
+                        # A write to the partition like any other: counted in
+                        # `b_wcu_tc`, the rate a shard is split on (#848).
+                        count_write=True,
                         # The `tk` each refill delta was computed from (#730).
                         read_tokens={
                             e.limit.name: e._original_tokens_milli

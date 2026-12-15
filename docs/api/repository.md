@@ -238,6 +238,15 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     Every bucket created stores its dripping limits, the reserved `wcu`
     included, as fill instants (#821).
 
+!!! warning "Changing in v0.19.0: the slow path counts its write (#848)"
+    A custom backend must accept **`build_composite_normal(count_write=)`**.
+    When true, ADD 1000 to the reserved `wcu` limit's counter `b_wcu_tc` and
+    leave its balance alone: fold it into `wcu`'s `FillInstantWrite`
+    `consumed_milli` when the write stores that fill instant, and skip it when
+    `wcu` is written as `tk`. The client splits a shard on the write rate that
+    counter shows, so a backend that ignores the keyword only under-counts: a
+    partition loaded through the slow path is split later, never sooner.
+
 !!! note "New in v0.18.0: `raise_shards` (optional, ADR-156, #821)"
     At `wcu` exhaustion the limiter raises a bucket holding a dripping limit
     through `raise_shards(entity_id, resource, current_count)`, which must
