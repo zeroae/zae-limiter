@@ -19321,7 +19321,7 @@ Every bucket created stores its dripping limits, the reserved <code>wcu</code>
 included, as fill instants (#821).</p>
 </div>
 <div class="admonition warning">
-<p class="admonition-title">Changing in v0.19.0: the slow path counts its write (#848)</p>
+<p class="admonition-title">Changing in v0.18.1: the slow path counts its write (#848)</p>
 <p>A custom backend must accept <strong><code>build_composite_normal(count_write=)</code></strong>.
 When true, ADD 1000 to the reserved <code>wcu</code> limit's counter <code>b_wcu_tc</code> and
 leave its balance alone: fold it into <code>wcu</code>'s <code>FillInstantWrite</code>
@@ -22084,7 +22084,7 @@ or <code>read_tokens</code>. <code>expressed</code> is <code>(xi, read)</code>: 
 instant the write stamps, pinned on the one read (absent when None).
 <code>pin_shard_count_equal</code> pins <code>shard_count</code> on the count the fill
 instants were computed at.</p>
-<p><code>count_write</code> (#848, v0.19.0): <code>ADD</code> one write (1000 millitokens)
+<p><code>count_write</code> (#848, v0.18.1): <code>ADD</code> one write (1000 millitokens)
 to the reserved <code>wcu</code> limit's counter <code>b_wcu_tc</code>, never its
 balance, so the counter a client splits a shard on counts slow-path
 writes too. A backend must accept the keyword; one that ignores it
