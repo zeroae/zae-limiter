@@ -19,6 +19,7 @@ from tests.unit.test_shard_raise import (
     TPM,
     _balances,
     _item,
+    _key,
     _spend_on,
     clock,  # noqa: F401  (fixture)
 )
@@ -39,6 +40,31 @@ async def _sharded(limiter, clock, count: int, limits=(RPM, TPM)) -> Any:  # noq
             await _spend_on(limiter, "e1", shard, rpm=1 + shard, tpm=37 * (shard + 1))
     clock.now += 1_234
     return repo
+
+
+async def _emptied(limiter, clock, count: int) -> None:  # noqa: F811
+    """An ``rpm``-only bucket of ``count`` shards, every one spent to zero."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [RPM], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpm=1000 - 1000 // count * (count - 1))
+    current = 1
+    while current < count:
+        current = await repo.raise_shards("e1", RESOURCE, current)
+    for shard, balance in enumerate(await _balances(repo, "e1", "rpm", count, clock.now)):
+        if balance:
+            await _spend_on(limiter, "e1", shard, rpm=balance // 1000)
+    assert await _balances(repo, "e1", "rpm", count, clock.now) == [0] * count
+
+
+async def _stop_after_the_flip(repo) -> None:
+    """Run a collapse that dies before it deletes a shard."""
+
+    async def killed(*_args):
+        raise RuntimeError("the process was killed")
+
+    with patch.object(repo, "_drain_shard", killed):
+        with pytest.raises(RuntimeError):
+            await repo.collapse_shards("e1", RESOURCE)
 
 
 class TestTheCollapse:
@@ -139,7 +165,7 @@ class TestTheCollapse:
         async with limiter.acquire("e1", RESOURCE, consume={"sess": 400}):
             pass
 
-    async def test_a_collapse_that_stops_part_way_only_under_admits_and_a_rerun_finishes(
+    async def test_a_rerun_finishes_a_collapse_that_stopped_part_way(
         self,
         limiter,
         clock,  # noqa: F811
@@ -195,6 +221,85 @@ class TestTheCollapse:
         refill = 1000 * 1000 * 30_000 // 60_000  # 30 s at the full rate
         assert after is not None
         assert before + refill - 8 <= after <= before + refill, (before, after)
+
+    @pytest.mark.parametrize("raised_again", [False, True])
+    async def test_a_rerun_does_not_fold_refill_shard_zero_already_earned(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        raised_again,
+    ) -> None:
+        """#850 review: the rerun read leftover shards at its own clock, so a bucket
+        empty at the flip admitted a minute's refill twice (1000, then 870 more)."""
+        repo = limiter._repository
+        await _emptied(limiter, clock, 8)
+        await _stop_after_the_flip(repo)
+        clock.now += 60_000
+        await _spend_on(limiter, "e1", 0, rpm=1000)  # the whole minute's refill
+        if raised_again:
+            # A hot entity doubles the new bucket before the rerun: the rerun
+            # flips again, and the old orphans still date from the first flip.
+            client = await repo._get_client()
+            await client.delete_item(TableName=repo.table_name, Key=_key(repo, "e1", 1))
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+
+        result = await repo.collapse_shards("e1", RESOURCE)
+
+        assert result.from_count == (2 if raised_again else 1)
+        assert result.drained == 7
+        (after,) = await _balances(repo, "e1", "rpm", 1, clock.now)
+        # Under one token: on this frozen clock the generation is a millisecond
+        # past the flip (it must exceed the create's), worth 17 millitokens.
+        assert after is not None and after < 1000
+
+    async def test_a_debt_on_a_drained_shard_moves_to_shard_zero(self, limiter, clock) -> None:  # noqa: F811
+        repo = await _sharded(limiter, clock, 4)
+        with pinned_shard(2):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}) as lease:
+                await lease.adjust(rpm=5000)
+        before = sum(b for b in await _balances(repo, "e1", "rpm", 4, clock.now) if b is not None)
+        assert before < 0
+        tc = (await _item(repo, "e1", 0))[schema.bucket_attr("rpm", "tc")]
+
+        await repo.collapse_shards("e1", RESOURCE)
+
+        (after,) = await _balances(repo, "e1", "rpm", 1, clock.now)
+        assert after is not None
+        assert before - 8 <= after <= before + 8
+        # Moving a debt is not new consumption.
+        assert (await _item(repo, "e1", 0))[schema.bucket_attr("rpm", "tc")] == tc
+
+    async def test_refill_spent_on_a_leftover_shard_is_not_charged_as_debt(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        """A shard that kept spending its refill for an hour after a stopped collapse
+        owes nothing now; read at the old flip it would owe the whole hour."""
+        repo = limiter._repository
+        await _emptied(limiter, clock, 2)
+        left = await _item(repo, "e1", 1)
+        await _stop_after_the_flip(repo)
+        flipped = clock.now
+        clock.now += 3_600_000
+        # What steady spending leaves: the fill instant at "just emptied" again.
+        fi_attr = schema.bucket_attr("rpm", "fi")
+        moved = int(left[fi_attr]["N"]) + 3_600_000 * 1_000_000
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key=_key(repo, "e1", 1),
+            UpdateExpression="SET #f = :f",
+            ExpressionAttributeNames={"#f": fi_attr},
+            ExpressionAttributeValues={":f": {"N": str(moved)}},
+        )
+        image = await _item(repo, "e1", 1)
+        assert shard_lower.fold_amounts(image, flipped, clock.now) == {}
+
+        await repo.collapse_shards("e1", RESOURCE)
+
+        (after,) = await _balances(repo, "e1", "rpm", 1, clock.now)
+        assert after == 1000 * 1000
 
     async def test_a_shard_raised_after_the_flip_is_left_alone(self, limiter, clock) -> None:  # noqa: F811
         repo = await _sharded(limiter, clock, 2)
@@ -259,7 +364,7 @@ class TestThePlanner:
         assert (
             plan is not None and "b_rpm_fi" not in plan.update["ExpressionAttributeNames"].values()
         )
-        assert shard_lower.fold_amounts(item, 2_000) == {}
+        assert shard_lower.fold_amounts(item, 2_000, 2_000) == {}
 
     def test_a_quota_without_a_refill_stamp_is_pinned_on_its_absence(self) -> None:
         quota = {
@@ -520,8 +625,8 @@ class TestTheDrain:
     ) -> None:
         repo = await _sharded(limiter, clock, 2, limits=(RPM, QUOTA))
         image = await _item(repo, "e1", 1)
-        await repo._fold_drained("e1", RESOURCE, [image], clock.now)  # a quota is dropped
-        await repo._fold_drained("e1", RESOURCE, [], clock.now)
+        await repo._fold_drained("e1", RESOURCE, [image], 0, clock.now)  # a quota is dropped
+        await repo._fold_drained("e1", RESOURCE, [], 0, clock.now)
         rpm = await _sharded_image(limiter, clock)
         client = await repo._get_client()
         await client.delete_item(
@@ -531,7 +636,7 @@ class TestTheDrain:
                 "SK": {"S": schema.sk_state()},
             },
         )
-        await repo._fold_drained("e1", RESOURCE, [rpm], clock.now)  # shard 0 is gone
+        await repo._fold_drained("e1", RESOURCE, [rpm], 0, clock.now)  # shard 0 is gone
 
     async def test_the_fold_needs_a_shard_zero_expressed_as_fill_instants(
         self,
@@ -549,7 +654,7 @@ class TestTheDrain:
             return item
 
         with patch.object(repo, "_read_bucket_item", without_xi):
-            await repo._fold_drained("e1", RESOURCE, [image], clock.now)
+            await repo._fold_drained("e1", RESOURCE, [image], 0, clock.now)
 
 
 async def _sharded_image(limiter, clock) -> dict[str, Any]:  # noqa: F811

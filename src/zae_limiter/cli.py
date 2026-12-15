@@ -5091,16 +5091,23 @@ def entity_collapse_shards(
                         err=True,
                     )
                     continue
-                if result.from_count <= 1:
+                if result.from_count <= 1 and not result.drained and not result.remaining:
                     click.echo(
                         f"Nothing to collapse: '{target_entity}' on '{target_resource}' "
                         "is one shard or has no bucket"
                     )
                     continue
-                line = (
-                    f"Collapsed '{target_entity}' on '{target_resource}' "
-                    f"({result.from_count} -> 1 shards; {result.drained} deleted)"
-                )
+                if result.from_count <= 1:
+                    verb = "Resumed" if result.remaining else "Finished"
+                    line = (
+                        f"{verb} an earlier collapse of '{target_entity}' on "
+                        f"'{target_resource}' ({result.drained} leftover shards deleted)"
+                    )
+                else:
+                    line = (
+                        f"Collapsed '{target_entity}' on '{target_resource}' "
+                        f"({result.from_count} -> 1 shards; {result.drained} deleted)"
+                    )
                 if result.remaining:
                     failures += 1
                     line += f"; {result.remaining} left, run the command again"

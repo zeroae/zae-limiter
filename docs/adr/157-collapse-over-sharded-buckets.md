@@ -34,20 +34,25 @@ existing shards inherits their generation. `Repository.collapse_shards` lowers a
 shard: it flips shard 0 to count 1 at a newer generation with its dripping balances
 re-expressed and every quota reset as an operator reset (ADR-149), deletes each other shard
 unless it already carries the new generation, and adds each deleted image's dripping balances,
-evaluated at the flip instant, to shard 0 as exact returns (ADR-155).
+evaluated at the instant that shard was orphaned, to shard 0 as exact returns (ADR-155). A
+debt a deleted shard still owes is debited from shard 0.
 
 ## Consequences
 
 **Positive:**
 - A running client recovers on its own: the first write it makes after the flip shows it the
   newer generation, and its create of a drained shard is refused.
-- Dripping limits conserve their total balance exactly, so ADR-153's bound holds across a
-  collapse, and a lease's refund of a debit made before it still lands.
-- Every step fails toward under-admission, and a re-run finishes a collapse that stopped.
+- Dripping limits conserve their total balance exactly, outstanding debt included, and a
+  lease's refund of a debit made before the collapse still lands.
+- A collapse that stops grants nothing by itself: the balances it has not folded are only
+  withheld, and a re-run folds them without the refill shard 0 has earned since.
 - The generation is also what a later fix for swept shards coming back empty (#848) needs to
   tell "my count is from an older bucket" from "siblings exist".
 
 **Negative:**
+- From the flip until a shard is deleted, a client that has not read shard 0 yet can spend that
+  shard's refill while shard 0 earns at the full rate: up to the limit's refill over that time
+  beyond ADR-153's bound. A drain takes seconds; a stopped one leaves it open until the re-run.
 - A quota loses its held balance and starts a new period at one shard: up to one extra
   allowance in the period of the collapse, audited (ADR-149). The balance on a drained quota
   shard is not folded.

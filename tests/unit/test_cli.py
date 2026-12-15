@@ -8823,6 +8823,22 @@ class TestCollapseShardsCommands:
         assert result.exit_code == 0, result.output
         assert "Nothing to collapse" in result.output
 
+    @pytest.mark.parametrize(("remaining", "code"), [(0, 0), (2, 1)])
+    @patch("zae_limiter.repository.Repository")
+    def test_a_rerun_reports_the_shards_it_finished(
+        self, mock_repo_class: Mock, runner: CliRunner, remaining: int, code: int
+    ) -> None:
+        """Shard 0 already stores 1, yet the rerun drained leftovers: not "nothing"."""
+        self._writable(
+            mock_repo_class, collapse_shards={"return_value": self._result(1, 5, remaining)}
+        )
+        result = runner.invoke(cli, ["entity", "collapse-shards", "u", "-r", "gpt-4", "-y"])
+        assert result.exit_code == code, result.output
+        assert ("Resumed" if remaining else "Finished") in result.output
+        assert "5 leftover shards deleted" in result.output
+        assert "Nothing to collapse" not in result.output
+        assert ("2 left, run the command again" in result.output) == bool(remaining)
+
     @patch("zae_limiter.repository.Repository")
     def test_an_unfinished_collapse_exits_1_and_says_to_run_again(
         self, mock_repo_class: Mock, runner: CliRunner

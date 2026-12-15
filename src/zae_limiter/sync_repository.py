@@ -5231,6 +5231,7 @@ class SyncRepository:
         *,
         item: dict[str, Any] | None = None,
         attempts: int | None = None,
+        counter: bool = True,
     ) -> list[BucketState] | None:
         """Debit fill instants with no admission test (ADR-155): ADR-154's debit pair.
 
@@ -5254,7 +5255,8 @@ class SyncRepository:
         None; without, a debit the item still holds is never given up —
         dropping it would forgive the debt — and raises
         ``RateLimiterUnavailable`` after :data:`_DEBIT_ATTEMPTS`, as a
-        persistent backend error does (#682).
+        persistent backend error does (#682). ``counter=False`` leaves ``tc``
+        alone: a debt moved between shards (ADR-157) is not new consumption.
         """
         client = self._get_client()
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
@@ -5310,7 +5312,7 @@ class SyncRepository:
                 resource,
                 shard_id,
                 writes,
-                dict(debits),
+                dict(debits) if counter else {},
                 {},
                 now_ms=t_ms,
                 ttl_seconds=None,
@@ -11385,15 +11387,19 @@ class SyncRepository:
            raised into existence after the flip carries the new generation and
            is left alone.
         3. **Fold** the balance each drained shard's dripping limits held,
-           evaluated at the flip's instant, onto shard 0 as an exact return
-           (``counter=False``: usage is not rewritten).
+           evaluated at the flip's instant, onto shard 0 as an exact return, and
+           any debt it still owes as a debit (``counter=False``: usage is not
+           rewritten).
 
         A quota's balance on a drained shard is dropped, so a quota can admit
-        up to one extra allowance in the period the collapse runs. A call that
-        stops part-way leaves a bucket that only under-admits; calling it again
-        finishes. Processes older than the release that introduced this call
-        can still recreate a drained shard at the count they cached: restart
-        them first. The ADR-149 operation records are kept.
+        up to one extra allowance in the period the collapse runs. From the flip
+        until a shard is deleted, a client that has not yet read shard 0 can
+        spend that shard's refill while shard 0 already earns at the full rate:
+        at most the limit's refill over that time. A call that stops part-way
+        leaves that open, so call it again promptly; it finishes the drain
+        without folding refill shard 0 has earned since. Processes older than
+        the release that introduced this call can still recreate a drained
+        shard at the count they cached: restart them first. The ADR-149 operation records are kept.
 
         Args:
             entity_id: Entity whose bucket to collapse.
@@ -11441,6 +11447,7 @@ class SyncRepository:
             )
         assert item is not None
         from_count = plan.from_count if plan else shard_raise.stored_count(item)
+        prior_gen = shard_lower.stored_generation(item)
         sgen = plan.sgen if plan else shard_lower.stored_generation(item)
         t_flip = plan.t_flip if plan else self._now_ms()
         self.refresh_bucket_generation(entity_id, resource)
@@ -11477,7 +11484,7 @@ class SyncRepository:
                         kept.add(shard)
                     elif outcome == "busy":
                         busy.add(shard)
-                self._fold_drained(entity_id, resource, images, t_flip)
+                self._fold_drained(entity_id, resource, images, prior_gen, t_flip)
         self._log_audit_event(
             action=AuditAction.BUCKET_SHARDS_COLLAPSED,
             entity_id=entity_id,
@@ -11527,19 +11534,28 @@ class SyncRepository:
         return (shard, "busy", None)
 
     def _fold_drained(
-        self, entity_id: str, resource: str, images: list[dict[str, Any]], t_flip: int
+        self,
+        entity_id: str,
+        resource: str,
+        images: list[dict[str, Any]],
+        prior_gen: int,
+        t_flip: int,
     ) -> None:
-        """Return what drained shards' dripping limits held onto shard 0 (ADR-157).
+        """Move what drained shards' dripping limits held or owe onto shard 0 (ADR-157).
 
-        One exact fill-instant return per limit for the whole chunk, evaluated
-        at the flip's instant (``shard_lower.fold_amounts``), with
-        ``counter=False``: usage counters are never rewritten. A return that
-        loses its pins is rebuilt from shard 0's image and re-sent, and dropped
-        only after ``_RETURN_ATTEMPTS`` (an under-admission).
+        Netted per limit for the whole chunk (``shard_lower.fold_amounts``,
+        each shard read at the instant it was orphaned), with
+        ``counter=False``: usage counters are never rewritten. A net balance is
+        an exact fill-instant return: one that loses its pins is rebuilt from
+        shard 0's image and re-sent, and dropped only after
+        ``_RETURN_ATTEMPTS`` (an under-admission). A net debt is the unbounded
+        debit pair, which is never dropped while shard 0 holds the limit.
         """
         totals: dict[str, int] = {}
+        now_ms = self._now_ms()
         for image in images:
-            for name, milli in shard_lower.fold_amounts(image, t_flip).items():
+            orphaned_ms = shard_lower.orphaned_at(image, prior_gen, t_flip)
+            for name, milli in shard_lower.fold_amounts(image, orphaned_ms, now_ms).items():
                 totals[name] = totals.get(name, 0) + milli
         if not totals:
             return
@@ -11550,8 +11566,11 @@ class SyncRepository:
         returns = {
             name: (milli, states[name])
             for name, milli in totals.items()
-            if name in states and states[name].fill_instant is not None
+            if milli > 0 and name in states and (states[name].fill_instant is not None)
         }
+        debts = {name: -milli for name, milli in totals.items() if milli < 0}
+        if debts:
+            self.debit_fill_instants(entity_id, resource, 0, debts, item=first, counter=False)
         if returns:
             self.return_fill_instants(
                 entity_id,

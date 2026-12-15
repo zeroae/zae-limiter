@@ -1031,6 +1031,7 @@ class RepositoryProtocol(Protocol):
         *,
         item: dict[str, Any] | None = None,
         attempts: int | None = None,
+        counter: bool = True,
     ) -> "list[BucketState] | None":
         """Debit fill instants with no admission test: ADR-154's debit pair (ADR-155).
 
@@ -1041,6 +1042,10 @@ class RepositoryProtocol(Protocol):
         the item no longer stores as a fill instant (the item deleted or swept,
         the limit removed) has no debt to keep and is skipped; with none left
         it returns None (#839).
+
+        ``counter=False`` (v0.19.0) leaves ``tc`` alone: a shard collapse moves
+        a debt between shards (ADR-157), which is not new consumption. Only
+        ``Repository.collapse_shards`` passes it.
         """
         ...
 

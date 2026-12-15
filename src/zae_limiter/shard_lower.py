@@ -22,8 +22,9 @@ three steps, all of them built here as pure functions on wire-format items:
    dripping limits held, evaluated at the flip's instant and no later (shard 0
    already earns refill at the full rate since the flip; counting a drained
    shard's refill after it would credit it twice), returned to shard 0 as an
-   exact fill-instant return. A quota's balance on a drained shard is dropped:
-   the flip's reset already granted the new period.
+   exact fill-instant return. A debt a drained shard still owes moves too, as
+   a debit. A quota's balance on a drained shard is dropped: the flip's reset
+   already granted the new period.
 
 Pure: imports only ``schema``, ``schedule``, ``fill_instant``, ``fill_sync``
 and ``shard_raise`` (the helpers that read a wire-format item).
@@ -292,17 +293,31 @@ def drain_delete(
     }
 
 
-def fold_amounts(image: dict[str, Any], t_flip: int) -> dict[str, int]:
-    """Per dripping limit, the millitokens a drained shard held at the flip's instant.
+def orphaned_at(image: dict[str, Any], prior_gen: int, t_flip: int) -> int:
+    """The instant shard 0 took over the refill of the drained shard ``image``.
 
-    Evaluated at ``max(t_flip, xi)`` and no later than the flip: every debit
-    the shard took up to its delete is in ``image`` (its fill instant), refill
-    after the flip is shard 0's. At most the shard's share (the balance of a
-    fill instant never exceeds it), and only a positive balance is folded: a
-    shard in debt returns nothing. ``wcu`` is the partition's own budget and
+    ``prior_gen`` is the generation shard 0 stored when this call read it. A
+    shard of an older one was left behind by an earlier collapse that stopped:
+    shard 0 has earned its refill since *that* flip, whose instant is the
+    generation it stamped. Any other shard is orphaned by this call's flip.
+    """
+    return prior_gen if stored_generation(image) < prior_gen else t_flip
+
+
+def fold_amounts(image: dict[str, Any], orphaned_ms: int, now_ms: int) -> dict[str, int]:
+    """Per dripping limit, the millitokens to move off a drained shard (signed).
+
+    A **balance** is what the shard held at ``max(orphaned_ms, xi)``: every
+    debit it took up to its delete is in ``image`` (its fill instant), and
+    refill since it was orphaned is shard 0's, so counting it would mint it
+    twice. At most the shard's share (the balance of a fill instant never
+    exceeds it). A **debt** (negative) is what the shard still owes at
+    ``now_ms``, not what it owed then: a shard that kept spending its refill
+    since an old flip reads as owing all of it at that instant, and charging
+    that would lock the entity out. ``wcu`` is the partition's own budget and
     is never folded. A quota is dropped.
     """
-    at = max(t_flip, shard_raise._expressed_at(image))
+    at = max(orphaned_ms, shard_raise._expressed_at(image))
     own = shard_raise.stored_count(image)
     folded: dict[str, int] = {}
     for name in shard_raise.limit_names(image):
@@ -313,6 +328,11 @@ def fold_amounts(image: dict[str, Any], t_flip: int) -> dict[str, int]:
             continue
         z, params = filled
         balance = fill_instant.balance_milli(z, at, params)
-        if balance > 0:
+        if balance <= 0:
+            later = max(now_ms, at)
+            owed = shard_raise._fill_at(image, name, later, own)
+            assert owed is not None  # the same parameters, read at a later instant
+            balance = min(0, fill_instant.balance_milli(owed[0], later, owed[1]))
+        if balance:
             folded[name] = balance
     return folded

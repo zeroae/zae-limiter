@@ -146,7 +146,7 @@ old count can no longer recreate a shard at it.
 
 | Limit shape | What the collapse does |
 |-------------|------------------------|
-| Dripping (`rpm`, `tpm`, …) | Total balance kept exactly (each shard's balance, evaluated at the instant of the flip, is returned onto shard 0; debt included). Fewer than one unit per shard is lost to flooring |
+| Dripping (`rpm`, `tpm`, …) | Total balance kept exactly (each shard's balance, evaluated at the instant of the flip, is returned onto shard 0; a debt a shard still owes moves with it). Fewer than one unit per shard is lost to flooring |
 | Calendar quota | Reset to a fresh period (as `entity reset`): **up to one allowance is granted again** for the current period |
 | Session quota | Its window ends; the next request opens a fresh one at its full share |
 | `wcu` | Starts full |
@@ -154,9 +154,11 @@ old count can no longer recreate a shard at it.
 Consumption counters (usage snapshots), `disabled` / bypass / soft stamps, owner stamps,
 entity metadata, stored limits and operation records are not touched.
 
-It is safe to repeat. A collapse that stopped part-way (a crash, a timeout, a shard held by a
-live shard raise) only under-admits until it finishes, and running the command again
-finishes it; the command exits 1 and says so when shards remain. A bucket that is already one
+It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a shard held by a live
+shard raise), run the command again promptly to finish it; the command exits 1 and says so when
+shards remain. Until a leftover shard is deleted, a client that has not yet seen the new
+generation can spend that shard's refill on top of shard 0's, so the entity can exceed its limit
+by up to the refill of that time. A bucket that is already one
 shard, or has no bucket, is left alone. Each collapse writes a `bucket_shards_collapsed` audit
 event, and the Python API is `Repository.collapse_shards(entity_id, resource)`.
 
