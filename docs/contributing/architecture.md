@@ -602,7 +602,10 @@ The aggregator processes DynamoDB Stream records in each batch to:
    conditioned on `rf = :expected_rf AND vu = :expected_vu` (optimistic lock, #508). When that
    write moves `vu` past a schedule boundary of a fill instant on the item, it re-expresses the
    item's fill instants in the same write, pinned on each and on `xi` as read
-3. **Proactive sharding** -- `try_proactive_shard()` projects shard 0's `wcu` balance to now and,
+3. **Proactive sharding** -- `try_proactive_shard()` projects shard 0's `wcu` balance to now
+   (a fill instant only when the batch shows `WCU_PROACTIVE_MIN_WRITES_PER_SECOND` writes a
+   second on shard 0, timed on the records' `ApproximateCreationDateTime`, #848: a client
+   clock ahead of the Lambda's is not a hot partition) and,
    if it is below 20% of capacity, raises a bucket holding a dripping limit through ADR-156's
    raise (the same planner the client uses, `shard_raise.py`) or doubles `shard_count` on a
    quota-only bucket, never past `MAX_SHARD_COUNT` (32)
@@ -623,8 +626,9 @@ Quota reset flow (per composite bucket shard):
 
 Proactive sharding flow (shard 0 only):
 1. shard_count >= MAX_SHARD_COUNT (32) -> SKIP
-2. wcu balance projected to now >= 20% of capacity -> SKIP
-3. Holds a dripping limit?
+2. wcu fill instant and under 50 wcu writes/s over the batch's stream stamps -> SKIP (#848)
+3. wcu balance projected to now >= 20% of capacity -> SKIP
+4. Holds a dripping limit?
    +- YES -> raise_bucket_shards(): markers, read, one transaction (ADR-156)
    +- NO  -> UpdateItem (SET shard_count = :new, condition shard_count = :old)
 ```

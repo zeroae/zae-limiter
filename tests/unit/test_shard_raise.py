@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.balances import balance_milli
-from tests.fixtures.sharding import pinned_shard
+from tests.fixtures.sharding import mark_wcu_hot, pinned_shard
 from tests.unit.test_fill_instant_fast_path import RESOURCE, T0, Clock
 from zae_limiter import Limit, RateLimiter, RateLimitExceeded, Repository, schema, shard_raise
 from zae_limiter import fill_instant as fi
@@ -321,6 +321,8 @@ async def _drain_wcu(repo, entity_id: str, now_ms: int, *, full: bool = False) -
             ExpressionAttributeNames={"#w": bucket_attr(schema.WCU_LIMIT_NAME, BUCKET_FIELD_FI)},
             ExpressionAttributeValues={":w": {"N": str(value)}},
         )
+        if not full:
+            mark_wcu_hot(repo, entity_id, RESOURCE, shard)
 
 
 class TestDoublingsNeverOverAdmit:

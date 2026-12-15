@@ -1242,6 +1242,7 @@ class SyncLease:
                         resource=resource,
                         consumed=consumed,
                         refill_amounts=refill_amounts,
+                        count_write=True,
                         read_tokens={
                             e.limit.name: e._original_tokens_milli
                             for e in group_entries
