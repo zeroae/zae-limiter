@@ -238,7 +238,7 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     Every bucket created stores its dripping limits, the reserved `wcu`
     included, as fill instants (#821).
 
-!!! warning "Changing in v0.19.0: the slow path counts its write (#848)"
+!!! warning "Changing in v0.18.1: the slow path counts its write (#848)"
     A custom backend must accept **`build_composite_normal(count_write=)`**.
     When true, ADD 1000 to the reserved `wcu` limit's counter `b_wcu_tc` and
     leave its balance alone: fold it into `wcu`'s `FillInstantWrite`
