@@ -5984,6 +5984,7 @@ class SyncRepository:
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
+        generation: int | None = None
         if current_count >= schema.MAX_SHARD_COUNT:
             if (entity_id, resource) not in self._shard_cap_warned:
                 self._shard_cap_warned.add((entity_id, resource))
@@ -6019,6 +6020,12 @@ class SyncRepository:
                 winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
                 winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
                 effective_count = max(current_count, winner_count)
+                if "shard_count" in winner:
+                    known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
+                    winner_sgen = _stamped_sgen(winner)
+                    if known is not None and winner_sgen > known:
+                        effective_count = winner_count
+                    generation = winner_sgen
             elif _is_item_transaction_conflict(e):
                 effective_count = current_count
             else:
@@ -6033,7 +6040,9 @@ class SyncRepository:
                     resource,
                     type(exc).__name__,
                 )
-        return self._learn_shard_count(entity_id, resource, effective_count, meta=meta)
+        return self._learn_shard_count(
+            entity_id, resource, effective_count, meta=meta, sgen=generation
+        )
 
     def raise_shards(self, entity_id: str, resource: str, current_count: int) -> int:
         """Raise a bucket holding a dripping limit from ``current_count`` to twice it (ADR-156).
@@ -11122,7 +11131,11 @@ class SyncRepository:
             if not probe_below_count:
                 break
             probed |= {schema.parse_bucket_pk(pk)[3] for pk in pks}
-            top = max((self._stored_shard_count(item) for item in raw.values()), default=1)
+            top = (
+                self._stored_shard_count(raw[0])
+                if 0 in raw
+                else max((self._stored_shard_count(item) for item in raw.values()), default=1)
+            )
             pks = {
                 schema.pk_bucket(self._namespace_id, entity_id, resource, slot)
                 for slot in range(top)

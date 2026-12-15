@@ -7042,6 +7042,7 @@ class Repository:
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
+        generation: int | None = None
         if current_count >= schema.MAX_SHARD_COUNT:
             # Refused: the share per shard would fall below what a request
             # can use, and an exhausted shard must not drive doubling forever
@@ -7090,6 +7091,15 @@ class Repository:
                 winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
                 winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
                 effective_count = max(current_count, winner_count)
+                if "shard_count" in winner:
+                    # A winner stamped with a newer bucket generation is a
+                    # collapse (ADR-157): its count replaces ours even when it
+                    # is lower. `_learn_shard_count` ignores an older one.
+                    known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
+                    winner_sgen = _stamped_sgen(winner)
+                    if known is not None and winner_sgen > known:
+                        effective_count = winner_count
+                    generation = winner_sgen
             elif _is_item_transaction_conflict(e):
                 # Shard 0 stayed contended through the retries (#724): skip
                 # this doubling rather than fail the acquire. The caller's slow
@@ -7126,8 +7136,10 @@ class Repository:
                     type(exc).__name__,
                 )
 
-        # Update entity cache with new shard_count (monotonic)
-        return self._learn_shard_count(entity_id, resource, effective_count, meta=meta)
+        # Update entity cache with new shard_count (monotonic within a generation)
+        return self._learn_shard_count(
+            entity_id, resource, effective_count, meta=meta, sgen=generation
+        )
 
     async def raise_shards(self, entity_id: str, resource: str, current_count: int) -> int:
         """Raise a bucket holding a dripping limit from ``current_count`` to twice it (ADR-156).
@@ -13213,7 +13225,14 @@ class Repository:
             if not probe_below_count:
                 break
             probed |= {schema.parse_bucket_pk(pk)[3] for pk in pks}
-            top = max((self._stored_shard_count(item) for item in raw.values()), default=1)
+            # Shard 0 owns the count (ADR-157). An orphan a collapse has not
+            # deleted yet can store a higher one; probing up to it would read
+            # slots that no longer exist, and an orphan must not widen the set.
+            top = (
+                self._stored_shard_count(raw[0])
+                if 0 in raw
+                else max((self._stored_shard_count(item) for item in raw.values()), default=1)
+            )
             pks = {
                 schema.pk_bucket(self._namespace_id, entity_id, resource, slot)
                 for slot in range(top)

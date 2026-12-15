@@ -2383,6 +2383,30 @@ class TestPropagateShardsCount:
         assert "ns1/BUCKET#user-1#gpt-4#2" in put_pks
         assert "ns1/BUCKET#user-1#gpt-4#3" in put_pks
 
+    def test_a_collapse_lowering_shard_zero_s_count_propagates_nothing(self) -> None:
+        """A collapse (ADR-157) lowers shard 0's count: the stream record must not
+        stamp the lower count onto siblings the drain is about to delete, nor
+        clone shards the collapse removed."""
+        mock_table = MagicMock()
+        record = self._make_shard_change_record(old_shard_count=64, new_shard_count=1)
+
+        assert propagate_shard_count(mock_table, record) == 0
+        mock_table.update_item.assert_not_called()
+        mock_table.put_item.assert_not_called()
+        mock_table.meta.client.transact_write_items.assert_not_called()
+        mock_table.get_item.assert_not_called()
+
+    def test_a_removed_shard_zero_propagates_nothing(self) -> None:
+        """A REMOVE record (TTL sweep, a delete) carries no new image."""
+        mock_table = MagicMock()
+        record = self._make_shard_change_record()
+        record["eventName"] = "REMOVE"
+        del record["dynamodb"]["NewImage"]
+
+        assert propagate_shard_count(mock_table, record) == 0
+        mock_table.update_item.assert_not_called()
+        mock_table.meta.client.transact_write_items.assert_not_called()
+
     def test_a_count_above_max_shard_count_is_not_propagated(self) -> None:
         """A runaway count is never propagated: Path 1 and Path 2 write once per
         shard, so 2048 -> 4096 is ~4000 writes in one invocation, and past a few
