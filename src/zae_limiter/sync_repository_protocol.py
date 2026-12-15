@@ -746,7 +746,7 @@ class SyncRepositoryProtocol(Protocol):
         ``pin_shard_count_equal`` pins ``shard_count`` on the count the fill
         instants were computed at.
 
-        ``count_write`` (#848, v0.19.0): ``ADD`` one write (1000 millitokens)
+        ``count_write`` (#848, v0.18.1): ``ADD`` one write (1000 millitokens)
         to the reserved ``wcu`` limit's counter ``b_wcu_tc``, never its
         balance, so the counter a client splits a shard on counts slow-path
         writes too. A backend must accept the keyword; one that ignores it
