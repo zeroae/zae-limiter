@@ -3731,10 +3731,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#repair-one-entity-and-resource" class="md-nav__link">
+  <a href="#repair" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Repair one entity and resource
+        Repair
       
     </span>
   </a>
@@ -4074,113 +4074,70 @@ measurement, 1 request in 200 was admitted.</p>
   bucket items for one entity and resource.</li>
 </ul>
 <p><strong>Upgrading does not repair it.</strong> A current version never doubles past 32 and never
-propagates a count above 32, but nothing lowers a <code>shard_count</code> that is already there. A
-repair command is tracked in <a href="https://github.com/zeroae/zae-limiter/issues/747">#747</a>; until
-then, use the manual procedure below. <code>reset_bucket()</code> / <code>entity reset</code> cannot do it: it
-writes every shard in one transaction, sized for at most 32 shards.</p>
+propagates a count above 32, but a <code>shard_count</code> that is already there stays until you
+collapse it. Collapsing needs a stack whose Lambdas are 0.19.0 or later (<code>zae-limiter upgrade</code>);
+it raises the stack's minimum client version to 0.19.0.</p>
 <h4 id="find-every-over-sharded-bucket">Find every over-sharded bucket<a class="headerlink" href="#find-every-over-sharded-bucket" title="Permanent link">&para;</a></h4>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>aws<span class="w"> </span>dynamodb<span class="w"> </span>scan<span class="w"> </span>--table-name<span class="w"> </span>&lt;name&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--filter-expression<span class="w"> </span><span class="s2">"SK = :state AND shard_count &gt; :cap"</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>--expression-attribute-values<span class="w"> </span><span class="s1">'{":state": {"S": "#STATE"}, ":cap": {"N": "32"}}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span>--projection-expression<span class="w"> </span><span class="s2">"PK, shard_count"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>zae-limiter<span class="w"> </span>entity<span class="w"> </span>list-over-sharded<span class="w"> </span>--name<span class="w"> </span>&lt;name&gt;
 </span></code></pre></div>
-<p>Each <code>PK</code> is <code>{ns}/BUCKET#{entity}#{resource}#{shard}</code>; one (entity, resource) pair usually
-shows up once per shard. The scan reads the whole table (about 0.5 RCU per 4 KB), so run it
-once and work from its output.</p>
-<h4 id="repair-one-entity-and-resource">Repair one entity and resource<a class="headerlink" href="#repair-one-entity-and-resource" title="Permanent link">&para;</a></h4>
-<div class="admonition warning">
-<p class="admonition-title">Stop the clients first</p>
-<p>Every client process caches each entity's <code>shard_count</code> in memory and only ever raises
-it. A process still running with the old count recreates the deleted shards <strong>at that
-count</strong> the next time it acquires for the entity (reproduced on moto: 20 acquires from
-such a process after the repair created 20 shard items at <code>shard_count = 2048</code>). A
-restarted process reads the count afresh.</p>
-</div>
-<ol>
-<li><strong>Upgrade first:</strong> <code>zae-limiter upgrade --name &lt;name&gt;</code>, so the aggregator is a version
-   that can no longer run away (#745).</li>
-<li><strong>Stop every process that calls <code>acquire()</code> for the entity</strong> (the application, workers,
-   anything holding a <code>Repository</code>). If you cannot stop them, restart all of them right
-   after step 3 and expect to repeat it once (step 5).</li>
-<li>
-<p><strong>Delete every bucket item of the pair</strong>, with credentials that can delete items
-   (<code>FullAccessPolicy</code>):</p>
-<div class="language-python requires-external highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">boto3</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">boto3.dynamodb.conditions</span><span class="w"> </span><span class="kn">import</span> <span class="n">Key</span>
+<p>Each line is <code>ENTITY_ID  RESOURCE  SHARD_COUNT</code>, largest first. The command scans the whole
+table (every item is read and billed, about 0.5 RCU per 4 KB) filtered to the namespace, so
+run it once and work from its output; add <code>-N &lt;namespace&gt;</code> for a namespace other than
+<code>default</code>, and <code>--threshold N</code> to list buckets above a smaller count. An orphan shard a
+stopped collapse left behind is listed too.</p>
+<h4 id="repair">Repair<a class="headerlink" href="#repair" title="Permanent link">&para;</a></h4>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># One entity and resource</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>zae-limiter<span class="w"> </span>entity<span class="w"> </span>collapse-shards<span class="w"> </span>user-123<span class="w"> </span>--resource<span class="w"> </span>gpt-4<span class="w"> </span>--name<span class="w"> </span>&lt;name&gt;<span class="w"> </span>--yes
 </span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">TABLE</span> <span class="o">=</span> <span class="s2">"my-app"</span>  <span class="c1"># the stack name</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">NAMESPACE_ID</span> <span class="o">=</span> <span class="s2">"..."</span>  <span class="c1"># zae-limiter namespace show &lt;namespace&gt; --name &lt;name&gt;</span>
-</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">ENTITY</span> <span class="o">=</span> <span class="s2">"user-123"</span>
-</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="n">RESOURCE</span> <span class="o">=</span> <span class="s2">"gpt-4"</span>
-</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>
-</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="n">table</span> <span class="o">=</span> <span class="n">boto3</span><span class="o">.</span><span class="n">resource</span><span class="p">(</span><span class="s2">"dynamodb"</span><span class="p">)</span><span class="o">.</span><span class="n">Table</span><span class="p">(</span><span class="n">TABLE</span><span class="p">)</span>
-</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="n">prefix</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">NAMESPACE_ID</span><span class="si">}</span><span class="s2">/BUCKET#</span><span class="si">{</span><span class="n">ENTITY</span><span class="si">}</span><span class="s2">#</span><span class="si">{</span><span class="n">RESOURCE</span><span class="si">}</span><span class="s2">#"</span>
-</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>
-</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="c1"># The shards GSI3 knows about...</span>
-</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="n">keys</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="n">query</span> <span class="o">=</span> <span class="p">{</span>
-</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>    <span class="s2">"IndexName"</span><span class="p">:</span> <span class="s2">"GSI3"</span><span class="p">,</span>
-</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>    <span class="s2">"KeyConditionExpression"</span><span class="p">:</span> <span class="n">Key</span><span class="p">(</span><span class="s2">"GSI3PK"</span><span class="p">)</span><span class="o">.</span><span class="n">eq</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">NAMESPACE_ID</span><span class="si">}</span><span class="s2">/ENTITY#</span><span class="si">{</span><span class="n">ENTITY</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>    <span class="o">&amp;</span> <span class="n">Key</span><span class="p">(</span><span class="s2">"GSI3SK"</span><span class="p">)</span><span class="o">.</span><span class="n">begins_with</span><span class="p">(</span><span class="sa">f</span><span class="s2">"BUCKET#</span><span class="si">{</span><span class="n">RESOURCE</span><span class="si">}</span><span class="s2">#"</span><span class="p">),</span>
-</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="p">}</span>
-</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
-</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a>    <span class="n">page</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">query</span><span class="p">(</span><span class="o">**</span><span class="n">query</span><span class="p">)</span>
-</span><span id="__span-4-21"><a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a>    <span class="n">keys</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">item</span><span class="p">[</span><span class="s2">"PK"</span><span class="p">]</span> <span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">page</span><span class="p">[</span><span class="s2">"Items"</span><span class="p">])</span>
-</span><span id="__span-4-22"><a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a>    <span class="k">if</span> <span class="s2">"LastEvaluatedKey"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">page</span><span class="p">:</span>
-</span><span id="__span-4-23"><a id="__codelineno-4-23" name="__codelineno-4-23" href="#__codelineno-4-23"></a>        <span class="k">break</span>
-</span><span id="__span-4-24"><a id="__codelineno-4-24" name="__codelineno-4-24" href="#__codelineno-4-24"></a>    <span class="n">query</span><span class="p">[</span><span class="s2">"ExclusiveStartKey"</span><span class="p">]</span> <span class="o">=</span> <span class="n">page</span><span class="p">[</span><span class="s2">"LastEvaluatedKey"</span><span class="p">]</span>
-</span><span id="__span-4-25"><a id="__codelineno-4-25" name="__codelineno-4-25" href="#__codelineno-4-25"></a>
-</span><span id="__span-4-26"><a id="__codelineno-4-26" name="__codelineno-4-26" href="#__codelineno-4-26"></a><span class="c1"># ...and every slot below the highest count, which GSI3 can lag behind</span>
-</span><span id="__span-4-27"><a id="__codelineno-4-27" name="__codelineno-4-27" href="#__codelineno-4-27"></a><span class="n">shard0</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">get_item</span><span class="p">(</span>
-</span><span id="__span-4-28"><a id="__codelineno-4-28" name="__codelineno-4-28" href="#__codelineno-4-28"></a>    <span class="n">Key</span><span class="o">=</span><span class="p">{</span><span class="s2">"PK"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s2">0"</span><span class="p">,</span> <span class="s2">"SK"</span><span class="p">:</span> <span class="s2">"#STATE"</span><span class="p">},</span>
-</span><span id="__span-4-29"><a id="__codelineno-4-29" name="__codelineno-4-29" href="#__codelineno-4-29"></a>    <span class="n">ConsistentRead</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-</span><span id="__span-4-30"><a id="__codelineno-4-30" name="__codelineno-4-30" href="#__codelineno-4-30"></a>    <span class="n">ProjectionExpression</span><span class="o">=</span><span class="s2">"shard_count"</span><span class="p">,</span>
-</span><span id="__span-4-31"><a id="__codelineno-4-31" name="__codelineno-4-31" href="#__codelineno-4-31"></a><span class="p">)</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"Item"</span><span class="p">,</span> <span class="p">{})</span>
-</span><span id="__span-4-32"><a id="__codelineno-4-32" name="__codelineno-4-32" href="#__codelineno-4-32"></a><span class="n">highest</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
-</span><span id="__span-4-33"><a id="__codelineno-4-33" name="__codelineno-4-33" href="#__codelineno-4-33"></a>    <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">shard0</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"shard_count"</span><span class="p">,</span> <span class="mi">1</span><span class="p">))]</span>
-</span><span id="__span-4-34"><a id="__codelineno-4-34" name="__codelineno-4-34" href="#__codelineno-4-34"></a>    <span class="o">+</span> <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">pk</span><span class="o">.</span><span class="n">rsplit</span><span class="p">(</span><span class="s2">"#"</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">1</span><span class="p">])</span> <span class="o">+</span> <span class="mi">1</span> <span class="k">for</span> <span class="n">pk</span> <span class="ow">in</span> <span class="n">keys</span><span class="p">]</span>
-</span><span id="__span-4-35"><a id="__codelineno-4-35" name="__codelineno-4-35" href="#__codelineno-4-35"></a><span class="p">)</span>
-</span><span id="__span-4-36"><a id="__codelineno-4-36" name="__codelineno-4-36" href="#__codelineno-4-36"></a><span class="n">keys</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">prefix</span><span class="si">}{</span><span class="n">shard</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">shard</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">highest</span><span class="p">))</span>
-</span><span id="__span-4-37"><a id="__codelineno-4-37" name="__codelineno-4-37" href="#__codelineno-4-37"></a>
-</span><span id="__span-4-38"><a id="__codelineno-4-38" name="__codelineno-4-38" href="#__codelineno-4-38"></a><span class="k">with</span> <span class="n">table</span><span class="o">.</span><span class="n">batch_writer</span><span class="p">()</span> <span class="k">as</span> <span class="n">batch</span><span class="p">:</span>  <span class="c1"># resends unprocessed deletes</span>
-</span><span id="__span-4-39"><a id="__codelineno-4-39" name="__codelineno-4-39" href="#__codelineno-4-39"></a>    <span class="k">for</span> <span class="n">pk</span> <span class="ow">in</span> <span class="n">keys</span><span class="p">:</span>
-</span><span id="__span-4-40"><a id="__codelineno-4-40" name="__codelineno-4-40" href="#__codelineno-4-40"></a>        <span class="n">batch</span><span class="o">.</span><span class="n">delete_item</span><span class="p">(</span><span class="n">Key</span><span class="o">=</span><span class="p">{</span><span class="s2">"PK"</span><span class="p">:</span> <span class="n">pk</span><span class="p">,</span> <span class="s2">"SK"</span><span class="p">:</span> <span class="s2">"#STATE"</span><span class="p">})</span>
-</span><span id="__span-4-41"><a id="__codelineno-4-41" name="__codelineno-4-41" href="#__codelineno-4-41"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"deleted the bucket items of </span><span class="si">{</span><span class="n">highest</span><span class="si">}</span><span class="s2"> shard slots"</span><span class="p">)</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="c1"># Every bucket stored above 32 shards in the namespace</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>zae-limiter<span class="w"> </span>entity<span class="w"> </span>collapse-shards<span class="w"> </span>--all<span class="w"> </span>--name<span class="w"> </span>&lt;name&gt;<span class="w"> </span>--yes
 </span></code></pre></div>
-</li>
-<li>
-<p><strong>Start the clients again.</strong> The next acquire creates the bucket at one shard, from the
-   current config.</p>
-</li>
-<li><strong>Check:</strong> run the scan again. If the pair is listed, a process that was still running
-   recreated it — restart it and repeat step 3.</li>
-</ol>
-<p>On moto, a fresh process admitted 2 of 200 requests on a bucket at 2048 shards before the
-repair and 200 of 200 after it.</p>
-<p><strong>What the repair costs you.</strong> It deletes state, not config:</p>
+<p>The collapse works on a live system; <strong>no client has to be stopped</strong> (see
+<a href="../../adr/157-collapse-over-sharded-buckets/">ADR-157</a>). It stamps shard 0 with
+<code>shard_count = 1</code> under a new <em>bucket generation</em>, deletes every other shard, and folds each
+dripping limit's balance onto shard 0. Running clients adopt the single shard on their next
+request, because the generation is newer than the one they cached; a client still holding the
+old count can no longer recreate a shard at it.</p>
 <table>
 <thead>
 <tr>
-<th>Lost</th>
-<th>Effect</th>
+<th>Limit shape</th>
+<th>What the collapse does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Balances</td>
-<td>The recreated bucket starts full. A rate limit can admit a burst of up to one capacity; a quota gets its <strong>whole allowance again for the current period</strong>, whatever was already spent; a session quota starts a fresh window</td>
+<td>Dripping (<code>rpm</code>, <code>tpm</code>, …)</td>
+<td>Total balance kept exactly (each shard's balance, evaluated at the instant of the flip, is returned onto shard 0; a debt a shard still owes moves with it). Fewer than one unit per shard is lost to flooring</td>
 </tr>
 <tr>
-<td>Consumption counters on the bucket items</td>
-<td>The usage snapshots already written stay; the aggregator ignores deletes</td>
+<td>Calendar quota</td>
+<td>Reset to a fresh period (as <code>entity reset</code>): <strong>up to one allowance is granted again</strong> for the current period</td>
 </tr>
 <tr>
-<td><code>disabled</code> / bypass / soft stamps, owner stamps</td>
-<td>Nothing: the first acquire after the repair takes the slow path, which reads <code>disabled</code>, bypass and soft from config (uncached) and the owner from the entity record, as for any new bucket</td>
+<td>Session quota</td>
+<td>Its window ends; the next request opens a fresh one at its full share</td>
+</tr>
+<tr>
+<td><code>wcu</code></td>
+<td>Starts full</td>
 </tr>
 </tbody>
 </table>
-<p>Entity metadata, stored limits, and reset / top-up operation records are not touched.</p>
+<p>Consumption counters (usage snapshots), <code>disabled</code> / bypass / soft stamps, owner stamps,
+entity metadata, stored limits and operation records are not touched.</p>
+<p>It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a shard held by a live
+shard raise), run the command again promptly to finish it; the command exits 1 and says so when
+shards remain. Until a leftover shard is deleted, a client that has not yet seen the new
+generation can spend that shard's refill on top of shard 0's, so the entity can exceed its limit
+by up to the refill of that time. A collapse of 2048 shards took about 5.5 seconds on AWS, so a
+run that completes can exceed a per-minute limit by at most about 9% of one minute's allowance,
+once. A bucket that is already one
+shard, or has no bucket, is left alone. Each collapse writes a <code>bucket_shards_collapsed</code> audit
+event, and the Python API is <code>Repository.collapse_shards(entity_id, resource)</code>.</p>
+<p><strong>Cost.</strong> A collapse from <code>S</code> shards is <code>S + 3</code> write units and four strongly consistent
+reads of shard 0 and the version record (plus two index queries), once; discovery with
+<code>list-over-sharded</code> adds the one table scan.</p>
 <p><strong>Client clock skew can still double up to 32.</strong> The aggregator projects a bucket's stored
 <code>wcu</code> balance from its <code>rf</code> timestamp to the aggregator's own clock before deciding to double.
 <code>rf</code> is stamped from the client's clock, so when a client runs about 2 seconds ahead, the

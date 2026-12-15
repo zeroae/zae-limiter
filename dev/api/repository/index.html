@@ -1827,6 +1827,50 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.build_shard_guard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;build_shard_guard
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.refresh_bucket_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;refresh_bucket_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.learn_created_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;learn_created_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.create_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;create_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#zae_limiter.repository.Repository.build_composite_create" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2623,6 +2667,28 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;build_operation_record
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.list_over_sharded_buckets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;list_over_sharded_buckets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.collapse_shards" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;collapse_shards
       
     </span>
   </a>
@@ -6660,6 +6726,50 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.build_shard_guard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;build_shard_guard
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.refresh_bucket_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;refresh_bucket_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.learn_created_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;learn_created_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.create_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;create_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#zae_limiter.repository.Repository.build_composite_create" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7456,6 +7566,28 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;build_operation_record
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.list_over_sharded_buckets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;list_over_sharded_buckets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.collapse_shards" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;collapse_shards
       
     </span>
   </a>
@@ -11629,7 +11761,8 @@ shard 0 starts full only when no shard of its bucket exists. A shard
 swept by its TTL while a sibling lives would otherwise come back full,
 at the count of a client that knows of no other shard, and claim a
 whole capacity beside the sibling's share (1496 admitted against 1000).
-GSI3 lists the bucket's shards; the highest one's stored count is read
+GSI3 lists the bucket's shards; the highest one's stored count (and
+bucket generation, which a shard 0 created now will carry) is read
 strongly consistent, and a count that slot's id implies is the floor.</p>
 <p>Cost: 1 GSI3 KEYS_ONLY Query (0.5 RCU), plus a projected strongly
 consistent <code>GetItem</code> (1 RCU) when a sibling exists.</p>
@@ -12309,12 +12442,135 @@ new bucket. Needs <code>dynamodb:ConditionCheckItem</code>. Writes nothing.</p>
 <div class="doc doc-object doc-function">
 
 
+<h4 id="zae_limiter.repository.Repository.build_shard_guard" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">build_shard_guard</span>
+
+
+<a href="#zae_limiter.repository.Repository.build_shard_guard" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_shard_guard</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>A <code>ConditionCheck</code> on shard 0 for a create of shard <code>shard_id</code> (ADR-157).</p>
+<p>Rides in the create's own transaction: shard 0 must still hold a count
+above <code>shard_id</code> at the generation this process knows, so a collapse
+landing since the count was learned cancels the create instead of
+recreating a drained shard. Needs <code>dynamodb:ConditionCheckItem</code>.
+Writes nothing.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="zae_limiter.repository.Repository.refresh_bucket_generation" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">refresh_bucket_generation</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#zae_limiter.repository.Repository.refresh_bucket_generation" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">refresh_bucket_generation</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Re-read shard 0 and make its count and generation the cached truth (ADR-157).</p>
+<p>Authoritative whatever the order of generations: a guard cancelled the
+create, so what this process knew is wrong, including a generation
+ahead of a re-created shard 0. Shard 0 absent means no count to trust:
+the cache falls back to one shard, so the re-plan targets shard 0.</p>
+<p>Cost: one strongly consistent, projected <code>GetItem</code> (1 RCU).</p>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The shard count now cached.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="zae_limiter.repository.Repository.learn_created_generation" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">learn_created_generation</span>
+
+
+<a href="#zae_limiter.repository.Repository.learn_created_generation" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">learn_created_generation</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">sgen</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Record the generation a landed create stamped (ADR-157); never lowers one known.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="zae_limiter.repository.Repository.create_generation" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">create_generation</span>
+
+
+<a href="#zae_limiter.repository.Repository.create_generation" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">create_generation</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">created_empty</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The bucket generation a shard create stamps (ADR-157), or None for none.</p>
+<p>A shard 0 that starts a bucket (created full: no other shard exists)
+opens a generation at <code>now_ms</code>. Any other shard joins the generation
+this process knows for the bucket; a shard 0 created beside siblings
+stamps the generation learned from them (<code>sibling_shard_count</code>), or
+none, which reads as generation 0 and so can never make clients forget
+the siblings' count.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h4 id="zae_limiter.repository.Repository.build_composite_create" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">build_composite_create</span>
 
 
 <a href="#zae_limiter.repository.Repository.build_composite_create" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_composite_create</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">states</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">,</span> <span class="n">ttl_seconds</span><span class="o">=</span><span class="mi">86400</span><span class="p">,</span> <span class="n">cascade</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">shard_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">vu</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">rf_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bypass_until_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pinc</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_composite_create</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">states</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">,</span> <span class="n">ttl_seconds</span><span class="o">=</span><span class="mi">86400</span><span class="p">,</span> <span class="n">cascade</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">shard_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">vu</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">rf_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bypass_until_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pinc</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sgen</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -13883,7 +14139,7 @@ shared by a cascade's child and parent.</p>
   </span>
 
 <a href="#zae_limiter.repository.Repository.debit_fill_instants" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -13908,7 +14164,8 @@ With <code>attempts</code> it gives up after that many failed writes and returns
 None; without, a debit the item still holds is never given up —
 dropping it would forgive the debt — and raises
 <code>RateLimiterUnavailable</code> after :data:<code>_DEBIT_ATTEMPTS</code>, as a
-persistent backend error does (#682).</p>
+persistent backend error does (#682). <code>counter=False</code> leaves <code>tc</code>
+alone: a debt moved between shards (ADR-157) is not new consumption.</p>
 
 
     </div>
@@ -19079,6 +19336,215 @@ replaces one.</p>
 <div class="doc doc-object doc-function">
 
 
+<h4 id="zae_limiter.repository.Repository.list_over_sharded_buckets" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">list_over_sharded_buckets</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#zae_limiter.repository.Repository.list_over_sharded_buckets" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">list_over_sharded_buckets</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="n"><span title="zae_limiter.schema.MAX_SHARD_COUNT">MAX_SHARD_COUNT</span></span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Every (entity, resource) in the namespace storing a shard count above <code>threshold</code>.</p>
+<p>Returns <code>(entity_id, resource, highest stored count)</code> sorted by count,
+largest first. A bucket a pre-#745 aggregator walked past
+<code>MAX_SHARD_COUNT</code> is the target; the default threshold finds exactly
+those, since nothing this version writes exceeds it. Orphan shards a
+stopped collapse left behind are listed too (under the count they
+store), which is how an interrupted collapse is found again.</p>
+<p>Cost: a <strong>table scan</strong> filtered to this namespace's bucket items
+(DynamoDB reads, and bills, every item scanned; ~0.5 RCU per 4 KB
+eventually consistent). An operator tool, never on a request path.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="zae_limiter.repository.Repository.collapse_shards" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">collapse_shards</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#zae_limiter.repository.Repository.collapse_shards" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">collapse_shards</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">principal</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Collapse an over-sharded bucket back to one shard (ADR-157, #747).</p>
+<p>A bucket the pre-#745 aggregator walked past <code>MAX_SHARD_COUNT</code> admits
+almost nothing and nothing lowered its <code>shard_count</code>. This does, in
+three steps:</p>
+<ol>
+<li><strong>Flip</strong> shard 0 to <code>shard_count = 1</code> under a newer bucket
+   generation, so every client that learns the item learns the lower
+   count and no shard N&gt;0 can be created beside it (the create is
+   guarded on shard 0). Its dripping limits keep their balance at the
+   whole capacity, <code>wcu</code> starts full, and each quota is <strong>reset</strong>
+   (an operator reset, ADR-149): a fresh period at one shard.</li>
+<li><strong>Drain</strong> every other shard by deleting it. A shard a hot entity
+   raised into existence after the flip carries the new generation and
+   is left alone.</li>
+<li><strong>Fold</strong> the balance each drained shard's dripping limits held,
+   evaluated at the flip's instant, onto shard 0 as an exact return, and
+   any debt it still owes as a debit (<code>counter=False</code>: usage is not
+   rewritten).</li>
+</ol>
+<p>A quota's balance on a drained shard is dropped, so a quota can admit
+up to one extra allowance in the period the collapse runs. From the flip
+until a shard is deleted, a client that has not yet read shard 0 can
+spend that shard's refill while shard 0 already earns at the full rate:
+at most the limit's refill over that time. A call that stops part-way
+leaves that open, so call it again promptly; it finishes the drain
+without folding refill shard 0 has earned since. Processes older than
+the release that introduced this call can still recreate a drained
+shard at the count they cached: restart them first. The ADR-149 operation records are kept.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>entity_id</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Entity whose bucket to collapse.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>resource</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Resource to collapse. One resource at a time.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>principal</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Caller identity for audit logging.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="            ShardCollapseResult
+
+
+  
+      dataclass
+   (zae_limiter.models.ShardCollapseResult)" href="../models/#zae_limiter.models.ShardCollapseResult">ShardCollapseResult</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>What was found and done; see :class:<code>ShardCollapseResult</code>.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="            VersionMismatchError (zae_limiter.exceptions.VersionMismatchError)" href="../exceptions/#zae_limiter.exceptions.VersionMismatchError">VersionMismatchError</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The stack's Lambdas predate the release.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="            RateLimiterUnavailable (zae_limiter.exceptions.RateLimiterUnavailable)" href="../exceptions/#zae_limiter.exceptions.RateLimiterUnavailable">RateLimiterUnavailable</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Another writer kept changing shard 0
+through every attempt.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h4 id="zae_limiter.repository.Repository.build_bucket_operation" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">build_bucket_operation</span>
 
@@ -21837,7 +22303,7 @@ landing between the read and the create cancels it.</p>
 
 
 <a href="#zae_limiter.repository_protocol.RepositoryProtocol.build_composite_create" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_composite_create</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">states</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">,</span> <span class="n">ttl_seconds</span><span class="o">=</span><span class="mi">86400</span><span class="p">,</span> <span class="n">cascade</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">shard_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">vu</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">rf_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bypass_until_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pinc</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_composite_create</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">states</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">,</span> <span class="n">ttl_seconds</span><span class="o">=</span><span class="mi">86400</span><span class="p">,</span> <span class="n">cascade</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">shard_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">vu</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">rf_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bypass_until_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pinc</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sgen</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -22016,6 +22482,24 @@ landing between the read and the create cancels it.</p>
               <div class="doc-md-description">
                 <p>The <code>bypass</code> stamp's deadline for a bucket
 created under bypass (#311, ADR-151), or None to stamp none</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>sgen</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The bucket generation to stamp (ADR-157), or None to stamp
+none (the item then reads as generation 0). A custom backend
+must accept this keyword (v0.19.0).</p>
               </div>
             </td>
             <td>
@@ -23001,7 +23485,7 @@ where partial success is acceptable.</p>
   </span>
 
 <a href="#zae_limiter.repository_protocol.RepositoryProtocol.debit_fill_instants" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -23014,6 +23498,9 @@ raises <code>RateLimiterUnavailable</code> rather than drop the debt. A limit
 the item no longer stores as a fill instant (the item deleted or swept,
 the limit removed) has no debt to keep and is skipped; with none left
 it returns None (#839).</p>
+<p><code>counter=False</code> (v0.19.0) leaves <code>tc</code> alone: a shard collapse moves
+a debt between shards (ADR-157), which is not new consumption. Only
+<code>Repository.collapse_shards</code> passes it.</p>
 
 
     </div>
