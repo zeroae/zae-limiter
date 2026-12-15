@@ -93,6 +93,10 @@ logger = logging.getLogger(__name__)
 # covers a transient throttle without stalling the slow path; beyond that the
 # caller is told the answer is unknown rather than given a short list it
 # cannot tell apart from a complete one.
+# One write to a bucket item, in the reserved `wcu` limit's millitokens: what
+# every fast-path write debits and counts, and what a slow-path write counts in
+# `b_wcu_tc` (#848).
+WCU_WRITE_MILLI = 1000
 _BATCH_GET_MAX_RETRIES = 3
 
 # How many times `_require_reset_after_readers` re-reads the version record when
@@ -3865,10 +3869,22 @@ class Repository:
         fill_instants: dict[str, FillInstantWrite] | None = None,
         expressed: tuple[int, int | None] | None = None,
         pin_shard_count_equal: int | None = None,
+        count_write: bool = False,
     ) -> dict[str, Any]:
         """Build an UpdateItem for the normal write path (ADR-115 path 2).
 
         ADD tk:(refill - consumed), tc:consumed for each limit.
+
+        ``count_write`` (#848): count this write in the reserved ``wcu``
+        limit's admitted-write counter ``b_wcu_tc``, exactly as a fast-path
+        write does, without touching its balance: the slow path neither debits
+        nor rejects on ``wcu``. A client splits a shard on the write rate that
+        counter shows, so a host whose lagging clock sends it down the slow
+        path on every request must still be counted. An unconditional ``ADD``,
+        it commutes with every concurrent write. Folded into the ``wcu`` fill
+        instant's own counter when this write stores one, and left out when
+        ``wcu`` is written as ``tk`` (an item from before v0.18), whose split
+        decision reads the balance, not the rate.
 
         ``fill_instants`` (#818): each dripping limit stored, or converted, as
         a fill instant is written exactly from what the pass read, never by an
@@ -4036,6 +4052,16 @@ class Repository:
                 before a fan-out cannot undo the fan-out. A lost pin falls to
                 the consumption-only retry, which writes no stamp.
         """
+        wcu = schema.WCU_LIMIT_NAME
+        count_separately = False
+        if count_write and fill_instants and wcu in fill_instants:
+            write = fill_instants[wcu]
+            fill_instants = {
+                **fill_instants,
+                wcu: replace(write, consumed_milli=write.consumed_milli + WCU_WRITE_MILLI),
+            }
+        elif count_write and wcu not in consumed and wcu not in (seeds or {}):
+            count_separately = True
         add_parts: list[str] = []
         set_parts: list[str] = ["#rf = :now"]
         remove_parts: list[str] = []
@@ -4373,6 +4399,11 @@ class Repository:
             set_parts.append("#stz = :stz")
             attr_names["#stz"] = schema.BUCKET_FIELD_SCHED_TZ
             attr_values[":stz"] = {"S": seeded_tz}
+
+        if count_separately:
+            add_parts.append("#wct :wct")
+            attr_names["#wct"] = schema.bucket_attr(wcu, schema.BUCKET_FIELD_TC)
+            attr_values[":wct"] = {"N": str(WCU_WRITE_MILLI)}
 
         # Build update expression
         update_expr = f"SET {', '.join(set_parts)}"

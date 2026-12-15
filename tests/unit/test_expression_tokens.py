@@ -142,6 +142,45 @@ class TestCompositeBuilders:
             bucket_attr(HYPHENATED, BUCKET_FIELD_TK),
         }
 
+    def test_normal_counting_its_write(self) -> None:
+        """#848: the slow path's write counts itself in `b_wcu_tc`, not its
+        balance; folded into a `wcu` fill instant's own counter, and left out
+        when `wcu` is written as `tk`."""
+        repo = _repo()
+        base: dict[str, Any] = {
+            "now_ms": 2_000,
+            "expected_rf": 1_000,
+            "count_write": True,
+        }
+        update = repo.build_composite_normal(
+            "user-1", "api", consumed={DOTTED: 1000}, refill_amounts={DOTTED: 0}, **base
+        )["Update"]
+        assert_expression_safe(update)
+        assert update["ExpressionAttributeNames"]["#wct"] == "b_wcu_tc"
+        assert update["ExpressionAttributeValues"][":wct"] == {"N": "1000"}
+
+        fill = FillInstantWrite(
+            fill_instant=9_000,
+            consumed_milli=0,
+            read_fill_instant=9_000,
+            read_tokens_milli=None,
+            capacity_milli=1_000_000,
+            refill_amount_milli=1_000_000,
+            refill_period_ms=1_000,
+        )
+        update = repo.build_composite_normal(
+            "user-1", "api", consumed={}, refill_amounts={}, fill_instants={"wcu": fill}, **base
+        )["Update"]
+        assert_expression_safe(update)
+        assert "#wct" not in update["ExpressionAttributeNames"]
+        assert update["ExpressionAttributeValues"][":zc0"] == {"N": "1000"}
+
+        update = repo.build_composite_normal(
+            "user-1", "api", consumed={"wcu": 0}, refill_amounts={"wcu": 0}, **base
+        )["Update"]
+        assert_expression_safe(update)
+        assert "#wct" not in update["ExpressionAttributeNames"]
+
     def test_normal_pinning_the_balance_it_raised(self) -> None:
         """#730 R5: a limit whose refill delta is positive is pinned on `tk` as
         read; a trim (delta <= 0) is not, so it still clamps."""

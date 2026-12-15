@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.fixtures.balances import balance_milli
+from tests.fixtures.sharding import mark_wcu_hot
 from zae_limiter import RateLimiter, RateLimitExceeded, schema
 from zae_limiter.exceptions import ResourceDisabled, VersionMismatchError
 from zae_limiter.lease import (
@@ -115,6 +116,7 @@ async def _drain_wcu(repo: Repository, entity: str = "u") -> None:
             ":long": {"N": "86400000"},
         },
     )
+    mark_wcu_hot(repo, entity, "llm", 0)
 
 
 async def _use(limiter: RateLimiter, n: int = 1, entity: str = "u") -> None:

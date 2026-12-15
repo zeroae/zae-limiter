@@ -739,6 +739,7 @@ class SyncRepositoryProtocol(Protocol):
         fill_instants: "dict[str, FillInstantWrite] | None" = None,
         expressed: tuple[int, int | None] | None = None,
         pin_shard_count_equal: int | None = None,
+        count_write: bool = False,
     ) -> dict[str, Any]:
         """Build an UpdateItem for the normal write path (ADR-115 path 2).
 
@@ -749,6 +750,13 @@ class SyncRepositoryProtocol(Protocol):
         instant the write stamps, pinned on the one read (absent when None).
         ``pin_shard_count_equal`` pins ``shard_count`` on the count the fill
         instants were computed at.
+
+        ``count_write`` (#848, v0.19.0): ``ADD`` one write (1000 millitokens)
+        to the reserved ``wcu`` limit's counter ``b_wcu_tc``, never its
+        balance, so the counter a client splits a shard on counts slow-path
+        writes too. A backend must accept the keyword; one that ignores it
+        only under-counts, so a hot shard loaded through the slow path is split
+        later.
 
         ``read_tokens`` (limit name -> ``tk`` as read) pins every limit whose
         refill delta is positive on ``tk <= :read``, so a credit landing

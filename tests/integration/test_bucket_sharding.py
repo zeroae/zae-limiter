@@ -19,7 +19,7 @@ import boto3
 import pytest
 
 from tests.fixtures.balances import balance_milli
-from tests.fixtures.sharding import drain_wcu
+from tests.fixtures.sharding import drain_wcu, mark_wcu_hot, treat_wcu_as_hot
 from zae_limiter.schema import (
     BUCKET_FIELD_CP,
     BUCKET_FIELD_RA,
@@ -541,7 +541,9 @@ class TestClientShardCreation:
         assert sum(balances) == cp_milli - 4_000
         assert all(b <= cp_milli // 4 for b in balances)
 
-    async def test_real_writes_double_and_stop_at_the_cap(self, localstack_limiter, unique_name):
+    async def test_real_writes_double_and_stop_at_the_cap(
+        self, localstack_limiter, monkeypatch, unique_name
+    ):
         """Real speculative writes exhaust a shard whose wcu does not refill
         (its refill period is set to an hour to model sustained pressure):
         shard_count doubles, every existing shard learns the new count, and
@@ -556,6 +558,8 @@ class TestClientShardCreation:
         limit = Limit.custom("rpm", 10_000_000, refill_amount=1, refill_period_seconds=3600)
         await limiter.create_entity(entity_id)
         await limiter.set_system_defaults([limit])
+        # The slowed refill stands for a hot shard, not its write rate (#848).
+        treat_wcu_as_hot(monkeypatch, repo, entity_id)
         async with limiter.acquire(entity_id, "gpt-4", {"rpm": 1}):
             pass  # creates shard 0
         client = await repo._get_client()
@@ -593,7 +597,7 @@ class TestClientShardCreation:
         assert final == MAX_SHARD_COUNT
 
     async def test_every_existing_shard_learns_the_final_count(
-        self, localstack_limiter, unique_name
+        self, localstack_limiter, monkeypatch, unique_name
     ):
         """After two real wcu-driven doublings, every shard that exists carries
         the final ``shard_count`` and the per-shard shares still sum to at most
@@ -618,6 +622,8 @@ class TestClientShardCreation:
         limit = Limit.custom("rpm", cp, refill_amount=ra, refill_period_seconds=3600)
         await limiter.create_entity(entity_id)
         await limiter.set_system_defaults([limit])
+        # The slowed refill stands for a hot shard, not its write rate (#848).
+        treat_wcu_as_hot(monkeypatch, repo, entity_id)
         async with limiter.acquire(entity_id, "gpt-4", {"rpm": 1}):
             pass  # creates shard 0
 
@@ -924,6 +930,7 @@ class TestCascadeParentSharding:
 
         # The parent's shard 0 is now the hot partition; the child's is fine.
         await self._set_wcu(repo, parent_id, 0, tk=0, ra=1, rp=3_600_000)
+        mark_wcu_hot(repo, parent_id, "gpt-4", 0)  # and is written at a hot rate (#848)
 
         async with limiter.acquire(child_id, "gpt-4", {"rpm": 1}) as lease:
             parent_entry = next(e for e in lease.entries if e.entity_id == parent_id)

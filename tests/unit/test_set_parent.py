@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from tests.fixtures.balances import balance_milli
+from tests.fixtures.sharding import mark_wcu_hot
 from zae_limiter import (
     RateLimiter,
     RateLimitExceeded,
@@ -1405,6 +1406,7 @@ class TestAnotherProcess:
         async with limiter.acquire("org-b", "gpt-4", consume={"rpm": 1}):
             pass
         await _set(repo, "org-b", wcu_tk=-10_000_000, rf=repo._now_ms())  # hot for seconds
+        mark_wcu_hot(other._repository, "org-b", "gpt-4", 0)  # at a hot rate (#848)
         await repo.set_parent("user", "org-b")
         org_a = await _consumed(repo, "org-a")
 

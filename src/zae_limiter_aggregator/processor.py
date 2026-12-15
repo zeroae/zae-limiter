@@ -1,6 +1,7 @@
 """DynamoDB Stream processor for usage aggregation and bucket refill."""
 
 import json
+import math
 import secrets
 import time as time_module
 import traceback
@@ -216,6 +217,14 @@ class BucketRefillState:
     # Item-level `xi` (ADR-155): the instant its fill instants were last
     # expressed. None when the item stores none.
     xi_ms: int | None = None
+    # The stream's own stamps (`ApproximateCreationDateTime`, whole seconds,
+    # DynamoDB's clock) of the first and last records in this batch that moved
+    # the reserved `wcu` counter: the span a write rate is measured over
+    # (#848). No client clock enters it. `wcu_untimed` is set when such a
+    # record carries no stamp, and then no rate is measured at all.
+    wcu_first_s: int | None = None
+    wcu_last_s: int | None = None
+    wcu_untimed: bool = False
 
     @property
     def stores_fill_instants(self) -> bool:
@@ -839,6 +848,10 @@ def aggregate_bucket_states(
 
         state = bucket_states[key]
 
+        wcu_limit = parsed.limits.get(WCU_LIMIT_NAME)
+        if wcu_limit is not None and wcu_limit.tc_delta > 0:
+            _note_wcu_write(state, record)
+
         for limit_name, parsed_limit in parsed.limits.items():
             if limit_name in state.limits:
                 existing = state.limits[limit_name]
@@ -877,6 +890,41 @@ def aggregate_bucket_states(
                 )
 
     return bucket_states
+
+
+def _note_wcu_write(state: BucketRefillState, record: dict[str, Any]) -> None:
+    """Widen the span the batch's ``wcu`` writes were stamped over (#848)."""
+    stamp = record.get("dynamodb", {}).get("ApproximateCreationDateTime")
+    try:
+        second = math.floor(float(stamp))
+    except (TypeError, ValueError):
+        state.wcu_untimed = True
+        return
+    if state.wcu_first_s is None or second < state.wcu_first_s:
+        state.wcu_first_s = second
+    if state.wcu_last_s is None or second > state.wcu_last_s:
+        state.wcu_last_s = second
+
+
+def wcu_write_rate_floor(state: BucketRefillState) -> float | None:
+    """The fewest ``wcu`` writes a second the batch can have carried on this shard (#848).
+
+    Writes counted by the admitted-write counter ``b_wcu_tc``, over the span
+    the stream stamped them in. The stamps are whole seconds rounded down, so
+    the writes took at most one second longer than they show: dividing by
+    that longest span never reports a rate higher than the true one. ``None``
+    when the batch moved no counter or a record carried no stamp.
+    """
+    info = state.limits.get(WCU_LIMIT_NAME)
+    if (
+        info is None
+        or info.tc_delta <= 0
+        or state.wcu_untimed
+        or state.wcu_first_s is None
+        or state.wcu_last_s is None
+    ):
+        return None
+    return (info.tc_delta / 1000) / (state.wcu_last_s - state.wcu_first_s + 1)
 
 
 def _window_in_force(limit_name: str, info: LimitRefillInfo) -> tuple[int | None, int] | None:
@@ -1471,6 +1519,19 @@ def try_refill_bucket(
 
 
 WCU_PROACTIVE_THRESHOLD_LOW = 0.2  # Shard when wcu tokens < 20% of capacity
+# The fewest `wcu` writes a second one batch must show on shard 0, measured on
+# the stream's own stamps (`wcu_write_rate_floor`), before a `wcu` stored as a
+# fill instant can read as hot (#848). Its fill instant runs 1 ms past the clock
+# of whoever wrote last and its whole range is one second, so a client clock a
+# second ahead of this one read as a spent budget after a single write; the
+# admitted-write counter and the stream's stamps move with no client clock. A
+# count alone was not a rate: the event source collects a batch for up to 5 s,
+# so ten writes a second passed a count of 50 (#849 review). A batch holds at
+# most `BatchSize` (100) records and its stamps are whole seconds, so it can
+# show no more than 100 writes a second: the client's own threshold
+# (`fill_images.WCU_HOT_WRITES_PER_SECOND`, 500) is out of its reach, and this
+# backstop settles for half a batch inside one stamped second.
+WCU_PROACTIVE_MIN_WRITES_PER_SECOND = 50
 
 
 def try_proactive_shard(
@@ -1513,7 +1574,13 @@ def try_proactive_shard(
     reads is low only when a materialising pass stamped ``rf`` less than
     0.2 s before this invocation's clock (``wcu`` refills 1000/s; the
     threshold is 200), so the aggregator rarely doubles before the client
-    already has.
+    already has. A ``wcu`` stored as a fill instant must also show at least
+    ``WCU_PROACTIVE_MIN_WRITES_PER_SECOND`` writes a second in this batch,
+    timed on the stream's own stamps (#848): its fill instant runs 1 ms past
+    the clock of whoever wrote last, so read at this clock alone a client
+    clock a second ahead looked like a hot partition, and each such write
+    raised the bucket again. The raise's own write moves no counter, so it
+    can no longer feed the next raise either.
 
     Only acts on shard 0 (source of truth for shard_count).
     Uses conditional write to prevent double-bumping.
@@ -1548,14 +1615,23 @@ def try_proactive_shard(
         )
         return False
 
+    if wcu_fill_instant is not None:
+        rate = wcu_write_rate_floor(state)
+        if rate is None or rate < WCU_PROACTIVE_MIN_WRITES_PER_SECOND:
+            # A lagging clock reads a quiet shard's fill instant as spent
+            # (#848); only a write rate the stream stamped says it is hot.
+            return False
     if (
         wcu_fill_instant is not None
         and now_ms is not None
         and wcu_refill_period_ms > 0
         and wcu_refill_amount_milli > 0
     ):
-        # Never read before the item's expression instant: a clock behind the
-        # one that stamped it would see a full budget as spent, and raise.
+        # Never read before the item's expression instant. That alone does not
+        # keep a clock behind the last writer's from reading a quiet budget as
+        # spent: fast-path writes move the fill instant past `xi` without
+        # moving `xi`. The write-rate gate above is what the read relies on
+        # (#848).
         wcu_tk_milli = fill_instant.balance_milli(
             wcu_fill_instant,
             max(now_ms, state.xi_ms or now_ms),

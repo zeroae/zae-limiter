@@ -363,6 +363,18 @@ missing while others of its bucket exist is created empty, which adds nothing. T
 `wcu` budget is not under ADR-153's bound: each partition has its own, so a new shard's starts
 full.
 
+*When a split happens is outside these theorems (#848).* They bound what a raise conserves, not
+what triggers one. A `wcu` fill instant sits 1 ms past the clock of whoever wrote it last and its
+whole range is one second, so read at a clock about a second behind that writer's it shows a
+quiet partition as spent, exactly as it shows a hot one. A split therefore also needs a write
+rate taken from no client clock: the admitted-write counter `b_wcu_tc`, which every fast-path
+write and every slow-path normal write moves, timed by the client on its own monotonic clock
+(`FillImageCache.is_wcu_hot`, at least `WCU_HOT_WRITES_PER_SECOND`) or by the aggregator on the
+stream's own record stamps (`processor.wcu_write_rate_floor`, at least
+`WCU_PROACTIVE_MIN_WRITES_PER_SECOND`). Both are measurements, not theorems: the client's span is
+when it handled each response, and the aggregator's is whole seconds widened by one. Nothing
+above depends on them, since a split, early or late, conserves the balance.
+
 **Theorem 5 (ADR-153's bound for every writer).** If every write of a dripping limit takes one
 of ADR-155's forms, then on one (entity, resource), summed over its shards, tokens debited minus
 tokens returned, counted from the start of a window to its last admission, is at most
