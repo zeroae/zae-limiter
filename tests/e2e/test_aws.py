@@ -380,8 +380,8 @@ class TestE2EAWSUsageSnapshots:
         Verify Lambda aggregator creates usage snapshots.
 
         This test:
-        1. Generates token consumption (triggers DynamoDB stream events)
-        2. Polls DynamoDB for usage records (180s timeout with exponential backoff)
+        1. Creates the bucket, then keeps consuming tokens (DynamoDB stream events)
+        2. Polls DynamoDB for usage records between writes (90s timeout)
         3. On timeout, checks Lambda invocations for diagnostics
         4. Validates snapshot structure
         """
@@ -435,42 +435,30 @@ class TestE2EAWSUsageSnapshots:
             Limit.per_minute("tpm", 100_000),  # 100K TPM for reliable test capture
         ]
 
-        # Phase 1: Initial acquire to create bucket records (INSERT events).
-        # The ESM filter only captures MODIFY events on #BUCKET# records, so we need
-        # to first create the buckets, then modify them to trigger the Lambda.
-        async with aws_limiter_with_snapshots.acquire(
-            entity_id=entity_id,
-            resource="api",
-            limits=limits,
-            consume={"rpm": 1, "tpm": 1000},  # 1K tokens >> 167 refill per 100ms
-        ):
-            pass
-
-        # Wait for DynamoDB streams to stabilize and ESM to be fully ready.
-        # Even though ESM reports "Enabled", there can be a brief delay before
-        # it starts processing events from the stream.
-        await asyncio.sleep(5)
-
-        # Phase 2: Generate more traffic (MODIFY events) that will be captured.
-        # These operations update existing bucket records, producing MODIFY events
-        # that match the ESM filter and trigger Lambda invocations.
-        for _ in range(5):
+        async def consume_once() -> None:
             async with aws_limiter_with_snapshots.acquire(
                 entity_id=entity_id,
                 resource="api",
                 limits=limits,
-                consume={"rpm": 1, "tpm": 1000},  # 1K tokens >> refill ensures positive delta
+                consume={"rpm": 1, "tpm": 1000},  # 1K tokens >> 167 refill per 100ms
             ):
-                pass  # No sleep - back-to-back requests
+                pass
 
-        # Poll for snapshots with 90s timeout (exponential backoff starting at 5s, capped at 30s)
-        # This gives DynamoDB Streams, Lambda batching, and CloudWatch time to process
+        # The ESM filter only captures MODIFY events on bucket records, so create the
+        # bucket first (INSERT); every later acquire is a MODIFY that triggers the Lambda.
+        await consume_once()
+
+        # Write before every poll rather than in one burst: the ESM can report Enabled
+        # 20s or more before it reads the stream, and it starts at LATEST, so a burst
+        # that lands in that window is never delivered however long we wait (#249).
         try:
             items = await poll_for_snapshots(
                 aws_limiter_with_snapshots,
                 entity_id=entity_id,
                 max_seconds=90,
                 initial_interval=5.0,
+                max_interval=5.0,
+                generate_traffic=consume_once,
             )
         except TimeoutError:
             # Diagnostic: Check Lambda invocations to help debug the failure
