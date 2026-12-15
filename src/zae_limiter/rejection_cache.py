@@ -295,6 +295,12 @@ class RejectionCache:
             except (KeyError, StopIteration, RuntimeError):  # pragma: no cover - thread race
                 break
 
+    def forget_bucket(self, namespace_id: str, entity_id: str, resource: str) -> None:
+        """Drop every shard entry of a bucket: a newer generation replaced them (ADR-157)."""
+        shards = self._buckets.get((namespace_id, entity_id, resource)) or {}
+        for shard_id in list(shards):
+            self.forget(namespace_id, entity_id, resource, shard_id)
+
     def mark(self) -> int:
         """A point to ask :meth:`forgotten_since` about, taken before a slow-path read."""
         return self._seq

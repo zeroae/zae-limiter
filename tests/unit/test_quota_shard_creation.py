@@ -721,6 +721,28 @@ class TestAcceptance:
         assert balances == [500_000, 490_000]
         assert sum(b for b in balances if b is not None) == 1_000_000 - 10_000
 
+    async def test_a_collapse_cancels_a_create_whose_donor_is_shard_zero(self, limiter):
+        """The guard rides in the donor's own write (ADR-157): a collapse that lands
+        before the commit fails that write, and the pass draws again on shard 0."""
+        repo = await self._full_shard0_at_two(limiter, "split")
+        real = repo.transact_write
+        sent: list[int] = []
+
+        async def collapse_before_the_first_send(items):
+            sent.append(len(items))
+            if len(sent) == 1:
+                await _set_attr(repo, "split", 0, "shard_count", 1)
+            return await real(items)
+
+        slow = RateLimiter(repository=repo, speculative_writes=False)
+        with patch.object(repo, "transact_write", collapse_before_the_first_send):
+            with patch("zae_limiter.repository.random.randrange", return_value=1):
+                async with slow.acquire("split", RESOURCE, {"rpd": 10}):
+                    pass
+        assert await _item(repo, "split", 1) in (None, {})
+        assert repo._entity_cache[(repo._namespace_id, "split")][2][RESOURCE] == 1
+        assert await shard_balances(repo, "split", "rpd", 1) == [990_000]
+
     @pytest.mark.parametrize("legacy", [False, True], ids=["gc", "no-gc"])
     @pytest.mark.parametrize("shard1_rf_after_midnight", [False, True])
     async def test_3_idle_across_the_reset_then_seed(
@@ -1218,9 +1240,45 @@ class TestReissuedCreateOvertakenByADoubling:
                     pass
         # The first transaction was cancelled on the parent; the re-issued
         # Put and the parent's consumption-only debit landed on the retry.
-        # The child's create keeps its META check on the retry too (ADR-150).
-        assert sent == [["Put", "Update", "ConditionCheck"], ["Put", "Update", "ConditionCheck"]]
+        # The child's create keeps its META check and shard-0 guard on the retry too
+        # (ADR-150, ADR-157).
+        # The create also checks the child's shard 0 (ADR-157), a second check.
+        first = ["Put", "Update", "ConditionCheck", "ConditionCheck"]
+        assert sent == [first, first]
         return repo
+
+    async def test_a_collapse_between_the_two_sends_cancels_the_reissued_create(self, limiter):
+        """The re-issued ``Put`` carries the shard-0 guard too (ADR-157)."""
+        repo = limiter._repository
+        ns = repo._namespace_id
+        repo._now_ms = lambda: T0
+        await limiter.create_entity("parent")
+        await limiter.create_entity("child", parent_id="parent", cascade=True)
+        await limiter.set_system_defaults([self.QUOTA])
+        await _write_shard(repo, "child", self.QUOTA, 0, 500_000, grant_count=2, shard_count=2)
+        await _write_shard(repo, "parent", self.QUOTA, 0, 1_000_000, shard_count=1)
+        repo._entity_cache[(ns, "child")] = (True, "parent", {RESOURCE: 2})
+        repo._entity_cache[(ns, "parent")] = (False, None, {RESOURCE: 1})
+        real = repo.transact_write
+        sent: list[int] = []
+
+        async def collapse_before_the_resend(items):
+            sent.append(len(items))
+            if len(sent) == 1:
+                await _set_attr(repo, "parent", 0, schema.BUCKET_FIELD_RF, T0 + 5)
+            elif len(sent) == 2:
+                await _set_attr(repo, "child", 0, "shard_count", 1)
+            return await real(items)
+
+        slow = RateLimiter(repository=repo, speculative_writes=False)
+        with patch.object(repo, "transact_write", collapse_before_the_resend):
+            with patch("zae_limiter.repository.random.randrange", return_value=1):
+                async with slow.acquire("child", RESOURCE, {"rpd": 1}):
+                    pass
+        # The re-issued create was cancelled, the count fell back to one shard
+        # and the pass re-planned onto shard 0: shard 1 was never written.
+        assert await _item(repo, "child", 1) in (None, {})
+        assert repo._entity_cache[(ns, "child")][2][RESOURCE] == 1
 
     async def test_the_reissued_create_is_raised_with_its_grant_frozen(self, limiter):
         repo = await self._race(limiter)

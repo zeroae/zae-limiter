@@ -45,6 +45,7 @@ from zae_limiter.schema import (
     BUCKET_FIELD_RSCHED,
     BUCKET_FIELD_SCHED,
     BUCKET_FIELD_SCHED_TZ,
+    BUCKET_FIELD_SGEN,
     BUCKET_FIELD_SOFT,
     BUCKET_FIELD_TC,
     BUCKET_FIELD_TK,
@@ -73,6 +74,7 @@ from zae_limiter.schema import (
     parse_namespace,
     pk_bucket,
     pk_entity,
+    shard_guard_condition,
     sk_meta,
     sk_state,
     sk_usage,
@@ -2198,6 +2200,59 @@ def _clone_owner_check(
     return {"ConditionCheck": check}
 
 
+def _clone_shard_guard(
+    table_name: str,
+    namespace_id: str,
+    entity_id: str,
+    resource: str,
+    target_shard: int,
+    image: dict[str, Any],
+    now_ms: int,
+    donors: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Guard a Path 2 clone on shard 0 still being what the stream image said (ADR-157).
+
+    A record for an old doubling can arrive after a collapse lowered the count
+    (a redelivery, a lagging shard): the clone would resurrect a drained shard.
+    The clone asserts shard 0 still holds a count above ``target_shard`` at
+    the image's bucket generation, with no live raise marker. When a donor's
+    ``Update`` already writes shard 0 the terms are merged into its condition (a
+    transaction may touch an item once), otherwise a ``ConditionCheck`` is added.
+
+    Returns ``(donor items, guard items)``; the donors may be rewritten.
+    """
+    raw = image.get(BUCKET_FIELD_SGEN)
+    expression, names, typed = shard_guard_condition(
+        target_shard, int(raw) if raw is not None else 0, now_ms
+    )
+    values = {key: int(value["N"]) for key, value in typed.items()}
+    shard0 = {"PK": pk_bucket(namespace_id, entity_id, resource, 0), "SK": sk_state()}
+    merged: list[dict[str, Any]] = []
+    carried = False
+    for item in donors:
+        update = item.get("Update")
+        if update is not None and update["Key"] == shard0:
+            update = {
+                **update,
+                "ConditionExpression": f"({update['ConditionExpression']}) AND ({expression})",
+                "ExpressionAttributeNames": {**update["ExpressionAttributeNames"], **names},
+                "ExpressionAttributeValues": {**update["ExpressionAttributeValues"], **values},
+            }
+            item = {"Update": update}
+            carried = True
+        merged.append(item)
+    if carried:
+        return merged, []
+    check = {
+        "TableName": table_name,
+        "Key": shard0,
+        "ConditionExpression": expression,
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+    return merged, [{"ConditionCheck": check}]
+
+
 def _repair_quota_clones(
     table: Any,
     namespace_id: str,
@@ -2634,6 +2689,16 @@ def propagate_shard_count(
         # shares the resource's serializer: native values. Put and Update
         # inside a transaction are authorised by PutItem / UpdateItem, the
         # check by ConditionCheckItem.
+        donor_items, guard_items = _clone_shard_guard(
+            table.name,
+            namespace_id,
+            entity_id,
+            resource,
+            target_shard,
+            base_item,
+            now_ms,
+            _donor_update_items(table.name, namespace_id, entity_id, resource, debits),
+        )
         transact_items = [
             {
                 "Put": {
@@ -2642,7 +2707,8 @@ def propagate_shard_count(
                     "ConditionExpression": "attribute_not_exists(PK)",
                 }
             },
-            *_donor_update_items(table.name, namespace_id, entity_id, resource, debits),
+            *donor_items,
+            *guard_items,
             owner_check,
         ]
         try:

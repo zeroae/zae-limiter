@@ -2254,6 +2254,7 @@ class AuditAction:
     ENTITY_PARENT_CHANGED = "entity_parent_changed"
     BUCKET_RESET = "bucket_reset"
     BUCKET_TOPPED_UP = "bucket_topped_up"
+    BUCKET_SHARDS_COLLAPSED = "bucket_shards_collapsed"
 
 
 @dataclass(frozen=True)
@@ -2275,6 +2276,29 @@ class BucketOperationResult:
     resource: str
     shards: int
     amounts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class ShardCollapseResult:
+    """What ``Repository.collapse_shards`` did (ADR-157).
+
+    Attributes:
+        entity_id: The entity operated on.
+        resource: The resource operated on.
+        from_count: The ``shard_count`` shard 0 stored before the collapse (0
+            when the bucket does not exist; 1 when it was already one shard).
+        drained: Shard items deleted (an absent slot is not counted).
+        remaining: Shards another writer still held (a live raise marker the
+            drain could not wait out); re-run the call. Shards a hot entity
+            legitimately raised after the collapse are the new bucket's and
+            are not counted.
+    """
+
+    entity_id: str
+    resource: str
+    from_count: int
+    drained: int
+    remaining: int
 
 
 @dataclass

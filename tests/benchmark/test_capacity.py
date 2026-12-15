@@ -1686,6 +1686,39 @@ class TestFillInstantCapacity:
             "transact_write_items": [2 * start + 1],
         }
 
+    @pytest.mark.parametrize("shards", [2, 8], ids=["S=2", "S=8"])
+    def test_a_collapse_is_one_flip_one_delete_per_shard_and_one_fold(
+        self, sync_limiter, capacity_counter, shards
+    ):
+        """Measured (ADR-157), a bucket from S shards back to one."""
+        repo = sync_limiter._repository
+        self._bucket(sync_limiter, "fi-collapse")
+        count = 1
+        while count < shards:
+            count = repo.raise_shards("fi-collapse", "api", count)
+        assert count == shards
+
+        capacity_counter.reset()
+        with capacity_counter.counting():
+            result = repo.collapse_shards("fi-collapse", "api")
+        assert result.drained == shards - 1 and result.remaining == 0
+        # 4 strongly consistent GetItems: the 0.19.0 gate's version record
+        # (once per repository, with the `client_min_version` ratchet's
+        # UpdateItem), shard 0 before the flip, shard 0 again for the bucket
+        # generation, and shard 0 for the fold. 2 GSI3 discovery Queries (the
+        # drain's first pass and the pass that finds nothing left). 3
+        # UpdateItems: the ratchet, the flip and the fold's return. One
+        # conditional DeleteItem per other shard, and the audit event's
+        # PutItem: S + 3 WCU.
+        assert self._counts(capacity_counter) == {
+            **self.ZERO,
+            "get_item": 4,
+            "query": 2,
+            "put_item": 1,
+            "update_item": 3,
+            "delete_item": shards - 1,
+        }
+
     @pytest.mark.parametrize(
         ("entities", "shards"), [(1, 1), (3, 1), (1, 2)], ids=["E=1,S=1", "E=3,S=1", "E=1,S=2"]
     )

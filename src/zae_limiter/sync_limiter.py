@@ -6,6 +6,7 @@ This module provides synchronous versions of the async classes.
 Changes should be made to the source file, then regenerated.
 """
 
+import contextlib
 import logging
 import random
 import time
@@ -79,6 +80,7 @@ from .sync_lease import (
     PeriodNotAppliedError,
     QuotaMoveLostError,
     SeedNotAppliedError,
+    ShardGuardLostError,
     SyncLease,
     _contention_rejection,
     _is_transaction_conflict,
@@ -2502,25 +2504,26 @@ class SyncRateLimiter:
         """
 
         def plan_and_commit(disable_moves: bool, moves_contended: bool = False) -> SyncLease:
+            nonlocal shard_id, shard_count
             period_redone = False
             owner_reread = False
             fill_reread = False
             disable_bypass = False
             while True:
-                lease = self._do_acquire(
-                    entity_id=entity_id,
-                    resource=resource,
-                    limits_override=limits_override,
-                    consume=consume,
-                    shard_id=shard_id,
-                    shard_count=shard_count,
-                    parent_hint=parent_hint,
-                    disable_moves=disable_moves,
-                    moves_contended=moves_contended,
-                    consistent_owner=owner_reread or fill_reread,
-                    disable_bypass=disable_bypass,
-                )
                 try:
+                    lease = self._do_acquire(
+                        entity_id=entity_id,
+                        resource=resource,
+                        limits_override=limits_override,
+                        consume=consume,
+                        shard_id=shard_id,
+                        shard_count=shard_count,
+                        parent_hint=parent_hint,
+                        disable_moves=disable_moves,
+                        moves_contended=moves_contended,
+                        consistent_owner=owner_reread or fill_reread,
+                        disable_bypass=disable_bypass,
+                    )
                     lease._commit_initial()
                     return lease
                 except BypassLostError:
@@ -2538,10 +2541,12 @@ class SyncRateLimiter:
                         )
                         if redo is not None:
                             return redo[0]
-                except OwnerStampLostError:
+                except OwnerStampLostError as lost:
                     if owner_reread:
                         raise
                     owner_reread = True
+                    if isinstance(lost, ShardGuardLostError):
+                        shard_id, shard_count = (None, None)
 
         try:
             return plan_and_commit(False)
@@ -2771,6 +2776,7 @@ class SyncRateLimiter:
             enforced: frozenset[str] = frozenset(),
             fill_reread: bool = False,
         ) -> tuple[SyncLease, dict[str, frozenset[str]]]:
+            nonlocal slow_parts
             outcomes = self._run_in_executor(
                 *[
                     lambda part=part: _plan(
@@ -2781,11 +2787,17 @@ class SyncRateLimiter:
             )
             planned = [outcome for outcome in outcomes if isinstance(outcome, SyncLease)]
             errors = [outcome for outcome in outcomes if not isinstance(outcome, SyncLease)]
+            if errors and (not reread) and any(isinstance(e, ShardGuardLostError) for e in errors):
+                slow_parts = [(r, c, None, None, h) for r, c, _s, _n, h in slow_parts]
+                return plan_and_commit(
+                    disable_moves, moves_contended, redone, True, enforced, fill_reread
+                )
             if errors:
                 error = self._combined_error(errors, planned)
                 for plan in planned:
                     if _commits_when_rejected(plan.entries):
-                        self._commit_rejected_moves(plan.entries, plan._carriers)
+                        with contextlib.suppress(ShardGuardLostError):
+                            self._commit_rejected_moves(plan.entries, plan._carriers)
                     else:
                         self._fix_rejected_stamps(plan.entries, self._repository._now_ms())
                 raise error
@@ -2836,9 +2848,11 @@ class SyncRateLimiter:
                     enforced,
                     isinstance(lost, FillInstantLostError),
                 )
-            except OwnerStampLostError:
+            except OwnerStampLostError as lost:
                 if reread:
                     raise
+                if isinstance(lost, ShardGuardLostError):
+                    slow_parts = [(r, c, None, None, h) for r, c, _s, _n, h in slow_parts]
                 return plan_and_commit(
                     disable_moves, moves_contended, redone, True, enforced, fill_reread
                 )
@@ -2877,7 +2891,13 @@ class SyncRateLimiter:
             for entry in plan.entries
             if entry._is_new and entry._owner_read
         }
-        return len(buckets) + len(donors) + len(owners)
+        guards = {
+            (entry.entity_id, entry.resource)
+            for plan in planned
+            for entry in plan.entries
+            if entry._is_new and entry._shard_id > 0
+        }
+        return len(buckets) + len(donors) + len(owners) + len(guards)
 
     def _find_disabled(self, entity_id: str, resources: list[str]) -> ResourceDisabled | None:
         """The first ``ResourceDisabled`` among resources the fast path left (ADR-148).
@@ -3672,6 +3692,8 @@ class SyncRateLimiter:
             SyncLease(
                 repository=self._repository, entries=entries, _carriers=carriers
             )._commit_initial()
+        except ShardGuardLostError:
+            raise
         except Exception as exc:
             logger.warning(
                 "A rejected pass's quota move on resource %r was not written: %r",

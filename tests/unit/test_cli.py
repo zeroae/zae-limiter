@@ -8756,3 +8756,177 @@ class TestResetAndTopUpCommands:
         assert result.exit_code == 1
         assert "Failed to top up bucket" in result.output
         assert "zae-limiter upgrade" in result.output
+
+
+class TestCollapseShardsCommands:
+    """entity collapse-shards / entity list-over-sharded (ADR-157, #747)."""
+
+    @staticmethod
+    def _writable(mock_repo_class: Mock, **methods: Any) -> Mock:
+        mock_repo = Mock()
+        for name, value in methods.items():
+            setattr(mock_repo, name, AsyncMock(**value))
+        mock_repo.close = AsyncMock(return_value=None)
+        mock_repo_class.open = AsyncMock(return_value=mock_repo)
+        return mock_repo
+
+    @staticmethod
+    def _result(from_count: int, drained: int, remaining: int = 0) -> Any:
+        from zae_limiter.models import ShardCollapseResult
+
+        return ShardCollapseResult("user-123", "gpt-4", from_count, drained, remaining)
+
+    @pytest.mark.parametrize(
+        "command", [["entity", "collapse-shards"], ["entity", "list-over-sharded"]]
+    )
+    def test_help(self, runner: CliRunner, command: list[str]) -> None:
+        result = runner.invoke(cli, [*command, "--help"])
+        assert result.exit_code == 0
+        assert "--threshold" in result.output and "--namespace" in result.output
+
+    @patch("zae_limiter.repository.Repository")
+    def test_collapse_one_bucket(self, mock_repo_class: Mock, runner: CliRunner) -> None:
+        repo = self._writable(
+            mock_repo_class, collapse_shards={"return_value": self._result(64, 63)}
+        )
+        result = runner.invoke(
+            cli, ["entity", "collapse-shards", "user-123", "-r", "gpt-4", "--yes"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "Collapsed 'user-123' on 'gpt-4' (64 -> 1 shards; 63 deleted)" in result.output
+        repo.collapse_shards.assert_called_once_with("user-123", "gpt-4")
+
+    @patch("zae_limiter.repository.Repository")
+    def test_collapse_asks_first_and_can_be_declined(
+        self, mock_repo_class: Mock, runner: CliRunner
+    ) -> None:
+        repo = self._writable(
+            mock_repo_class, collapse_shards={"return_value": self._result(64, 63)}
+        )
+        declined = runner.invoke(
+            cli, ["entity", "collapse-shards", "user-123", "-r", "gpt-4"], input="n\n"
+        )
+        assert declined.exit_code != 0
+        repo.collapse_shards.assert_not_called()
+        accepted = runner.invoke(
+            cli, ["entity", "collapse-shards", "user-123", "-r", "gpt-4"], input="y\n"
+        )
+        assert accepted.exit_code == 0, accepted.output
+        repo.collapse_shards.assert_called_once()
+
+    @patch("zae_limiter.repository.Repository")
+    def test_a_bucket_that_is_one_shard_is_left_alone(
+        self, mock_repo_class: Mock, runner: CliRunner
+    ) -> None:
+        self._writable(mock_repo_class, collapse_shards={"return_value": self._result(1, 0)})
+        result = runner.invoke(cli, ["entity", "collapse-shards", "u", "-r", "gpt-4", "-y"])
+        assert result.exit_code == 0, result.output
+        assert "Nothing to collapse" in result.output
+
+    @pytest.mark.parametrize(("remaining", "code"), [(0, 0), (2, 1)])
+    @patch("zae_limiter.repository.Repository")
+    def test_a_rerun_reports_the_shards_it_finished(
+        self, mock_repo_class: Mock, runner: CliRunner, remaining: int, code: int
+    ) -> None:
+        """Shard 0 already stores 1, yet the rerun drained leftovers: not "nothing"."""
+        self._writable(
+            mock_repo_class, collapse_shards={"return_value": self._result(1, 5, remaining)}
+        )
+        result = runner.invoke(cli, ["entity", "collapse-shards", "u", "-r", "gpt-4", "-y"])
+        assert result.exit_code == code, result.output
+        assert ("Resumed" if remaining else "Finished") in result.output
+        assert "5 leftover shards deleted" in result.output
+        assert "Nothing to collapse" not in result.output
+        assert ("2 left, run the command again" in result.output) == bool(remaining)
+
+    @patch("zae_limiter.repository.Repository")
+    def test_an_unfinished_collapse_exits_1_and_says_to_run_again(
+        self, mock_repo_class: Mock, runner: CliRunner
+    ) -> None:
+        self._writable(mock_repo_class, collapse_shards={"return_value": self._result(64, 60, 3)})
+        result = runner.invoke(cli, ["entity", "collapse-shards", "u", "-r", "gpt-4", "-y"])
+        assert result.exit_code == 1
+        assert "3 left, run the command again" in result.output
+
+    @patch("zae_limiter.repository.Repository")
+    def test_a_failure_exits_1(self, mock_repo_class: Mock, runner: CliRunner) -> None:
+        self._writable(mock_repo_class, collapse_shards={"side_effect": RuntimeError("boom")})
+        result = runner.invoke(cli, ["entity", "collapse-shards", "u", "-r", "gpt-4", "-y"])
+        assert result.exit_code == 1
+        assert "Failed to collapse 'u' on 'gpt-4': boom" in result.output
+
+    @patch("zae_limiter.repository.Repository")
+    def test_all_collapses_each_listed_bucket_and_keeps_going_after_a_failure(
+        self, mock_repo_class: Mock, runner: CliRunner
+    ) -> None:
+        repo = self._writable(
+            mock_repo_class,
+            list_over_sharded_buckets={"return_value": [("a", "gpt-4", 2048), ("b", "gpt-4", 64)]},
+            collapse_shards={"side_effect": [RuntimeError("boom"), self._result(64, 63)]},
+        )
+        result = runner.invoke(cli, ["entity", "collapse-shards", "--all", "--yes"])
+        assert result.exit_code == 1
+        assert "Failed to collapse 'a' on 'gpt-4': boom" in result.output
+        assert "Collapsed 'b' on 'gpt-4' (64 -> 1 shards; 63 deleted)" in result.output
+        repo.list_over_sharded_buckets.assert_called_once_with(32)
+        assert repo.collapse_shards.await_count == 2
+
+    @patch("zae_limiter.repository.Repository")
+    def test_all_with_nothing_to_do(self, mock_repo_class: Mock, runner: CliRunner) -> None:
+        self._writable(mock_repo_class, list_over_sharded_buckets={"return_value": []})
+        result = runner.invoke(
+            cli, ["entity", "collapse-shards", "--all", "--yes", "--threshold", "8"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "No bucket stores more than 8 shards" in result.output
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            ([], "either ENTITY_ID with --resource, or --all"),
+            (["u"], "--resource is required"),
+            (["--all", "--yes", "u"], "either ENTITY_ID with --resource, or --all"),
+            (["--all", "--yes", "-r", "gpt-4"], "--resource cannot be used with --all"),
+            (["--all"], "pass --yes"),
+        ],
+    )
+    def test_bad_usage(self, runner: CliRunner, args: list[str], message: str) -> None:
+        result = runner.invoke(cli, ["entity", "collapse-shards", *args])
+        assert result.exit_code == 2
+        assert message in result.output
+
+    @patch("zae_limiter.repository.Repository")
+    def test_list_over_sharded(self, mock_repo_class: Mock, runner: CliRunner) -> None:
+        repo = Mock()
+        repo.list_over_sharded_buckets = AsyncMock(
+            return_value=[("user-1", "gpt-4", 2048), ("user-2", "claude", 64)]
+        )
+        repo.close = AsyncMock()
+        _serve_read_only(mock_repo_class, repo)
+        result = runner.invoke(cli, ["entity", "list-over-sharded"])
+        assert result.exit_code == 0, result.output
+        assert "user-1\tgpt-4\t2048" in result.output
+        assert "user-2\tclaude\t64" in result.output
+        repo.list_over_sharded_buckets.assert_called_once_with(32)
+
+    @patch("zae_limiter.repository.Repository")
+    def test_list_over_sharded_with_none(self, mock_repo_class: Mock, runner: CliRunner) -> None:
+        repo = Mock()
+        repo.list_over_sharded_buckets = AsyncMock(return_value=[])
+        repo.close = AsyncMock()
+        _serve_read_only(mock_repo_class, repo)
+        result = runner.invoke(cli, ["entity", "list-over-sharded", "--threshold", "4"])
+        assert result.exit_code == 0, result.output
+        assert "No bucket stores more than 4 shards" in result.output
+
+    @patch("zae_limiter.repository.Repository")
+    def test_list_over_sharded_failure_exits_1(
+        self, mock_repo_class: Mock, runner: CliRunner
+    ) -> None:
+        repo = Mock()
+        repo.list_over_sharded_buckets = AsyncMock(side_effect=RuntimeError("boom"))
+        repo.close = AsyncMock()
+        _serve_read_only(mock_repo_class, repo)
+        result = runner.invoke(cli, ["entity", "list-over-sharded"])
+        assert result.exit_code == 1
+        assert "Failed to list over-sharded buckets: boom" in result.output

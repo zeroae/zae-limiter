@@ -1,0 +1,352 @@
+# Collapse over-sharded buckets (#747) — implementation plan
+
+**Issue:** [#747](https://github.com/zeroae/zae-limiter/issues/747), milestone v1.0.0.
+**Related:** #745 (stopped the runaway), #765 (manual runbook, v0.17.0), #848 (a clock lag still
+raises the count on light traffic; its follow-on: swept shards come back empty), #840 (shard 0
+created full beside siblings GSI3 has not listed yet).
+**Status:** plan, owner decisions recorded (section 8); ADR-157 (Proposed) written; `design-validator` pass done, findings S1–S8 folded into 3.2–3.5. Next: PR 2 (`sgen` plumbing).
+
+## 1. What the issue asks, and what changed since it was filed
+
+The issue was written against v0.16. Three things have moved since:
+
+1. **Scope (owner comment, 2026-10-24).** v0.17.0 shipped only the manual runbook
+   (`docs/operations/rate-limits.md#over-sharded-entities`: stop clients, delete every bucket
+   item, restart). The command is still owed, and the comment names the reason: in the moto
+   check, a client left running with a cached `shard_count` of 2048 recreated 20 shards at 2048.
+   **The hard part of #747 is the client cache, not the deletion.**
+2. **Fill instants (ADR-154/155/156, v0.18).** The issue's "dripping limits may simply restart
+   each survivor at its new share; the refill clamp makes over-collection impossible" no longer
+   holds: there is no refill clamp on a fill instant, and invariant 11 (ADR-153's bound) now
+   covers dripping limits. ADR-156's raise conserves the total balance exactly, so the repair
+   should too. It is the raise run backwards.
+3. **Proposal (comment, 2026-12-14).** It adds a bucket generation token, "ask the table, not
+   the cache" on `BUCKET_MISSING`, a guard on shard N > 0 creates, and a
+   `Repository.reset_shards()` method with a CLI command. This plan keeps three of those parts
+   (the generation, the guarded create, a library method with CLI parity) and changes two:
+
+   | Proposal | This plan | Why |
+   |---|---|---|
+   | Random token; a different token **replaces** the cached count | **Monotonic** generation `sgen` (epoch ms, like ADR-150's `pgen`); only a **newer** one replaces the count, an older one is ignored | During a repair, old-generation shards still exist until they are deleted. With "different replaces", a client reading shard 0 (new token, count 1) and then an undeleted shard 1500 (old token, 2048) would flip back to 2048. That recreates the bug |
+   | Delete every item, then recreate shard 0 full | Lower shard 0 **in place**, then drain each other shard into it, delete-with-`ALL_OLD` first | Delete-and-recreate grants up to one extra allowance and restarts every quota's period. It also depends on changing ADR-156's empty-create rule (Accepted). Draining keeps the balance exactly, which is what the issue's ADR-145 constraint asks for. It also makes pre-repair refunds legitimate rather than something to fence off (see 3.6) |
+
+   The proposal's "on `BUCKET_MISSING`, run the sibling check whatever the cached count" fixes
+   #848's follow-on (swept shards come back empty). That is a change to ADR-156 that #747 does
+   not need. It stays in #848, coordinated with #840 (section 7).
+
+## 2. Design summary
+
+A **collapse** lowers one (entity, resource) bucket from `S` shards to **1** (decided; no
+target-count option), keeping every dripping limit's total balance exactly and treating every
+quota as an operator reset (ADR-149):
+
+1. **Flip** shard 0 in one pinned write: `shard_count = 1`, `sgen = max(now, sgen + 1)`, its
+   own dripping balances re-expressed at the new count, and each quota reset (section 3.3).
+2. **Drain** every shard `i ≥ 1`: `DeleteItem` with `ReturnValues=ALL_OLD`, then fold each
+   returned dripping balance onto shard 0 with an exact, pinned write. Quota balances on
+   drained shards are dropped: the flip already reset the quota.
+3. **Clients learn** the lower count from any item carrying a newer `sgen`. A stale client
+   drawing a deleted shard is stopped by a `ConditionCheck` on shard 0 in its create
+   transaction. It re-reads shard 0 and re-plans.
+
+Order matters, and every failure point is safe:
+
+- **Flip before drain.** Once shard 0 says 1, every upgraded client's create of shard
+  `N ≥ 1` fails its guard, so drained shards are not recreated behind the drain.
+- **Delete before fold.** The `ALL_OLD` image *is* the shard's final state, so no fence is
+  needed on the drained shard. If the process dies between a delete and its fold, that shard's
+  balance is lost: **under-admission, never over**.
+- **Resumable.** A re-run finds shard 0 already at 1 and drains whatever shards `≥ 1`
+  remain. A shard index at or above shard 0's count is an orphan by construction once the flip
+  has landed.
+
+## 3. Detailed design
+
+### 3.1 Bucket generation `sgen` (new item attribute, `schema.BUCKET_FIELD_SGEN`)
+
+- **Value:** epoch ms. Absent on every existing item, which reads as 0 (the oldest).
+- **Written by:**
+  - a fresh create of shard 0: `now_ms`;
+  - a collapse flip: `max(now, stored + 1)`;
+  - a create of shard N > 0: copied from the cached `sgen`, which the guard below pins equal to
+    shard 0's;
+  - an ADR-156 raise's `Put`s (copied from the parent, which already happens if the attribute is
+    on the copy list in `shard_raise._new_shard`);
+  - an aggregator Path 2 clone (copies shard 0's image).
+- **Never written by:** the fast path, credits, returns, the param sync, fan-outs.
+- **Client cache** (`Repository._learn_shard_count`): add `sgen=`, and keep a per-(ns, entity,
+  resource) side cache of the newest generation seen (the `_owner_stamp_cache` pattern).
+  - Newer generation: **replace** the cached count (it may go down). Forget that pair's
+    rejection-cache entries (`RejectionCache.forget` for every shard ≥ the new count, or a new
+    `forget_pair`) and its fill images (`FillImageCache`, the same).
+  - Equal generation: `max`, as today (#439 rationale unchanged).
+  - Older generation: ignore the count. This is what stops an undeleted shard from flipping the
+    cache back.
+- **Invariant 9** (entity cache has no expiry) gains a clause: a shard count is monotonic
+  *within a bucket generation*. That clause is the new ADR's main content.
+
+### 3.2 Guarded create of shard N > 0
+
+The client's shard create (`build_composite_create` path in `lease._commit_initial`) already
+runs in a transaction with ADR-150's owner `ConditionCheck`. It gains a guard on shard 0:
+
+```
+attribute_exists(PK) AND shard_count > :n AND (sgen = :g | attribute_not_exists(sgen))
+AND (attribute_not_exists(rx) OR rx <= :now)
+```
+
+- **One operation per item (validator S1).** DynamoDB rejects a transaction with two
+  operations on one item, and the ADR-145 donor `Update` for a new quota slot is often shard 0
+  (slot 1 at `gc = 1` on the first doubling). When shard 0 is the donor, the guard terms are
+  added to that `Update`'s own condition; otherwise a separate `ConditionCheck` is used. The
+  guard also counts toward `_MAX_TRANSACT_ITEMS` in `_transaction_items`, so a multi-resource
+  acquire plans it (D6 re-plan without moves already exists).
+- **On cancellation by the guard:** one strongly consistent, projected `GetItem` of shard 0
+  (`shard_count`, `sgen`; 1 RCU). **The re-read is authoritative (S6):** it replaces the
+  cached count *and* `sgen`, whatever their order, so a client whose cached `sgen` is ahead of
+  a re-created shard 0 cannot livelock. Then re-plan **once** on a shard drawn from the learned
+  count (same shape as ADR-150's META re-plan).
+- **A missing shard 0** cancels the create too. That is #840/#848 territory; the re-plan then
+  creates shard 0 by today's rules.
+- **A shard 0 created beside existing siblings inherits their generation (S6).**
+  `sibling_shard_count` also returns the highest sibling's `sgen`; shard 0 stamps that, or `now`
+  when it finds none. A TTL-swept shard 0 therefore never regresses clients' generation or
+  strands its siblings.
+- **Aggregator Path 2 and raises carry the same guard (S3).** A Path 2 clone's transaction
+  gains the shard-0 guard against the **stream image's** count and `sgen`, so a late or
+  redelivered record for an old doubling cannot resurrect a drained shard. `plan_raise` (client
+  and aggregator) requires shard 0's stored count to **equal** the `old_count` it raises from,
+  pinned with `sgen`, so a stale raise cannot re-raise a collapsed bucket.
+- **Cost:** +2 WCU on every shard N > 0 create (once per shard), 0 on the hot path. A guard
+  `ConditionCheck` locks shard 0 against concurrent fast-path writes: a conflict is retried
+  like ADR-150's. Update the CLAUDE.md pricing line for "Client shard create".
+- The quota repair (`repair_created_quota_shard`, R7) stays: the guard does not replace its
+  overtaking-doubling case.
+
+### 3.3 The flip (pure planner `zae_limiter/shard_lower.py`, beside `shard_raise.py`)
+
+**The flip reads only shard 0** (S8). Dripping balances of other shards arrive through the
+drain's `ALL_OLD` images and quotas are reset, so no all-shard read precedes it, and **no raise
+marker fences shard 0**: once the flip lands, `shard_count = 1` blocks every create through the
+3.2 guard, and a shard created before the flip is found by the drain. (A marker would add ~2 s
+of contended 429s and could not outlast a 2048-slot read anyway.)
+
+The planner is pure, like `plan_raise`, and takes `(shard 0 image, now)`. It returns one
+`UpdateItem` for shard 0, pinned like ADR-155 on everything it read: each `b_{n}_fi` (or `tk`),
+`cp`/`ra`/`rp`/`b_{n}_sched`, `xi`, `shard_count`, `sgen`, and the raise guard (a live raise
+cancels it; wait it out with `_wait_out_raise`, then re-read).
+
+- **`sgen` and `t_flip`:** `sgen = max(now, stored + 1)`. The flip also fixes `t_flip = now`,
+  the instant every fold is evaluated at (3.4).
+- **Dripping limits:** re-express shard 0's fill instant from share `C/S` to share `C` with the
+  same balance (`fill_sync` re-expression, exact apart from floors toward the smaller balance;
+  a debt is preserved).
+- **`wcu`:** full. It is undivided and per-partition.
+- **Quotas (owner decision: operator reset, not exact conservation):** each quota on shard 0
+  is reset exactly as `reset_bucket` does (planned by the same `bucket_ops` helpers):
+  - calendar: `tk` = the full share (`C // 1`), `gc = 1`, `ADD b_{q}_rn 1`, `tu` removed;
+  - session: window ended and applied (`ws = wa = now − rsa·1000`), `wtc` removed, `tk`/`gc`/`tu`
+    left to the next opener, as ADR-149 specifies.
+  Shard 0 therefore starts a fresh period at count 1. The quota balances on the drained shards
+  are discarded, not folded. **Cost, accepted and audited:** up to one extra allowance for the
+  period in which the collapse runs, the same as the manual runbook. Pending refunds and moves
+  into the old period are dropped by the changed `rn` / `ws` / `wa` (under-admission).
+- **Retries:** a lost pin re-reads and re-plans (3 attempts, full jitter, then
+  `RateLimiterUnavailable`, as `reset_bucket` does).
+
+### 3.4 The drain, per shard `i ≥ 1`
+
+Slots to delete: every `1 ≤ i < old_count` **by key** (an absent item deletes harmlessly and
+returns no image, so the drain does not depend on GSI3, which is eventually consistent, and
+entity-config buckets carry no TTL that would sweep a missed orphan), plus anything GSI3 lists
+above that. A small pool, as the provisioner's `workers.WORKERS`; serial is too slow for 2048
+slots, unbounded would throttle the partition being repaired.
+
+1. `DeleteItem` with `ReturnValues=ALL_OLD`, conditioned on
+   `(attribute_not_exists(sgen) OR sgen < :g)` where `:g` is the flip's new generation
+   (S4): a shard a hot entity legitimately re-raised into existence after the flip (it carries
+   the new generation) is **not** deleted. A live raise marker is waited out
+   (`_wait_out_raise`). No condition on balances: the returned image is exact.
+2. Fold the image onto shard 0:
+   - **Dripping limit:** the image's balance **evaluated at `max(t_flip, image xi)`** (S2),
+     capped at the image's share, as an exact return `ADD b_{n}_fi −b·rp` (the share at count
+     1). Evaluating at `t_flip` keeps every debit up to the delete but excludes refill earned
+     after the flip, which shard 0 already earns at the full rate; folding the balance at the
+     delete's own time would double-count it (up to `min(r·D, C·(S−1)/S)` over a drain of
+     duration `D`). Built with `build_fill_return(counter=False)` (S5), pinned on shard 0's
+     parameters and re-sent from the failure's `ALL_OLD` up to `_RETURN_ATTEMPTS`. A return
+     cannot lift a balance above capacity, so the total stays ≤ `C` by construction.
+   - **Quota:** nothing; the flip reset it.
+   - **`tc`:** never folded (`counter=False`). Usage snapshots are deltas per item and the
+     aggregator ignores `REMOVE` records (`eventName != "MODIFY"`); a default return also does
+     `ADD tc −amount`, which would make a negative `tc` delta on shard 0 (the #179 failure).
+3. After one pass, re-discover by key and GSI3. A stale pre-upgrade client may have recreated a
+   shard ≥ 1 with no `sgen` (it matches the delete condition). Loop up to N passes, then
+   report what remains.
+
+Cost: 1 WCU per slot deleted, plus 1 WCU per fold (a shard with nothing to fold, or holding
+only quotas, skips its write).
+
+### 3.5 Readers that must accept a lower count
+
+- `Repository._learn_shard_count` and every call site (the fast path's `ALL_NEW`/`ALL_OLD`, the
+  slow path's read, `bump_shard_count`) pass the item's `sgen`. **`bump_shard_count` adopts the
+  winner's count when the winner's `sgen` is newer**: its `max(current, winner)` would
+  otherwise keep a count above the truth.
+- `limiter.py`'s draw from the added range (`randrange(old, new)`) stays guarded by
+  `new_count > result.shard_count`; a shard id at or above a lowered count falls through to the
+  guarded create and re-plans.
+- Aggregator `propagate_shard_count`: a `MODIFY` where shard 0's count **decreased** is a no-op
+  (it returns early when `new_count <= old_count`; test it). `REMOVE` records are ignored. The
+  flip's own `MODIFY` triggers no proactive raise (`wcu` is full).
+- **`_read_shard_items(probe_below_count=True)` takes `top` from shard 0's count, not the
+  maximum over all items (S7).** An orphan storing 2048 would otherwise make `reset_bucket` /
+  `top_up` mid-drain plan for 2048 shards and overflow their 34-item transaction. Items at an
+  index ≥ shard 0's count are ignored by `check_availability`, `get_bucket_shards` consumers
+  and `reset_bucket` / `top_up`.
+- **Residual:** GSI2's resource capacity sums orphans during a drain (it has no per-entity
+  shard 0 count to filter on). It is a display read, transient, and ends with the drain.
+- `sibling_shard_count`: floored at shard 0's count when shard 0 exists; otherwise unchanged.
+
+### 3.6 In-flight leases across a collapse
+
+Checked by the `design-validator` pass (2026-12-14): the flip, delete-then-fold and generation
+design holds for these interleavings; its findings S1–S8 are folded into 3.2–3.5.
+
+These cases need to be checked against the proofs; the `design-validator` pass is for this:
+
+- **Refund to a drained shard:** the item is gone, `attribute_exists(PK)` fails, and the refund
+  is dropped (under-admission).
+- **Refund or return to shard 0 of a debit made before the flip:** the debit was counted in the
+  merged balance (the flip read it), so the refund is legitimate.
+  - The `tk` credit's `shard_count` pin fails, so it goes to the trimmed write.
+  - The fill-instant return's pin fails, so it is rebuilt from `ALL_OLD` at the new count.
+  - Both are bounded by the ceiling. This is why draining is chosen over delete-and-recreate:
+    with a recreated bucket the same refund would be minted.
+- **Positive adjustment of a fill instant on a drained shard:** the item is gone, so it is
+  skipped (#839). The debt is lost, which is an under-count of one request's overrun. Accepted,
+  as #839 accepts it.
+
+## 4. API, CLI, docs
+
+### 4.1 Python API (`Repository` + generated `SyncRepository`; not on `RepositoryProtocol`)
+
+```python
+async def collapse_shards(
+    self, entity_id: str, resource: str, *, principal: str | None = None
+) -> ShardCollapseResult  # (entity_id, resource, from_count, drained, remaining)
+```
+
+- Finding over-sharded buckets is **CLI only** (owner decision; a recorded exception to the
+  API/CLI parity rule): a paginated `Scan`, filter `SK = #STATE AND shard_count > :cap`,
+  projection `PK, shard_count`, grouped per (entity, resource) and kept namespace-scoped through
+  `begins_with(PK, :ns)` (check `ns-*` reach). It lives in `cli.py` or a private helper, not on
+  `Repository`.
+- `@clears_rejection_cache`. Writes an audit event `bucket_shards_collapsed` (from count,
+  drained) through `_build_audit_item`, as ADR-149 does.
+- Version gate (ADR-141 machinery): needs `lambda_version >=` the release (the aggregator must
+  know `sgen`, and must not clone from a pre-flip image without copying it). Ratchet
+  `client_min_version`, so that clients without the guarded create are refused at `open()`.
+  **Hole, documented:** an already-running pre-release process can still recreate drained
+  shards at its old count. The runbook says to restart processes older than the release.
+- The ADR-149 operation records on shard 0's partition are **kept** (not deleted, unlike
+  `delete_entity`). They are idempotency records with a 3-day TTL. Deleting them would let a
+  reused key re-apply a top-up after the repair, which is an over-grant.
+
+### 4.2 CLI (`cli.py`, API/CLI parity rule)
+
+```bash
+zae-limiter entity list-over-sharded [--threshold 32] [-N ns]
+zae-limiter entity collapse-shards ENTITY_ID -r RESOURCE [--yes] [-N ns]
+zae-limiter entity collapse-shards --all [--threshold 32] --yes   # scan, then collapse each
+```
+
+Both commands are write paths, so they use `cli._connect()` → `open()`.
+
+### 4.3 Docs
+
+- `docs/operations/rate-limits.md` "Over-sharded entities": replace the manual delete with the
+  command. Keep "restart processes older than vX" as the one manual step. Keep the scan as the
+  `list-over-sharded` command.
+- `docs/cli.md`, `docs/api/repository.md`.
+- CLAUDE.md:
+  - Pre-Shard Buckets: replace "Nothing lowers a `shard_count` (#747)" with the collapse.
+  - Writer table: the flip, the drain delete and the fold.
+  - Pricing: the collapse cost, and +2 WCU on a shard N>0 create.
+  - Invariant 9: the generation clause.
+- New ADR (next number, **Proposed** until the release ships): "Collapsing over-sharded buckets
+  and the bucket generation". It amends invariant 9 and extends ADR-156's raise marker to block
+  shard creates. It supersedes nothing: ADR-156's empty-create rule is untouched.
+
+## 5. Tests (maps to the acceptance criteria)
+
+| Criterion | Test |
+|---|---|
+| Probe reproduction | `tests/unit/test_collapse_shards.py`: write `shard_count = 2048` on all shards of a `per_minute("rpm", 200)` bucket. 200 one-token acquires admit ≤ a few. `collapse_shards`. The next 200 admit up to capacity |
+| **A running client recovers** (the gap the 2026-10-24 comment found) | Same test, with the limiter that cached 2048 **kept**: after the collapse it creates no shard ≥ 1 (assert the item count), and it admits up to capacity |
+| Quota reset | A sharded calendar and a sharded session quota: after the collapse shard 0 holds the full share at `gc = 1`, `rn` bumped / window ended, and the drained balances are not folded |
+| Dripping conservation | The balance summed before (each shard projected to `t`) equals shard 0's balance after, exactly (fill-instant integers). Concurrent fast-path debits interleaved between delete and fold, driven by patching the repository |
+| I8 across a repair | `test_quota_conservation_fuzz.py`: add `collapse_shards` as a step, modelled like `reset_bucket` (it ends the period) |
+| Invariant 11 | `test_admission_bound.py`: a collapse inside a window keeps `debited − returned ≤ C + R(w) + 2·r·s` |
+| Crash safety | Inject a failure after each delete and after the flip. Assert under-admission only, then that a re-run finishes |
+| Raise race | A raise landing between the fence and the flip cancels the flip; the re-plan succeeds |
+| Drain refill (S2) | A drain of simulated duration D over a bucket at 1000 rpm: total admitted after the flip + drain never exceeds `C + R(w) + 2·r·s`; fold uses `t_flip` |
+| Fold keeps usage (S5) | The fold writes no `tc` change on shard 0 (`counter=False`) |
+| Re-raise mid-drain (S4) | A raise 1→2 after the flip survives the drain (the new shard carries the new generation) |
+| Guard vs donor (S1) | A quota shard create whose donor is shard 0 builds a valid transaction (one operation per item) |
+| Stale aggregator (S3) | A redelivered Path 2 record for an old doubling creates no shard; a stale raise on a collapsed bucket is refused |
+| Swept shard 0 (S6) | A shard 0 recreated beside siblings carries their generation; a client whose cached `sgen` is ahead recovers from the guard cancel |
+| Orphan readers (S7) | `reset_bucket` mid-drain with an orphan storing 2048 plans for shard 0's count |
+| Generation rules | Unit tests on `_learn_shard_count`: newer replaces, equal maxes, older ignored. Caches forgotten |
+| Guarded create | A stale client, a deleted shard: the create is cancelled, shard 0 re-read, re-planned on shard 0 |
+| Aggregator | A `MODIFY` lowering shard 0's count: no propagation, no clone, no proactive raise. Path 2 clones copy `sgen` |
+| Registry and tokens | Declare the flip, the drain delete, the dripping fold and the quota fold in `test_bucket_writer_registry.py` (raise marker: the flip and fold carry the guard; quota `tk`/`gc`: yes). Add every builder to `test_expression_tokens.py` |
+| Capacity | `test_capacity.py`: fast path unchanged at 0 RCU + 1 WCU. Shard create +2 WCU. Collapse cost pinned for S = 64 |
+| CLI | `tests/unit/test_cli.py` cases for both commands. One LocalStack e2e of the probe |
+
+## 6. Work breakdown (PRs, in order)
+
+1. **ADR (Proposed) + design-validator pass** on 3.3/3.4/3.6. The decision questions are in
+   section 8.
+2. **`sgen` plumbing**:
+   - schema constant;
+   - stamped on shard 0 creates, raise `Put`s and Path 2 clones;
+   - `_learn_shard_count` generation rules, and cache forgetting.
+   On its own this changes no behaviour, because nothing lowers a count yet. Regenerate the sync
+   code.
+3. **Guarded shard N>0 create**, with its re-plan (authoritative re-read), the donor-on-shard-0
+   merge (S1), the transaction-size accounting, the aggregator Path 2 guard and the
+   `plan_raise` equality + `sgen` pin (S3), a shard 0 inheriting its siblings' generation (S6),
+   capacity tests and the pricing line. This lands before the collapse, so clients on the
+   release are safe against it.
+4. **`shard_lower.py` planner + `Repository.collapse_shards`**:
+   - flip, drain, fold, audit;
+   - version gate;
+   - the conservation, fuzz, bound and crash tests.
+5. **Reader fixes** (3.5) and the aggregator tests.
+6. **CLI + docs + CLAUDE.md**, then the api-cli-parity and docs-updater agents.
+
+Fixes to existing behaviour found on the way get their own `fix(scope):` commit (`commits.md`).
+
+## 7. Interaction with #848 and #840
+
+#848's follow-on (a long-running process creates every swept shard empty) and #840 (shard 0
+created full beside unlisted siblings) are both about **creating** shards from a stale view. The
+generation and the guarded create (PRs 2–3) are the foundation either fix needs: with them a
+process can tell "my count is from an older bucket" apart from "siblings live". This plan does
+not change ADR-156's empty-create rule. #848 can supersede that rule in its own ADR, on top of
+`sgen`. #848's main fix (clock lag reading `wcu` as spent) is independent. It should land
+before or with this work, since otherwise light-traffic entities keep walking back up to 32
+after a collapse.
+
+## 8. Owner decisions (2026-12-14)
+
+1. **Target count: always collapse to 1.** No `--shards` option. A hot entity re-raises through
+   ADR-156 by itself.
+2. **Quotas: operator reset**, not exact conservation (3.3). Up to one extra allowance in the
+   period of the collapse, audited, as the manual runbook already is. Dripping limits are still
+   conserved exactly.
+3. **Session-window stagger:** moot under decision 2 (no window balance is folded).
+4. **Discovery (`list-over-sharded`, `--all`) is CLI only**, with `--yes` for the bulk
+   collapse. The ADR records the parity exception. `collapse_shards` stays on the API, since
+   the 2026-12-14 comment asks for a library method.

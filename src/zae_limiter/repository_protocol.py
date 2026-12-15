@@ -140,6 +140,7 @@ class SpeculativeResult:
     bypassed: bool = False
     pgen: int | None = None
     pinc: str | None = None
+    sgen: int | None = None
     debited_parent_id: str | None = None
 
     @property
@@ -757,6 +758,7 @@ class RepositoryProtocol(Protocol):
         bypass_until_ms: int | None = None,
         pgen: int | None = None,
         pinc: str | None = None,
+        sgen: int | None = None,
     ) -> dict[str, Any]:
         """Build a PutItem for creating a new composite bucket.
 
@@ -772,6 +774,9 @@ class RepositoryProtocol(Protocol):
             rf_ms: The ``rf`` to stamp, or None for ``now_ms`` (ADR-140)
             bypass_until_ms: The ``bypass`` stamp's deadline for a bucket
                 created under bypass (#311, ADR-151), or None to stamp none
+            sgen: The bucket generation to stamp (ADR-157), or None to stamp
+                none (the item then reads as generation 0). A custom backend
+                must accept this keyword (v0.19.0).
             pgen: The owner's parent generation read with ``cascade`` /
                 ``parent_id`` (ADR-150), or None to stamp none
             pinc: The owner's incarnation read with ``pgen``, or None
@@ -1026,6 +1031,7 @@ class RepositoryProtocol(Protocol):
         *,
         item: dict[str, Any] | None = None,
         attempts: int | None = None,
+        counter: bool = True,
     ) -> "list[BucketState] | None":
         """Debit fill instants with no admission test: ADR-154's debit pair (ADR-155).
 
@@ -1036,6 +1042,10 @@ class RepositoryProtocol(Protocol):
         the item no longer stores as a fill instant (the item deleted or swept,
         the limit removed) has no debt to keep and is skipped; with none left
         it returns None (#839).
+
+        ``counter=False`` (v0.19.0) leaves ``tc`` alone: a shard collapse moves
+        a debt between shards (ADR-157), which is not new consumption. Only
+        ``Repository.collapse_shards`` passes it.
         """
         ...
 

@@ -15,6 +15,7 @@ The audit system automatically logs:
 | `limits_deleted` | Removing limits | resource name |
 | `bucket_reset` | `Repository.reset_bucket()` / `entity reset` | per-limit tokens restored, shards written |
 | `bucket_topped_up` | `Repository.top_up()` / `entity top-up` | per-limit tokens granted, shards written |
+| `bucket_shards_collapsed` | `Repository.collapse_shards()` / `entity collapse-shards` | from_count, drained, remaining |
 
 Each audit event includes:
 
@@ -52,6 +53,7 @@ event = AuditEvent(
 | `LIMITS_DELETED` | `"limits_deleted"` | Limits were removed |
 | `BUCKET_RESET` | `"bucket_reset"` | A bucket was reset to its full share |
 | `BUCKET_TOPPED_UP` | `"bucket_topped_up"` | Tokens were added to a bucket |
+| `BUCKET_SHARDS_COLLAPSED` | `"bucket_shards_collapsed"` | An over-sharded bucket was collapsed to one shard |
 
 ## Principal Tracking
 

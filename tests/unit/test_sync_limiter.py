@@ -945,6 +945,7 @@ class TestWriteOnEnter:
         repo.build_composite_adjust.return_value = {"Update": {}}
         repo._bucket_ttl_refill_multiplier = 7
         repo._now_ms = MagicMock(return_value=1000)
+        del repo.build_shard_guard
         return repo
 
     def test_commit_initial_empty_entries(self):
@@ -6966,7 +6967,7 @@ class TestClientShardCreation:
 
         def parent_refilled_first(items):
             nonlocal bumped
-            if not bumped and len(items) == 3:
+            if not bumped and len(items) == 4:
                 bumped = True
                 client.update_item(
                     TableName=repo.table_name,
@@ -7180,6 +7181,14 @@ class TestClientShardCreation:
                 )
             ]
         )
+        parent_state = BucketState.from_limit("parent-1", "gpt-4", limit, now_ms)
+        repo.transact_write(
+            [
+                repo.build_composite_create(
+                    "parent-1", "gpt-4", [parent_state], now_ms, shard_count=2
+                )
+            ]
+        )
         child_before = self._raw_item(repo, 0)
         repo._entity_cache.pop((ns, "user-1"), None)
         repo._entity_cache[ns, "parent-1"] = (False, None, {"gpt-4": 2})
@@ -7196,7 +7205,7 @@ class TestClientShardCreation:
             repo, child_before, "rpm", now_ms
         ), "the child is refunded: nothing a rejected request asked for is debited"
         client = repo._get_client()
-        for shard_id, expect in ((1, True), (0, False)):
+        for shard_id, expect in ((1, True), (0, True)):
             resp = client.get_item(
                 TableName=repo.table_name,
                 Key={

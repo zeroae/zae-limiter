@@ -312,6 +312,33 @@ def decode_stamp(attr: dict[str, Any] | None) -> int | None:
     return int(raw)
 
 
+def shard_guard_condition(
+    shard_id: int, sgen: int, now_ms: int
+) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
+    """The condition a shard N>0 create pins on shard 0 (ADR-157).
+
+    Shard 0 must exist, still hold a count above ``shard_id`` and carry the
+    bucket generation the creator knows (0 also matches an item with none), and
+    no raise marker may be live. A collapse (or a re-created shard 0) cancels a
+    create planned from a stale count. Aliases are private to the guard so it
+    can be merged into another write's condition on the same item.
+
+    Returns:
+        ``(expression, names, values)`` with values already serialised.
+    """
+    generation = "(attribute_not_exists(#sgg) OR #sgg = :sgg)" if sgen == 0 else "#sgg = :sgg"
+    return (
+        f"attribute_exists(PK) AND #sgc > :sgn AND {generation}"
+        " AND (attribute_not_exists(#sgrx) OR #sgrx <= :sgnow)",
+        {"#sgc": "shard_count", "#sgg": BUCKET_FIELD_SGEN, "#sgrx": BUCKET_FIELD_RAISE},
+        {
+            ":sgn": {"N": str(shard_id)},
+            ":sgg": {"N": str(sgen)},
+            ":sgnow": {"N": str(now_ms)},
+        },
+    )
+
+
 def raise_guard(now_ms: int) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
     """The condition term refusing a live raise marker at ``now_ms`` (ADR-156).
 
@@ -370,6 +397,13 @@ CONFIG_FIELD_CASCADE = "cascade"
 # a `parent_id`.
 ENTITY_FIELD_PGEN = "pgen"
 BUCKET_FIELD_PGEN = "pgen"
+
+# Bucket generation (ADR-157, #747): an epoch-ms stamp, written on shard 0 when
+# a bucket is created or collapsed and copied onto every shard created beside
+# it. Absent reads as 0, the oldest. A client replaces its cached shard count
+# only on reading a newer generation; within one generation the count stays
+# monotonic.
+BUCKET_FIELD_SGEN = "sgen"
 
 # Incarnation (ADR-150). A random token `create_entity` writes on META, and
 # every owner stamp copies onto the bucket beside `pgen`. A generation is only

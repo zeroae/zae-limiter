@@ -1138,6 +1138,8 @@ class TestWriteOnEnter:
         # the assertions, but it leaks "coroutine was never awaited"
         # RuntimeWarnings and fails under -W error::RuntimeWarning.
         repo._now_ms = MagicMock(return_value=1000)
+        # A backend without the optional shard-0 guard (ADR-157): creates go unguarded.
+        del repo.build_shard_guard
         return repo
 
     async def test_commit_initial_empty_entries(self):
@@ -8889,8 +8891,9 @@ class TestClientShardCreation:
 
         async def parent_refilled_first(items):
             nonlocal bumped
-            # Child Put, parent update, and the child's META check (ADR-150).
-            if not bumped and len(items) == 3:
+            # Child Put, parent update, the child's META check (ADR-150) and
+            # its shard-0 guard (ADR-157).
+            if not bumped and len(items) == 4:
                 bumped = True
                 # A concurrent refill moves the parent's rf; the transaction's
                 # rf lock on the parent fails while the child's Put is innocent
@@ -9133,6 +9136,16 @@ class TestClientShardCreation:
                 )
             ]
         )
+        # The parent's shard 0 exists and says 2 shards: a shard N>0 is only
+        # created beside a shard 0 that holds a count above N (ADR-157).
+        parent_state = BucketState.from_limit("parent-1", "gpt-4", limit, now_ms)
+        await repo.transact_write(
+            [
+                repo.build_composite_create(
+                    "parent-1", "gpt-4", [parent_state], now_ms, shard_count=2
+                )
+            ]
+        )
         child_before = await self._raw_item(repo, 0)
         # Cold child cache -> sequential parent speculative; parent draws from 2
         repo._entity_cache.pop((ns, "user-1"), None)
@@ -9153,7 +9166,7 @@ class TestClientShardCreation:
         ), "the child is refunded: nothing a rejected request asked for is debited"
 
         client = await repo._get_client()
-        for shard_id, expect in ((1, True), (0, False)):
+        for shard_id, expect in ((1, True), (0, True)):
             resp = await client.get_item(
                 TableName=repo.table_name,
                 Key={

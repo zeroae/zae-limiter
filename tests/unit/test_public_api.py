@@ -87,3 +87,11 @@ def test_bucket_operation_result_is_exported():
 
     assert "BucketOperationResult" in zae_limiter.__all__
     assert BucketOperationResult is zae_limiter.models.BucketOperationResult
+
+
+def test_shard_collapse_result_is_exported():
+    """`ShardCollapseResult` is public (ADR-157): `collapse_shards()` returns it."""
+    from zae_limiter import ShardCollapseResult
+
+    assert "ShardCollapseResult" in zae_limiter.__all__
+    assert ShardCollapseResult is zae_limiter.models.ShardCollapseResult

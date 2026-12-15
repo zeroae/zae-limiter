@@ -1,6 +1,7 @@
 """Main RateLimiter implementation."""
 
 import asyncio
+import contextlib
 import logging
 import random
 import warnings
@@ -51,6 +52,7 @@ from .lease import (
     PeriodNotAppliedError,
     QuotaMoveLostError,
     SeedNotAppliedError,
+    ShardGuardLostError,
     _contention_rejection,
     _is_transaction_conflict,
     _stamp_deadline,
@@ -3107,25 +3109,26 @@ class RateLimiter:
         """
 
         async def plan_and_commit(disable_moves: bool, moves_contended: bool = False) -> Lease:
+            nonlocal shard_id, shard_count
             period_redone = False
             owner_reread = False
             fill_reread = False
             disable_bypass = False
             while True:
-                lease = await self._do_acquire(
-                    entity_id=entity_id,
-                    resource=resource,
-                    limits_override=limits_override,
-                    consume=consume,
-                    shard_id=shard_id,
-                    shard_count=shard_count,
-                    parent_hint=parent_hint,
-                    disable_moves=disable_moves,
-                    moves_contended=moves_contended,
-                    consistent_owner=owner_reread or fill_reread,
-                    disable_bypass=disable_bypass,
-                )
                 try:
+                    lease = await self._do_acquire(
+                        entity_id=entity_id,
+                        resource=resource,
+                        limits_override=limits_override,
+                        consume=consume,
+                        shard_id=shard_id,
+                        shard_count=shard_count,
+                        parent_hint=parent_hint,
+                        disable_moves=disable_moves,
+                        moves_contended=moves_contended,
+                        consistent_owner=owner_reread or fill_reread,
+                        disable_bypass=disable_bypass,
+                    )
                     await lease._commit_initial()
                     return lease
                 except BypassLostError:
@@ -3161,7 +3164,7 @@ class RateLimiter:
                         )
                         if redo is not None:
                             return redo[0]
-                except OwnerStampLostError:
+                except OwnerStampLostError as lost:
                     # A bucket this pass created lost its META check: the
                     # owner moved since the read (ADR-150). Nothing was
                     # written; redo the pass once from a strongly consistent
@@ -3170,6 +3173,11 @@ class RateLimiter:
                     if owner_reread:
                         raise
                     owner_reread = True
+                    if isinstance(lost, ShardGuardLostError):
+                        # The shard this pass drew may not exist any more
+                        # (ADR-157): the cache now holds shard 0's count, so
+                        # draw again from it.
+                        shard_id, shard_count = None, None
 
         try:
             return await plan_and_commit(False)
@@ -3435,6 +3443,7 @@ class RateLimiter:
             enforced: frozenset[str] = frozenset(),
             fill_reread: bool = False,
         ) -> tuple[Lease, dict[str, frozenset[str]]]:
+            nonlocal slow_parts
             # One name per part keeps the sync twin's lambda on one line (#513).
             outcomes = await asyncio.gather(
                 *[
@@ -3444,6 +3453,14 @@ class RateLimiter:
             )
             planned = [outcome for outcome in outcomes if isinstance(outcome, Lease)]
             errors = [outcome for outcome in outcomes if not isinstance(outcome, Lease)]
+            if errors and not reread and any(isinstance(e, ShardGuardLostError) for e in errors):
+                # A part planned a shard (and wrote its empty create) from a
+                # count a collapse has lowered (ADR-157): the cache now holds
+                # shard 0's, so every part draws again, once.
+                slow_parts = [(r, c, None, None, h) for r, c, _s, _n, h in slow_parts]
+                return await plan_and_commit(
+                    disable_moves, moves_contended, redone, True, enforced, fill_reread
+                )
             if errors:
                 # Built first: committing a move zeroes the plan's consumption,
                 # and the statuses report what each part was admitted with.
@@ -3452,7 +3469,10 @@ class RateLimiter:
                 # that planned fine must not lose theirs either (ADR-145).
                 for plan in planned:
                     if _commits_when_rejected(plan.entries):
-                        await self._commit_rejected_moves(plan.entries, plan._carriers)
+                        # The error above is the answer: a guard lost here
+                        # only means this plan's shard is gone (ADR-157).
+                        with contextlib.suppress(ShardGuardLostError):
+                            await self._commit_rejected_moves(plan.entries, plan._carriers)
                     else:
                         # Never committed: its stamps are corrected alone, as
                         # the rejected part's own pass corrected its (E1).
@@ -3524,13 +3544,17 @@ class RateLimiter:
                     enforced,
                     isinstance(lost, FillInstantLostError),
                 )
-            except OwnerStampLostError:
+            except OwnerStampLostError as lost:
                 # A bucket this commit created lost its META check: an owner
                 # moved since the read (ADR-150). Nothing was written; re-plan
                 # every part once from a strongly consistent read. A second
                 # loss stands as the contended 429 it was raised as.
                 if reread:
                     raise
+                if isinstance(lost, ShardGuardLostError):
+                    # A shard a part drew may be gone (ADR-157): every part
+                    # draws again from the refreshed cache.
+                    slow_parts = [(r, c, None, None, h) for r, c, _s, _n, h in slow_parts]
                 return await plan_and_commit(
                     disable_moves, moves_contended, redone, True, enforced, fill_reread
                 )
@@ -3573,7 +3597,15 @@ class RateLimiter:
             for entry in plan.entries
             if entry._is_new and entry._owner_read
         }
-        return len(buckets) + len(donors) + len(owners)
+        # One shard-0 guard per (entity, resource) whose shard N>0 it creates
+        # (ADR-157); one merged into a donor write is counted too, an upper bound.
+        guards = {
+            (entry.entity_id, entry.resource)
+            for plan in planned
+            for entry in plan.entries
+            if entry._is_new and entry._shard_id > 0
+        }
+        return len(buckets) + len(donors) + len(owners) + len(guards)
 
     async def _find_disabled(self, entity_id: str, resources: list[str]) -> ResourceDisabled | None:
         """The first ``ResourceDisabled`` among resources the fast path left (ADR-148).
@@ -4697,6 +4729,11 @@ class RateLimiter:
             await Lease(
                 repository=self._repository, entries=entries, _carriers=carriers
             )._commit_initial()
+        except ShardGuardLostError:
+            # The shard this pass created (empty) was planned from a count a
+            # collapse has since lowered (ADR-157): the caller re-plans, which
+            # beats a rejection quoted from a shard that no longer exists.
+            raise
         except Exception as exc:
             # Never the entity id: it is routinely an API key
             # (py/clear-text-logging-sensitive-data).

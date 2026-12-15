@@ -48,6 +48,9 @@ _PINNED = (
     schema.BUCKET_FIELD_PINC,
     schema.BUCKET_FIELD_SCHED,
     schema.BUCKET_FIELD_SCHED_TZ,
+    # A collapse (ADR-157) stamps a newer generation on shard 0 as it lowers the
+    # count: a raise planned from before it must not land on the new bucket.
+    schema.BUCKET_FIELD_SGEN,
 )
 
 # Every per-limit attribute a quota can carry, removed from a new shard.
@@ -345,7 +348,9 @@ def plan_raise(
     ``images`` holds every slot below ``old_count``: the ``ALL_NEW`` image of
     this raise's marker write (which it pins on, ``rx = deadline_ms``), or
     None for a slot with no item. Returns None, writing nothing, when no shard
-    exists, a shard already stores a larger count, the shards disagree on
+    exists, a shard already stores a larger count, shard 0 (or, when it is gone,
+    the highest shard left) stores a count other than ``old_count`` (a collapse
+    lowered it, ADR-157), the shards disagree on
     their owner (a move's fan-out in progress, ADR-150), or no shard holds a
     dripping user limit.
 
@@ -366,6 +371,14 @@ def plan_raise(
     """
     existing = {shard: item for shard, item in images.items() if item}
     if not existing or any(stored_count(item) > old_count for item in existing.values()):
+        return None
+    # Shard 0 is the source of truth for the count (ADR-157): a raise from a
+    # count it no longer stores is a stale caller's, and would re-raise a bucket
+    # a collapse has lowered. With shard 0 gone, the highest count left decides.
+    reference = (
+        stored_count(existing[0]) if 0 in existing else max(map(stored_count, existing.values()))
+    )
+    if reference != old_count:
         return None
     owners = {
         (
