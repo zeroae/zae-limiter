@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797308485522,
+  "lastUpdate": 1797353497295,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -41293,6 +41293,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0018323532316838933",
             "extra": "mean: 1.0649068983999883 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d07bb47aefb0f13b87716510d9417b5f5bfca62d",
+          "message": "🔖 chore: release prep v0.18.1 (#851)\n\n## Release Prep: v0.18.1\n\n**Theme:** Patch release after v0.18.0: fix a lagging clock reading\nbeing treated as a hot partition, which split buckets and returned 429s\nafter idle periods (Refs #848, PR #849).\n**Milestone:**\n[v0.18.1](https://github.com/zeroae/zae-limiter/milestone/32)\n\nRelease-prep commit (the commit to tag):\n`1fe9674e273c58e5d9fa68eb989a82a972ff1fb4`, on top of `main` at\n`089a37ed`.\n\n---\n\n## Pre-Release Checklist\n\n### Milestone Status\n- [x] All issues closed (1/1 complete)\n- [x] All PRs merged (#849, moved from the v0.19.0 milestone to v0.18.1)\n- [x] Ad-hoc work tagged to milestone\n- [x] No Proposed ADRs (`rg -l '^\\*\\*Status:\\*\\* Proposed' docs/adr/`\nfinds none)\n\n### Code Quality\n- [x] CI passing on `1fe9674e` (Lint, Tests, Docs, CodeQL)\n- [x] Full unit suite passed on `1fe9674e` in the pre-push hook; `ruff\ncheck`, `ruff format --check` and `mypy` passed\n- [x] The fix has test coverage (`tests/unit/test_wcu_clock_lag.py`,\n`tests/unit/test_wcu_rate_gaps.py`)\n- [x] AWS e2e suite passed on the release commit\n1fe9674e273c58e5d9fa68eb989a82a972ff1fb4, 2026-12-15, attempt 2: 83\npassed, 0 failed, 2 skipped, 1 xfailed, 2 xpassed ([run\n49575708343](https://github.com/zeroae/zae-limiter/actions/runs/49575708343)).\nAttempt 1 had 82 passed and 1 failed (test_usage_snapshots_created: the\naggregator Lambda was never invoked within 90 s); re-run once, as\nrelease-planning.md allows.\n\n### Backwards Compatibility\n- [x] Breaking change for custom backends documented below\n- [x] No schema, version-gate, IAM, CloudFormation template,\npublic-export or dependency changes\n\n### Documentation\n- [x] CLAUDE.md reflects current state\n- [x] docs/ site updated (`docs/api/repository.md` names v0.18.1 for\n`count_write`)\n- [x] API docstrings complete (`repository_protocol.py` and its\ngenerated sync twin)\n- [x] CLI unchanged\n\n---\n\n## Changes in This Release\n\n9 commits since `v0.18.0`: PR #849 (merge commit 089a37ed) and this\nrelease-prep commit.\n\n### 🐛 Bug Fixes\n- **fix(limiter): split a bucket only on a measured write rate** (#849,\nRefs #848). A `wcu` fill instant runs 1 ms past the clock of whoever\nwrote last and its whole range is one second, so a request whose clock\nreading lagged the last write by about a second read `wcu` as spent. One\nrequest a minute split a bucket to 8 shards at 1.2 s of skew and 32 at 3\ns, and the swept shards then came back empty: a 429 after every idle\nperiod. A split now also needs the admitted-write counter `b_wcu_tc`,\nwhich moves with no clock:\n- The client splits only when this process measured the shard's writes\nat 500 a second or more, over 0.25 to 2 s of its own monotonic clock.\nUntil it can, the request takes the slow path on its shard.\n- The slow path counts its write in `b_wcu_tc` (`count_write=True`), so\na host whose lagging clock sends every request down the slow path is\nstill in the rate.\n- The aggregator raises a fill-instant `wcu` only when the batch shows\nat least 50 `wcu` writes a second on shard 0, timed on the stream's own\nrecord stamps, never a client clock.\n\n### 🔧 Chores\n- **chore: release prep v0.18.1** (1fe9674e). The `count_write` keyword\nships in v0.18.1, not v0.19.0: three mentions corrected, in the\n`repository_protocol.py` docstring (and its generated sync twin),\n`docs/api/repository.md` and CLAUDE.md.\n\n---\n\n## Open Issues\n\nAll issues in the milestone are closed. #848 was closed on 2026-12-15,\nafter PR #849 merged.\n\n---\n\n## Breaking Changes\n\n### Custom `RepositoryProtocol` backends must accept `count_write`\n\n**What changed:** the slow path now always passes `count_write=True` to\n`RepositoryProtocol.build_composite_normal`. A custom backend whose\n`build_composite_normal` does not accept that keyword raises `TypeError`\non every slow-path acquire. The built-in `Repository` and\n`SyncRepository` are unaffected.\n\n**Migration path:**\n```python\n# Before\ndef build_composite_normal(self, ...): ...\n\n# After\ndef build_composite_normal(self, ..., count_write: bool = False): ...\n```\n\nWhen `count_write` is true, the write adds its one write to the bucket's\nadmitted-write counter `b_wcu_tc` without debiting or rejecting on\n`wcu`. See `docs/api/repository.md`.\n\n**Residuals of the fix** (documented in CLAUDE.md, \"Pre-Shard Buckets\"):\na hot shard is split up to about 2.25 s later than before, and a host\nwhose clock stays a second or more behind pays a failed write plus a\nslow pass per request while the skew lasts. Neither splits a bucket.\n\n---\n\n## Next Steps\n\nAfter this PR is merged:\n\n1. Record the AWS e2e result above before merging; a failure blocks the\ntag.\n2. Create the release tag, **annotated**, on the **release-prep commit**\n(this PR's head, whose tree the AWS e2e run covers), not on the merge\ncommit:\n   ```bash\n   git fetch origin main --tags\ngit tag -a v0.18.1 1fe9674e273c58e5d9fa68eb989a82a972ff1fb4 -m \"v0.18.1:\na lagging clock reading no longer splits a bucket\"\n   git push origin v0.18.1\n   ```\n   `release.yml` refuses a lightweight tag before building anything.\n3. Verify GitHub Actions creates the release and publishes to PyPI.\n\n---\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-15T11:40:35-05:00",
+          "tree_id": "f838e0ca3ded974574df8318c5ca35b52a38d3b5",
+          "url": "https://github.com/zeroae/zae-limiter/commit/d07bb47aefb0f13b87716510d9417b5f5bfca62d"
+        },
+        "date": 1797353495987,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 22.525674087555615,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0036816413425970525",
+            "extra": "mean: 44.393787999998345 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 14.491556564610294,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014578310449850551",
+            "extra": "mean: 69.00569966666599 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 16.734115588067002,
+            "unit": "iter/sec",
+            "range": "stddev: 0.09754967827515633",
+            "extra": "mean: 59.758162583333295 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 33.02345203140779,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008272615532309582",
+            "extra": "mean: 30.28151021428422 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 19.208759317185304,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012647602144173997",
+            "extra": "mean: 52.059582999998355 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 85.55647325191357,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009336839218294086",
+            "extra": "mean: 11.688186317072551 msec\nrounds: 41"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 17.236078498036612,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008192099084467242",
+            "extra": "mean: 58.017837416667106 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 22.35908771335805,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007689800638246242",
+            "extra": "mean: 44.72454389999854 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 18.94400620692596,
+            "unit": "iter/sec",
+            "range": "stddev: 0.048746205611882795",
+            "extra": "mean: 52.787144866664924 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 22.866997115650413,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01088452942954815",
+            "extra": "mean: 43.73114646153471 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 24.614193612996214,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009556275178904478",
+            "extra": "mean: 40.62696571428622 msec\nrounds: 21"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 23.089634764520262,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00846853530686257",
+            "extra": "mean: 43.309476750000776 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 27.70987163363525,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007178797353980527",
+            "extra": "mean: 36.08822203225812 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.8901838292159032,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010772949334982376",
+            "extra": "mean: 529.0490715999965 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.919722267482896,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004892396723439281",
+            "extra": "mean: 520.9086839999941 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9354855076750865,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01925127960474422",
+            "extra": "mean: 1.0689636469999926 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9071224591272108,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009306380136917645",
+            "extra": "mean: 1.1023869929999877 sec\nrounds: 5"
           }
         ]
       }
