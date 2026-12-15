@@ -839,6 +839,54 @@ class TestCompositeBuilders:
         check = repo.build_shard_guard("user-1", "api", 3, 1_800_000_000_000)
         assert_expression_safe(check["ConditionCheck"])
 
+    def test_collapse_flip_and_drain(self) -> None:
+        """ADR-157: the flip (a fill instant, a tk, wcu, a calendar and a session quota)
+        and the drain delete."""
+        from zae_limiter import shard_lower
+
+        def n(value: int) -> dict[str, str]:
+            return {"N": str(value)}
+
+        item: dict[str, Any] = {
+            "shard_count": n(4),
+            "xi": n(1_000),
+            "rf": n(1_000),
+            "sgen": n(5),
+            "vu": n(0),
+            "b_wcu_cp": n(1_000_000),
+            "b_wcu_ra": n(1_000_000),
+            "b_wcu_rp": n(1_000),
+            "b_wcu_fi": n(1_000_000_000),
+        }
+        for name, form in ((DOTTED, "fi"), (HYPHENATED, "tk")):
+            item[f"b_{name}_cp"] = n(100_000)
+            item[f"b_{name}_ra"] = n(100_000)
+            item[f"b_{name}_rp"] = n(60_000)
+            item[f"b_{name}_{form}"] = n(100_000 * 1_000 * 60_000 if form == "fi" else 90_000)
+        item["b_cal-q_cp"] = n(50_000)
+        item["b_cal-q_ra"] = n(0)
+        item["b_cal-q_rp"] = n(1_000)
+        item["b_cal-q_tk"] = n(1)
+        item["b_cal-q_rsched"] = {"S": "1m0h0"}
+        item["b_cal-q_tu"] = n(1)
+        for field in ("cp", "tk", "ws", "wa", "wtc", "tu"):
+            item[f"b_ses.q_{field}"] = n(7_000)
+        item["b_ses.q_ra"] = n(0)
+        item["b_ses.q_rp"] = n(1_000)
+        item["b_ses.q_rsa"] = n(3_600)
+        plan = shard_lower.plan_flip("t", "ns", "user-1", "api", item, 2_000)
+        assert plan is not None
+        assert_expression_safe(plan.update)
+        # Only a fill instant and a conversion are dripping; both quotas reset.
+        assert "ADD" in plan.update["UpdateExpression"]
+        assert_expression_safe(shard_lower.drain_delete("t", "ns", "user-1", "api", 3, 9, 2_000))
+
+        bare = {"shard_count": n(2), "b_wcu_cp": n(1), "b_wcu_ra": n(1), "b_wcu_rp": n(1)}
+        bare["b_wcu_tk"] = n(1)
+        plain = shard_lower.plan_flip("t", "ns", "user-1", "api", bare, 2_000)
+        assert plain is not None
+        assert_expression_safe(plain.update)
+
     def test_self_trimming_credit(self) -> None:
         """#721: each credited limit with a ceiling is conditioned on staying under it."""
         update = _repo().build_composite_adjust(

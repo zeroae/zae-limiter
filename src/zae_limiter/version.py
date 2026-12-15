@@ -47,6 +47,14 @@ MIN_READER_VERSION_FOR_PARENT_MOVE = "0.17.0"
 # allowance (under-admission of paid credit, never over-admission).
 MIN_READER_VERSION_FOR_TOP_UP = "0.17.0"
 
+# The first release whose clients guard a shard N>0 create on shard 0's count
+# and bucket generation, and whose aggregator does the same for its clones and
+# raises (ADR-157). A collapse lowers `shard_count`; a reader that predates the
+# guard can still recreate a drained shard at the count it cached. Gated like
+# the others, and `client_min_version` ratchets so such clients are refused at
+# `open()`; a process already running is the documented hole (restart it).
+MIN_READER_VERSION_FOR_COLLAPSE = "0.19.0"
+
 
 @dataclass(frozen=True, order=False)
 class ParsedVersion:
@@ -464,6 +472,35 @@ def top_up_refusal(record_found: bool, lambda_version: str | None) -> tuple[str,
     return (
         f"Refusing to top up a quota above its plan: the deployed Lambdas predate {minimum} "
         "(the aggregator would clamp the purchased allowance away). Run "
+        "'zae-limiter upgrade' first, or open the stack with Repository.open() "
+        "and auto_update=True.",
+        True,
+    )
+
+
+def collapse_refusal(record_found: bool, lambda_version: str | None) -> tuple[str, bool]:
+    """The message and ``can_auto_update`` for a refused shard collapse (ADR-157).
+
+    The ``reset_after_refusal`` contract, for ``Repository.collapse_shards``.
+    """
+    minimum = MIN_READER_VERSION_FOR_COLLAPSE
+    if not record_found:
+        return (
+            "Refusing to collapse shards: the stack has no version record, so nothing "
+            f"proves its aggregator guards shard creation (added in {minimum}). "
+            f"Re-run 'zae-limiter deploy' from {minimum} or later, which writes it.",
+            False,
+        )
+    if lambda_version is None:
+        return (
+            "Refusing to collapse shards: the version record does not say which Lambda "
+            f"code is deployed, so nothing proves the aggregator guards shard creation "
+            f"(added in {minimum}). Run 'zae-limiter upgrade' to deploy it.",
+            False,
+        )
+    return (
+        f"Refusing to collapse shards: the deployed Lambdas predate {minimum} (the "
+        "aggregator could recreate a drained shard from a late stream record). Run "
         "'zae-limiter upgrade' first, or open the stack with Repository.open() "
         "and auto_update=True.",
         True,

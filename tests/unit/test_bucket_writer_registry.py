@@ -72,6 +72,10 @@ REPOSITORY = {
     # ADR-156 (#821): marker, then one transaction re-expressing every shard
     # and creating the new ones with no quota; freezes a legacy quota's gc.
     "raise_shards": (False, True),
+    # ADR-157 (#747): the flip resets every quota on shard 0 (tk, gc), the drain
+    # deletes the other shards, and the fold is `return_fill_instants`.
+    "collapse_shards": (True, True),
+    "_drain_shard": (True, False),
     "bump_shard_count": (False, False),  # shard_count on shard 0
     "_propagate_shard_count": (False, False),  # shard_count on siblings (R6 residual)
     "_freeze_and_raise_shard_counts": (False, True),  # the planner's raise, with the freeze
@@ -222,7 +226,8 @@ def test_only_grant_writers_write_gc():
     (normal path, aggregator refill), a create or seed (create, normal, Path 2
     clone), or the freeze that preserves an existing grant's size when an
     item's count is raised — a legacy sibling's, or a just-created shard's
-    that a doubling overtook."""
+    that a doubling overtook — or an operator reset (a collapse, ADR-157,
+    resets each quota on shard 0 at one shard like ``reset_bucket``)."""
     gc_writers = {
         name for table in (REPOSITORY, AGGREGATOR) for name, v in table.items() if v and v[1]
     }
@@ -235,6 +240,7 @@ def test_only_grant_writers_write_gc():
         "_freeze_and_raise_shard_counts",
         "repair_created_quota_shard",
         "raise_shards",
+        "collapse_shards",
         "get_or_create_bucket",
         "purge_namespace",
         "try_refill_bucket",
@@ -278,6 +284,8 @@ RAISE_MARKER = {
     "build_fill_return": True,
     "return_fill_instants": "build_fill_return",
     "raise_shards": "the raise itself: its marker refuses another's",
+    "collapse_shards": "the flip and the drain delete carry schema.raise_guard (shard_lower)",
+    "_drain_shard": "the delete carries schema.raise_guard (shard_lower.drain_delete)",
     "bump_shard_count": _NEVER_DRIPPING,
     "_propagate_shard_count": _NEVER_DRIPPING,
     "_propagate_window_start": _QUOTA_ONLY + " (a session window's ws, and vu)",

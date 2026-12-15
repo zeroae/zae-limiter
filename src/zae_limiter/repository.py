@@ -17,7 +17,7 @@ from aiobotocore.session import AioSession, get_session
 from botocore.exceptions import ClientError
 from ulid import ULID
 
-from . import bucket_ops, fill_instant, fill_sync, schedule, schema, shard_raise
+from . import bucket_ops, fill_instant, fill_sync, schedule, schema, shard_lower, shard_raise
 from .bucket import (
     balance_milli_at,
     convert_to_fill_instant,
@@ -51,6 +51,7 @@ from .models import (
     QuotaGrant,
     QuotaPeriodPin,
     QuotaSibling,
+    ShardCollapseResult,
     StackOptions,
     UsageSnapshot,
     UsageSummary,
@@ -231,6 +232,15 @@ _DEBIT_ATTEMPTS = 16
 # reparameterised the item since the debit. A return can only lower a debt or
 # refill a balance up to capacity, so a re-send never over-admits.
 _RETURN_ATTEMPTS = 4
+
+# A collapse (ADR-157): how many times its flip may lose a pin and be re-planned
+# from a fresh read, how many drain passes it makes (a stale client may recreate
+# a shard behind one), and how many shards it deletes at once. A small pool, as
+# the provisioner's: one at a time is too slow for 2048 slots, unbounded would
+# throttle the partition being repaired.
+_COLLAPSE_ATTEMPTS = 3
+_COLLAPSE_PASSES = 3
+_COLLAPSE_WORKERS = 16
 
 _SEED_TOKEN = {
     schema.BUCKET_FIELD_TK: "t",
@@ -13376,6 +13386,232 @@ class Repository:
             if period_end_ms is not None:
                 ttl = max(ttl, -(-period_end_ms // 1000))
         return ttl
+
+    @clears_rejection_cache
+    async def collapse_shards(
+        self,
+        entity_id: str,
+        resource: str,
+        *,
+        principal: str | None = None,
+    ) -> ShardCollapseResult:
+        """Collapse an over-sharded bucket back to one shard (ADR-157, #747).
+
+        A bucket the pre-#745 aggregator walked past ``MAX_SHARD_COUNT`` admits
+        almost nothing and nothing lowered its ``shard_count``. This does, in
+        three steps:
+
+        1. **Flip** shard 0 to ``shard_count = 1`` under a newer bucket
+           generation, so every client that learns the item learns the lower
+           count and no shard N>0 can be created beside it (the create is
+           guarded on shard 0). Its dripping limits keep their balance at the
+           whole capacity, ``wcu`` starts full, and each quota is **reset**
+           (an operator reset, ADR-149): a fresh period at one shard.
+        2. **Drain** every other shard by deleting it. A shard a hot entity
+           raised into existence after the flip carries the new generation and
+           is left alone.
+        3. **Fold** the balance each drained shard's dripping limits held,
+           evaluated at the flip's instant, onto shard 0 as an exact return
+           (``counter=False``: usage is not rewritten).
+
+        A quota's balance on a drained shard is dropped, so a quota can admit
+        up to one extra allowance in the period the collapse runs. A call that
+        stops part-way leaves a bucket that only under-admits; calling it again
+        finishes. Processes older than the release that introduced this call
+        can still recreate a drained shard at the count they cached: restart
+        them first. The ADR-149 operation records are kept.
+
+        Args:
+            entity_id: Entity whose bucket to collapse.
+            resource: Resource to collapse. One resource at a time.
+            principal: Caller identity for audit logging.
+
+        Returns:
+            What was found and done; see :class:`ShardCollapseResult`.
+
+        Raises:
+            VersionMismatchError: The stack's Lambdas predate the release.
+            RateLimiterUnavailable: Another writer kept changing shard 0
+                through every attempt.
+        """
+        validate_identifier(entity_id, "entity_id")
+        validate_resource(resource)
+        _validate_principal(principal)
+        await self._require_collapse_readers()
+        client = await self._get_client()
+
+        plan: shard_lower.FlipPlan | None = None
+        item: dict[str, Any] | None = None
+        for attempt in range(_COLLAPSE_ATTEMPTS):
+            item = await self._read_bucket_item(entity_id, resource, 0)
+            if item is None:
+                return ShardCollapseResult(entity_id, resource, 0, 0, 0)
+            if await self._wait_out_raise(item):
+                continue  # a raise held shard 0: re-read what it left
+            plan = shard_lower.plan_flip(
+                self.table_name, self._namespace_id, entity_id, resource, item, self._now_ms()
+            )
+            if plan is None:
+                break  # already one shard; a crashed collapse's orphans are drained below
+            try:
+                await client.update_item(**plan.update)
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                    raise
+                # A write landed since the read (a debit, a re-expression, a
+                # raise, another collapse): plan again from what is there.
+                plan = None
+                await asyncio.sleep(random.uniform(0, 0.05 * 2**attempt))
+                continue
+            break
+        else:
+            raise RateLimiterUnavailable(
+                "shard 0 kept changing through every attempt of the collapse; retry it"
+            )
+        assert item is not None
+        from_count = plan.from_count if plan else shard_raise.stored_count(item)
+        sgen = plan.sgen if plan else shard_lower.stored_generation(item)
+        t_flip = plan.t_flip if plan else self._now_ms()
+        # Learn what shard 0 says now, authoritatively: the generation just
+        # stamped replaces any count this process cached.
+        await self.refresh_bucket_generation(entity_id, resource)
+
+        drained = 0
+        kept: set[int] = set()
+        busy: set[int] = set()
+        for pass_number in range(_COLLAPSE_PASSES):
+            listed = {
+                schema.parse_bucket_pk(pk)[3]
+                for pk in await self._discover_entity_bucket_pks(entity_id, resource)
+            }
+            # By key on the first pass (an absent item deletes harmlessly, and
+            # GSI3 is eventually consistent), by index afterwards.
+            slots = (set(range(1, from_count)) if pass_number == 0 else set()) | listed
+            slots -= {0} | kept
+            if not slots:
+                busy = set()
+                break
+            busy = set()
+            ordered = sorted(slots)
+            for start in range(0, len(ordered), _COLLAPSE_WORKERS):
+                chunk = ordered[start : start + _COLLAPSE_WORKERS]
+                outcomes = await asyncio.gather(
+                    *[self._drain_shard(entity_id, resource, shard, sgen) for shard in chunk]
+                )
+                images: list[dict[str, Any]] = []
+                for shard, outcome, image in outcomes:
+                    if outcome == "deleted":
+                        drained += 1
+                        assert image is not None
+                        images.append(image)
+                    elif outcome == "kept":
+                        kept.add(shard)
+                    elif outcome == "busy":
+                        busy.add(shard)
+                await self._fold_drained(entity_id, resource, images, t_flip)
+        await self._log_audit_event(
+            action=AuditAction.BUCKET_SHARDS_COLLAPSED,
+            entity_id=entity_id,
+            principal=principal,
+            resource=resource,
+            details={"from_count": from_count, "drained": drained, "remaining": len(busy)},
+        )
+        return ShardCollapseResult(entity_id, resource, from_count, drained, len(busy))
+
+    async def _drain_shard(
+        self, entity_id: str, resource: str, shard: int, sgen: int
+    ) -> tuple[int, str, dict[str, Any] | None]:
+        """Delete one shard N>0 of a collapsed bucket: ``(shard, outcome, image it held)``.
+
+        ``outcome`` is ``deleted``, ``absent`` (no item), ``kept`` (it carries the
+        flip's generation or a later one: raised into existence since, so the
+        new bucket's) or ``busy`` (a raise marker that outlasted the wait).
+        """
+        client = await self._get_client()
+        for attempt in range(_COLLAPSE_ATTEMPTS):
+            request = shard_lower.drain_delete(
+                self.table_name,
+                self._namespace_id,
+                entity_id,
+                resource,
+                shard,
+                sgen,
+                self._now_ms(),
+            )
+            try:
+                response = await client.delete_item(**request)
+            except ClientError as e:
+                code = e.response.get("Error", {}).get("Code")
+                if code == "ConditionalCheckFailedException":
+                    held = cast(dict[str, Any], e.response.get("Item") or {})
+                    if shard_lower.stored_generation(held) >= sgen:
+                        return shard, "kept", None
+                    if await self._wait_out_raise(held):
+                        continue
+                    return shard, "busy", None
+                if _is_item_transaction_conflict(e):
+                    await asyncio.sleep(random.uniform(0, 0.025 * 2**attempt))
+                    continue
+                raise
+            old = cast(dict[str, Any] | None, response.get("Attributes"))
+            return shard, ("deleted" if old else "absent"), (old or None)
+        return shard, "busy", None
+
+    async def _fold_drained(
+        self,
+        entity_id: str,
+        resource: str,
+        images: list[dict[str, Any]],
+        t_flip: int,
+    ) -> None:
+        """Return what drained shards' dripping limits held onto shard 0 (ADR-157).
+
+        One exact fill-instant return per limit for the whole chunk, evaluated
+        at the flip's instant (``shard_lower.fold_amounts``), with
+        ``counter=False``: usage counters are never rewritten. A return that
+        loses its pins is rebuilt from shard 0's image and re-sent, and dropped
+        only after ``_RETURN_ATTEMPTS`` (an under-admission).
+        """
+        totals: dict[str, int] = {}
+        for image in images:
+            for name, milli in shard_lower.fold_amounts(image, t_flip).items():
+                totals[name] = totals.get(name, 0) + milli
+        if not totals:
+            return
+        first = await self._read_bucket_item(entity_id, resource, 0)
+        if first is None or schema.BUCKET_FIELD_XI not in first:
+            return
+        states = {state.limit_name: state for state in self._deserialize_composite_bucket(first)}
+        returns = {
+            name: (milli, states[name])
+            for name, milli in totals.items()
+            if name in states and states[name].fill_instant is not None
+        }
+        if returns:
+            await self.return_fill_instants(
+                entity_id,
+                resource,
+                0,
+                returns,
+                expressed_ms=int(first[schema.BUCKET_FIELD_XI]["N"]),
+                shard_count=shard_raise.stored_count(first),
+                counter=False,
+            )
+
+    async def _require_collapse_readers(self) -> None:
+        """Refuse a collapse the stack's readers would undo (ADR-157, ADR-141 gate).
+
+        One strongly consistent ``GetItem`` of the version record and the
+        ``client_min_version`` ratchet at the release that introduced the
+        guarded shard create, so a client without it is refused at ``open()``.
+
+        Raises:
+            VersionMismatchError: the record is missing, or its
+                ``lambda_version`` is unknown or predates the release.
+        """
+        from .version import MIN_READER_VERSION_FOR_COLLAPSE, collapse_refusal
+
+        await self._require_readers(MIN_READER_VERSION_FOR_COLLAPSE, collapse_refusal)
 
     async def _require_top_up_readers(self) -> None:
         """Refuse a quota top-up above the plan the stack's readers would clamp (ADR-149).

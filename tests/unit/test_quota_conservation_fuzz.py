@@ -32,6 +32,10 @@ The operations and how each is driven — every one through the real path:
   ``C + top-ups this period``, and a shard's ceiling becomes ``C // gc + tu``.
 - **reset** — ``Repository.reset_bucket`` of the quota (ADR-149): a new period,
   every existing shard re-granted at the count, nothing admitted yet.
+- **collapse** (ADR-157) — ``Repository.collapse_shards`` of a bucket with more
+  than one shard: one shard again, every quota reset (an operator reset, a
+  fresh period at one shard), the drained shards' quota balances dropped, so
+  ``admitted`` restarts at 0 and the model with it.
 - **consume** (#822) — about a third of the admitted spends call
   ``consume()`` inside the lease on the same shard, written when called; a
   fifth of those then raise inside the block, rolling back the spend and the
@@ -256,6 +260,12 @@ async def run_fuzz(limiter, seed: int, kind: str, quota_in_also: bool = False) -
             admitted = 0
             topped_up = 0
             trace.append("reset")
+        elif roll < 0.38 and quota_on and count > 1:
+            await repo.collapse_shards(eid, RESOURCE)
+            admitted = 0
+            topped_up = 0
+            model = QuotaModel(C, rule="NEW")
+            trace.append("collapse")
         else:
             shard = rng.randrange(count)
             amount = rng.choice([1, 3, 10, 40, 100, 300])
