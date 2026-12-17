@@ -3991,8 +3991,12 @@ class SyncRateLimiter:
         numbers cannot contradict each other.
 
         Limits are resolved using four-tier hierarchy: Entity > Entity Default >
-        Resource > System. If no stored limits found, falls back to the `limits`
-        parameter.
+        Resource > System, and the level that supplied them is reported as
+        :attr:`Availability.config_source` (``"entity"``, ``"entity_default"``,
+        ``"resource"`` or ``"system"``), from the same resolution as the
+        numbers. A ``limits`` argument overrides stored config outright: it is
+        used whatever is stored, no level is read, and ``config_source`` is
+        ``None``.
 
         Consumes nothing and writes nothing. This is a read; it is not a
         pre-flight check for :meth:`acquire`. Deciding with it and then calling
@@ -4046,11 +4050,13 @@ class SyncRateLimiter:
                 current availability (`retry_after_seconds` is then 0.0);
                 pass e.g. ``{"rpm": 1}`` for "when may I make one more
                 request". Keys naming no resolved limit are ignored.
-            limits: Override limits (optional, falls back to stored config)
+            limits: Override limits (optional). When given they are used
+                instead of stored config, and ``config_source`` is ``None``.
 
         Returns:
             Availability carrying one :class:`LimitStatus` per resolved limit,
-            plus the derived aggregate verdict and countdown.
+            the config level they came from, and the derived aggregate verdict
+            and countdown.
 
         Raises:
             ValidationError: If no limits found at any level and no override provided
@@ -4064,12 +4070,14 @@ class SyncRateLimiter:
             )
             for status in check.statuses:
                 render(status.limit_name, status.available, status.retry_after_seconds)
+            render_source(check.config_source)  # e.g. "resource"
             ```
         """
         self._ensure_initialized()
         now_ms = self._repository._now_ms()
         needed = needed or {}
-        resolved_limits, _ = self._resolve_limits(entity_id, resource, limits)
+        resolved_limits, source = self._resolve_limits(entity_id, resource, limits)
+        config_source: ConfigSource | None = None if source == "override" else source
         resolved_by_name = {limit.name: limit for limit in resolved_limits}
         buckets = self._resource_bucket_shards(entity_id, resource)
         totals: dict[str, int] = {}
@@ -4154,6 +4162,7 @@ class SyncRateLimiter:
             checked_at_ms=now_ms,
             statuses=statuses,
             bypassed=bypassed,
+            config_source=config_source,
         )
 
     def _resource_bucket_shards(self, entity_id: str, resource: str) -> list[BucketState]:
@@ -4185,7 +4194,7 @@ class SyncRateLimiter:
         Check available capacity without consuming.
 
         Limits are resolved using four-tier hierarchy: Entity > Entity Default > Resource > System.
-        If no stored limits found, falls back to the `limits` parameter.
+        A `limits` argument overrides stored config outright.
 
         Sums every shard of the entity (GHSA-76rv). Can return negative values
         if the bucket is in debt.
@@ -4229,7 +4238,7 @@ class SyncRateLimiter:
         Calculate seconds until requested capacity is available.
 
         Limits are resolved using four-tier hierarchy: Entity > Entity Default > Resource > System.
-        If no stored limits found, falls back to the `limits` parameter.
+        A `limits` argument overrides stored config outright.
 
         The estimate is computed against the entity's total across every shard
         and the summed refill rate (GHSA-76rv), matching :meth:`available`.

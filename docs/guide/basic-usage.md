@@ -226,6 +226,12 @@ contradict each other; `checked_at_ms` is the instant they were taken at, so a
 client can tick a countdown locally. `available()` and `time_until_available()`
 are thin wrappers over this method.
 
+`config_source` names the config level those limits came from — `"entity"`,
+`"entity_default"`, `"resource"` or `"system"` — from the same resolution as
+the numbers, so a label such as "custom limit" or "plan default" cannot
+disagree with them. It is `None` when you pass `limits=`, which overrides
+stored config outright.
+
 The `needed` argument is optional — omit it to ask only about current
 availability, or pass `{"tpm": 1}` for "when may I spend one more token".
 

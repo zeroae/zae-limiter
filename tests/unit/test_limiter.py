@@ -34,7 +34,7 @@ from zae_limiter.exceptions import (
 )
 from zae_limiter.infra.discovery import InfrastructureDiscovery
 from zae_limiter.lease import Lease
-from zae_limiter.models import BucketState, CreditCeiling
+from zae_limiter.models import Availability, BucketState, CreditCeiling
 from zae_limiter.repository_protocol import SpeculativeResult
 from zae_limiter.schedule import ScheduleEntry, retry_after_with_schedule
 from zae_limiter.schema import (
@@ -3137,6 +3137,97 @@ class TestRateLimiterCheckAvailability:
         )
 
         assert wait == pytest.approx(check.retry_after_seconds, abs=0.5)
+
+
+class TestCheckAvailabilityReportsConfigSource:
+    """check_availability() names the config level its limits came from.
+
+    A dashboard shows "set for this user" or "plan default" beside the numbers;
+    reading both off one resolution keeps the label and the numbers from
+    disagreeing.
+    """
+
+    async def test_system_defaults(self, limiter):
+        await limiter.set_system_defaults(limits=[Limit.per_minute("rpm", 50)])
+
+        check = await limiter.check_availability("key-1", "gpt-4")
+
+        assert check.config_source == "system"
+        assert check.available == {"rpm": 50}
+
+    async def test_resource_defaults_outrank_system(self, limiter):
+        await limiter.set_system_defaults(limits=[Limit.per_minute("rpm", 50)])
+        await limiter.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 70)])
+
+        check = await limiter.check_availability("key-1", "gpt-4")
+
+        assert check.config_source == "resource"
+        assert check.available == {"rpm": 70}
+
+    async def test_entity_default_outranks_resource(self, limiter):
+        """``set_limits`` with no resource is the entity's ``_default_`` level."""
+        await limiter.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 70)])
+        await limiter.set_limits("key-1", [Limit.per_minute("rpm", 80)])
+
+        check = await limiter.check_availability("key-1", "gpt-4")
+
+        assert check.config_source == "entity_default"
+        assert check.available == {"rpm": 80}
+
+    async def test_entity_resource_config_outranks_entity_default(self, limiter):
+        await limiter.set_limits("key-1", [Limit.per_minute("rpm", 80)])
+        await limiter.set_limits("key-1", [Limit.per_minute("rpm", 90)], resource="gpt-4")
+
+        check = await limiter.check_availability("key-1", "gpt-4")
+
+        assert check.config_source == "entity"
+        assert check.available == {"rpm": 90}
+
+    async def test_another_entity_still_reads_the_shared_level(self, limiter):
+        """One entity's own config does not relabel another entity."""
+        await limiter.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 70)])
+        await limiter.set_limits("key-1", [Limit.per_minute("rpm", 90)], resource="gpt-4")
+
+        check = await limiter.check_availability("key-2", "gpt-4")
+
+        assert check.config_source == "resource"
+        assert check.available == {"rpm": 70}
+
+    async def test_override_reports_no_stored_level(self, limiter):
+        """A ``limits=`` override is used whatever is stored: no level supplied it."""
+        await limiter.set_limits("key-1", [Limit.per_minute("rpm", 90)], resource="gpt-4")
+
+        check = await limiter.check_availability(
+            "key-1", "gpt-4", limits=[Limit.per_minute("tpm", 1_000)]
+        )
+
+        assert check.config_source is None
+        assert check.available == {"tpm": 1_000}
+
+    async def test_a_config_change_relabels_the_next_check(self, limiter):
+        """Setting an entity level evicts the cached resolution, label included."""
+        await limiter.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 70)])
+        before = await limiter.check_availability("key-1", "gpt-4")
+
+        await limiter.set_limits("key-1", [Limit.per_minute("rpm", 90)], resource="gpt-4")
+        after = await limiter.check_availability("key-1", "gpt-4")
+
+        assert before.config_source == "resource"
+        assert after.config_source == "entity"
+
+    async def test_wrappers_keep_their_return_types(self, limiter):
+        await limiter.set_system_defaults(limits=[Limit.per_minute("rpm", 50)])
+
+        assert await limiter.available("key-1", "gpt-4") == {"rpm": 50}
+        assert await limiter.time_until_available("key-1", "gpt-4", {"rpm": 1}) == 0.0
+
+    def test_availability_constructed_without_it_defaults_to_none(self):
+        """The field is additive: existing constructions keep working."""
+        availability = Availability(
+            entity_id="key-1", resource="gpt-4", checked_at_ms=0, statuses=[]
+        )
+
+        assert availability.config_source is None
 
 
 class TestAvailabilityAcrossShards:
