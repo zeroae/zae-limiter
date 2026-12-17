@@ -11,10 +11,11 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
-#: Config source levels returned by :meth:`ConfigCache.resolve_limits`.
-ConfigSource = Literal["entity", "entity_default", "resource", "system"]
+# The config source levels returned by :meth:`ConfigCache.resolve_limits`,
+# re-exported: defined in models, where Availability carries one.
+from .models import ConfigSource as ConfigSource
 
 if TYPE_CHECKING:
     from .models import Limit, OnUnavailableAction

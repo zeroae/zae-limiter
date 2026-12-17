@@ -43,6 +43,13 @@ FORBIDDEN_CHAR = "#"
 # Reserved limit names (internal infrastructure limits, not user-configurable)
 RESERVED_LIMIT_NAMES = frozenset({"wcu"})
 
+#: The config level a resolution took its limits from (ADR-122): the
+#: entity's resource-specific config, the entity's ``_default_`` config, the
+#: resource defaults, or the system defaults. Levels do not merge, so one
+#: source describes a whole limit set. Defined here so
+#: :class:`Availability` can carry it; ``config_cache`` re-exports it.
+ConfigSource = Literal["entity", "entity_default", "resource", "system"]
+
 
 # ---------------------------------------------------------------------------
 # Validation Functions
@@ -1142,6 +1149,16 @@ class Availability:
     total summed across every shard, against the undivided configured
     :class:`Limit` — which is the number a user's "N remaining" display means.
 
+    :attr:`config_source` names the config level the limits came from:
+    ``"entity"`` (the entity's config for this resource), ``"entity_default"``
+    (the entity's ``_default_`` config), ``"resource"`` (the resource
+    defaults) or ``"system"`` (the system defaults). Levels do not merge — the
+    first level holding limits supplies all of them — so one value describes
+    every status, and it comes from the same resolution, so a display's
+    "set for this user" label cannot disagree with the numbers beside it. It
+    is ``None`` when the caller passed ``limits=``: an override is used as
+    given, whatever is stored, and no stored level was consulted.
+
     Note: This is an internal model created by the limiter from validated
     inputs. No validation is performed here to avoid performance overhead.
     """
@@ -1157,6 +1174,10 @@ class Availability:
     # is admitted and nothing is debited, so no status is exceeded and
     # `allowed` is True whatever the balances (review D12).
     bypassed: bool = False
+    # The config level the limits were resolved from, by the same resolution
+    # that produced `statuses`. None when the caller passed `limits=`: the
+    # override is used as given and stored config is not read.
+    config_source: ConfigSource | None = None
 
     def status(self, limit_name: str) -> LimitStatus | None:
         """The status for one limit, or None if it was not resolved."""
