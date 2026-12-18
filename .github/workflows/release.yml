@@ -1,49 +1,146 @@
 name: Release
 
 on:
+  # Dispatches and changes to the packaging workflow only rehearse the build.
+  workflow_dispatch:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+    branches: ["**"]
+    # GitHub ignores path filters for tag pushes.
+    paths:
+      - .github/workflows/release.yml
+      - scripts/check_wheel.py
+
+permissions:
+  contents: read
 
 jobs:
-  verify-tag:
-    # Release tags are annotated (they record who tagged, when and why, and
-    # plain `git describe` sees only annotated tags). v0.16.0 went out as a
-    # lightweight tag because nothing checked; refuse before building.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Require an annotated tag
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
-          type="$(git cat-file -t "refs/tags/${TAG}")"
-          if [ "${type}" != "tag" ]; then
-            echo "::error::${TAG} is a ${type}, not an annotated tag. Delete it and re-tag with:"
-            echo "::error::git tag -a ${TAG} <release-prep-commit> -m \"${TAG}: <theme>\""
-            exit 1
-          fi
-          echo "${TAG} is an annotated tag."
-
   build:
-    needs: verify-tag
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
-      - name: Set up Python
-        run: uv python install 3.12
-      - name: Build package
-        run: uv build
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check the release tag and normalize the Cargo version for Python
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(uv run --no-project --with packaging python - <<'PY'
+          import tomllib
+          from packaging.version import Version
+
+          with open("Cargo.toml", "rb") as manifest:
+              print(Version(tomllib.load(manifest)["workspace"]["package"]["version"]))
+          PY
+          )
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ "$(git cat-file -t "$GITHUB_REF")" != tag ]]; then
+              echo "::error::Release tags must be annotated. Use git tag -a."
+              exit 1
+            fi
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::The Cargo workspace version requires the Python tag v$version."
+              exit 1
+            fi
+          else
+            # Exercise the exact release filenames without creating a release tag.
+            echo "SETUPTOOLS_SCM_PRETEND_VERSION=$version" >> "$GITHUB_ENV"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the source archive and pure Python fallback
+        run: uv build --python 3.12
+      - name: Test the installed fallback
+        run: |
+          python -m pip install dist/*.whl
+          python -I scripts/check_wheel.py "${{ steps.version.outputs.version }}" pure
+          zae-limiter --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-hatch
+          path: dist/
+          if-no-files-found: error
+
+  wheels:
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04,     target: x86_64,  arch: x64}
+          - {runner: ubuntu-24.04-arm, target: aarch64, arch: arm64}
+          - {runner: macos-15-intel,   target: x86_64,  arch: x64}
+          - {runner: macos-15,         target: aarch64, arch: arm64}
+          - {runner: windows-2025,     target: x64,     arch: x64}
+          - {runner: windows-11-arm,   target: aarch64, arch: arm64}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          architecture: ${{ matrix.arch }}
+      - name: Build CPython 3.11+ stable ABI wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: stable
+          target: ${{ matrix.target }}
+          manylinux: "2014"
+          args: --locked --release --out dist
+      - name: Test the installed native wheel
+        shell: bash
+        run: |
+          python -m pip install dist/*.whl
+          python -I scripts/check_wheel.py "${{ needs.build.outputs.version }}" native
+          zae-limiter --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.runner }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  assemble:
+    needs: [build, wheels]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist/
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify the complete distribution set
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          base="zae_limiter-$VERSION"
+          test -f "$base.tar.gz"
+          test -f "$base-py3-none-any.whl"
+          for platform in manylinux*x86_64 manylinux*aarch64 macosx*x86_64 macosx*arm64 win_amd64 win_arm64; do
+            test -f "$base-cp311-abi3-"$platform.whl
+          done
+          test "$(find . -type f | wc -l)" -eq 8
+          uvx twine check --strict *
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
 
   publish:
-    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: assemble
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -54,10 +151,10 @@ jobs:
           name: dist
           path: dist/
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   release:
-    needs: build
+    needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -80,7 +177,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create ${{ github.ref_name }} \
-            --title "Release ${{ github.ref_name }}" \
+          gh release create "$GITHUB_REF_NAME" \
+            --title "Release $GITHUB_REF_NAME" \
             --notes-file CHANGELOG.md \
             dist/*
