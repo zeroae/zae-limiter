@@ -1,0 +1,26 @@
+[package]
+name = "zae-limiter"
+description = "Distributed token buckets and window quotas with atomic DynamoDB admission"
+license.workspace = true
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+keywords = ["rate-limiting", "dynamodb", "token-bucket", "quota", "aws"]
+categories = ["asynchronous", "database"]
+readme = "README.md"
+
+[dependencies]
+aws-sdk-dynamodb.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+lru = "0.18"
+thiserror = "2"
+tokio = { workspace = true, features = ["macros"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+aws-smithy-http-client = { version = "1", features = ["test-util"] }
+http = "1"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["test-util"] }

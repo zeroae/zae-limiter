@@ -1,0 +1,58 @@
+name: Publish Rust crate
+
+on:
+  push:
+    tags: ["crate-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify annotated release tag against Cargo metadata
+        run: |
+          set -euo pipefail
+          test "$(git cat-file -t "$GITHUB_REF")" = tag
+          version=$(cargo metadata --locked --no-deps --format-version=1 |
+            jq -er '.packages[] | select(.name == "zae-limiter") | .version')
+          test "$GITHUB_REF_NAME" = "crate-v$version"
+      - run: cargo test --locked --package zae-limiter
+      - run: cargo package --locked --package zae-limiter
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish or verify an existing release from this commit
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#crate-v}
+          # The initial release bootstraps Trusted Publishing. A rerun must
+          # also verify that any existing version came from the tagged commit.
+          index=$(curl -fsS --retry 3 https://index.crates.io/za/e-/zae-limiter)
+          if jq -es --arg v "$version" 'any(.[]; .vers == $v)' <<< "$index" >/dev/null; then
+            name="zae-limiter-$version"
+            curl -fsS --retry 3 "https://static.crates.io/crates/zae-limiter/$name.crate" |
+              tar -xzO "$name/.cargo_vcs_info.json" |
+              jq -e --arg sha "$(git rev-parse HEAD)" '.git.sha1 == $sha and (.git.dirty != true)'
+          else
+            cargo publish --registry crates-io --locked --package zae-limiter --no-verify
+          fi

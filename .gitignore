@@ -107,3 +107,6 @@ Thumbs.db
 benchmark.json
 benchmark-results.md
 latency-*.json
+
+# Rust workspace
+/target/
