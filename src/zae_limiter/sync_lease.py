@@ -62,8 +62,10 @@ from .schema import (
     calculate_ttl,
     decode_stamp,
     explicit_schedule_overrides,
+    generation_pin,
     parse_bucket_pk,
     raise_deadline,
+    raise_guard,
 )
 from .sync_repository_protocol import FillInstantWrite
 
@@ -233,6 +235,7 @@ def credit_ceiling(
             sched_raw=None,
             quota=quota,
             quota_period=period,
+            generation=state.stored_generation,
         )
     return CreditCeiling(
         ceiling_milli=int(state.ceiling_milli(now_ms)),
@@ -242,6 +245,7 @@ def credit_ceiling(
         topped_up_milli=limit_image.topped_up_milli,
         quota=quota,
         quota_period=period,
+        generation=state.stored_generation,
     )
 
 
@@ -300,7 +304,12 @@ def write_credit(
     """
     if not tokens:
         item = repository.build_composite_adjust(
-            entity_id=entity_id, resource=resource, deltas=deltas, shard_id=shard_id, tokens=False
+            entity_id=entity_id,
+            resource=resource,
+            deltas=deltas,
+            shard_id=shard_id,
+            ceilings=ceilings,
+            tokens=False,
         )
         if item:
             _write_unless_gone(repository, item, resource)
@@ -383,6 +392,7 @@ def _write_trimmed(
             entity_id=entity_id,
             resource=resource,
             deltas={name: delta for name, delta in deltas.items() if name not in guarded},
+            ceilings={name: c for name, c in ceilings.items() if name not in guarded},
             shard_id=shard_id,
             trim=True,
             **shape,
@@ -1327,6 +1337,7 @@ class SyncLease:
         if not items:
             self._initial_committed = True
             return
+        _pin_admission_generations(repo, list(groups.items()), items, self.entries, now_ms)
         by_bucket: dict[tuple[str, str], list[QuotaDonorDebit]] = {}
         for entry in self.entries:
             if entry._donor_debit is not None:
@@ -1501,6 +1512,7 @@ class SyncLease:
                     now_ms,
                     retry_items,
                 )
+                _pin_admission_generations(repo, retry_groups, retry_items, self.entries, now_ms)
                 try:
                     retry_attrs = _transact_retrying_conflict(
                         repo, retry_items + retry_checks + retry_shard_guards
@@ -1592,6 +1604,8 @@ class SyncLease:
                 entry._image = entry._period_image = credit_images[key]
             elif key in period_images:
                 entry._period_image = period_images[key]
+            if entry._period_image is not None:
+                entry.state.stored_generation = entry._period_image.generation
         self._record_written_states(
             groups, [] if condition_failed else written_images, condition_failed
         )
@@ -2038,9 +2052,22 @@ class SyncLease:
             ret: tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int],
         ) -> Exception | None:
             entity_id, resource, shard_id, credits, xi, count = ret
+            reserved = {
+                entry.limit.name: entry._initial_consumed * 1000
+                for entry in self.entries
+                if (entry.entity_id, entry.resource, entry._shard_id)
+                == (entity_id, resource, shard_id)
+                and entry.limit.name in credits
+            }
             try:
                 repo.return_fill_instants(
-                    entity_id, resource, shard_id, credits, expressed_ms=xi, shard_count=count
+                    entity_id,
+                    resource,
+                    shard_id,
+                    credits,
+                    expressed_ms=xi,
+                    shard_count=count,
+                    reserved=reserved,
                 )
             except Exception as exc:
                 return exc
@@ -2128,6 +2155,7 @@ def credit_image(states: Iterable[BucketState], rf: int | None = None) -> Credit
         return None
     return CreditImage(
         shard_count=first.shard_count,
+        generation=first.stored_generation,
         vu=first.stored_vu_ms,
         item_sched=item_sched,
         rf=rf if rf is not None else first.last_refill_ms,
@@ -2179,6 +2207,7 @@ def credit_image_from_item(item: Any) -> CreditImage | None:
         )
     return CreditImage(
         shard_count=num("shard_count") or 1,
+        generation=num(BUCKET_FIELD_SGEN) or 0,
         vu=num(BUCKET_FIELD_VU),
         item_sched=(
             text(BUCKET_FIELD_SCHED),
@@ -2234,6 +2263,7 @@ def _written_image(
         )
     return CreditImage(
         shard_count=base.shard_count,
+        generation=base.generation,
         vu=vu,
         item_sched=(sched, rsched, seeded_tz or tz),
         rf=rf,
@@ -2910,6 +2940,54 @@ def _meta_checks(
         repo.build_owner_check(entity_id, exists=exists, pgen=pgen, pinc=pinc)
         for entity_id, (exists, pgen, pinc) in read.items()
     ]
+
+
+def _pin_admission_generations(
+    repo: Any,
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    items: list[dict[str, Any]],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Guard slow-path updates and consumption-only retries on the same image.
+
+    Existing siblings must agree with the root generation we learned. A
+    different generation requires one authoritative refresh before writing.
+    New slots already have a separate create guard on the root.
+    """
+    known = getattr(repo, "_bucket_generations", None)
+    if not isinstance(known, dict):
+        return
+    for ((entity, resource, shard), group), item in zip(groups, items, strict=True):
+        if "Update" not in item:
+            continue
+        update = item["Update"]
+        names = update.setdefault("ExpressionAttributeNames", {})
+        if "#sg" in names:
+            continue
+        key = (repo._namespace_id, entity, resource)
+        generation = next(
+            (e.state.stored_generation for e in group if e.state.stored_generation is not None),
+            None,
+        )
+        if generation is None:
+            if not shard:
+                continue
+            generation = known.get(key, 0)
+        if shard and known.get(key) != generation:
+            width = repo.refresh_bucket_generation(entity, resource)
+            if width <= shard:
+                raise _shard_guard_lost(entries, now_ms)
+            if known.get(key) != generation:
+                raise _contention_rejection(entries, now_ms)
+        values = update.setdefault("ExpressionAttributeValues", {})
+        pin = generation_pin(generation, names, values)
+        if "#rx" not in names:
+            guard, aliases, bounds = raise_guard(now_ms)
+            names.update(aliases)
+            values.update(bounds)
+            pin = f"{pin} AND {guard}"
+        update["ConditionExpression"] = f"({update['ConditionExpression']}) AND {pin}"
 
 
 def _shard_guards(

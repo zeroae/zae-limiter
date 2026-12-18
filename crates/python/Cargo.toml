@@ -1,0 +1,17 @@
+[package]
+name = "zae-limiter-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+zae-limiter = { path = "../zae-limiter" }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+aws-config = "1"
+aws-sdk-dynamodb.workspace = true
+aws-smithy-runtime-api = "1"

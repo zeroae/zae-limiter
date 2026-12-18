@@ -923,6 +923,7 @@ class TestWriteOnEnter:
         state.stored_sched_raw = (None, None)
         state.fill_instant = None
         state.raise_until_ms = None
+        state.stored_generation = None
         state.limit_name = "rpm"
         return LeaseEntry(
             entity_id=entity_id,

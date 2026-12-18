@@ -153,6 +153,175 @@ class TestTheRaiseConserves:
         assert sum(b for b in quota if b is not None) == 500_000 - 101_000
 
 
+class TestReturnsAfterRaise:
+    @pytest.mark.parametrize("width", [2, 4, 8, 16, 32])
+    async def test_rollback_restores_the_reservation_across_doublings(
+        self, limiter, clock, width
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [Limit.per_day("tokens", 64), RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, tokens=3, rpm=700)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"tokens": 7, "rpm": 200}):
+                count = 1
+                while count < width:
+                    assert await repo.raise_shards("e1", RESOURCE, count) == count * 2
+                    count *= 2
+                raise RuntimeError("abort")
+        assert sum(await _balances(repo, "e1", "tokens", width, clock.now)) == 61_000
+        assert sum(await _balances(repo, "e1", "rpm", width, clock.now)) == 300_000
+        for shard in range(width):
+            item = await _item(repo, "e1", shard)
+            assert item["b_tokens_tc"] == {"N": "3000" if shard == 0 else "0"}
+            assert item["b_rpm_tc"] == {"N": "700000" if shard == 0 else "0"}
+
+    async def test_partial_release_stays_with_the_original_shard_and_its_children(
+        self, limiter, clock
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [Limit.per_day("tokens", 64)], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, tokens=3)
+        assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+        await _spend_on(limiter, "e1", 0, tokens=10)
+        with pinned_shard(1):
+            async with limiter.acquire("e1", RESOURCE, consume={"tokens": 7}) as lease:
+                assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+                await lease.release(tokens=3)
+        assert await _balances(repo, "e1", "tokens", 4, clock.now) == [16_000, 16_000, 6_000, 9_000]
+
+    async def test_retry_replans_when_a_second_raise_wins(self, limiter, clock, monkeypatch):
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        raced = False
+
+        async def raise_before_commit(**kwargs):
+            nonlocal raced
+            if not raced:
+                raced = True
+                assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+            return await send(**kwargs)
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}) as lease:
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            monkeypatch.setattr(client, "transact_write_items", raise_before_commit)
+            await lease.release(rpm=250)
+        assert raced
+        assert sum(await _balances(repo, "e1", "rpm", 4, clock.now)) == 950_000
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "50000"}
+
+    async def test_lost_reply_does_not_replay_a_committed_refund(self, limiter, clock, monkeypatch):
+        from botocore.exceptions import ClientError
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=100)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        calls = 0
+
+        async def lose_reply(**kwargs):
+            nonlocal calls
+            calls += 1
+            await send(**kwargs)
+            raise ClientError({"Error": {"Code": "InternalServerError"}}, "TransactWriteItems")
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 200}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", lose_reply)
+                raise RuntimeError("abort")
+        assert calls == 1
+        assert sum(await _balances(repo, "e1", "rpm", 2, clock.now)) == 900_000
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "100000"}
+
+    @pytest.mark.parametrize("replacement", [{"sgen": {"N": "1"}}, {"pinc": {"S": "new"}}])
+    async def test_retry_does_not_refund_a_replacement_bucket(self, limiter, clock, replacement):
+        repo = limiter._repository
+        client = await repo._get_client()
+        before = _image(2, **_key(repo, "e1", 0), rx={"N": str(clock.now + 1)})
+        after = {**before, **replacement}
+        del after["rx"]
+        await client.put_item(TableName=repo.table_name, Item=after)
+        assert not await repo._return_after_raise(
+            "e1", RESOURCE, 0, 1, before, {"rpm": 1000}, {}, counter=True
+        )
+        assert await _item(repo, "e1", 0) == after
+
+    async def test_mixed_generations_never_settle_even_after_retries(
+        self, limiter, clock, monkeypatch, caplog
+    ):
+        repo = limiter._repository
+        monkeypatch.setattr("zae_limiter.repository._SPLIT_RETURN_ATTEMPTS", 2)
+        client = await repo._get_client()
+        rows = [_image(2, **_key(repo, "e1", slot), sgen={"N": str(slot)}) for slot in range(2)]
+        for row in rows:
+            del row["rx"]
+            await client.put_item(TableName=repo.table_name, Item=row)
+        assert not await repo._return_after_raise(
+            "e1", RESOURCE, 0, 1, rows[0], {"rpm": 1000}, {}, counter=True
+        )
+        assert "remained contended" in caplog.text
+        assert [await _item(repo, "e1", slot) for slot in range(2)] == rows
+
+    async def test_invalid_width_never_selects_descendants(self, limiter, clock):
+        origin = _image(3)
+        del origin["rx"]
+        assert not await limiter._repository._return_after_raise(
+            "e1", RESOURCE, 0, 1, origin, {"rpm": 1000}, {}, counter=True
+        )
+
+    def test_only_compatible_descendants_receive_the_return(self) -> None:
+        from zae_limiter import shard_return
+
+        params = fi.ShardParams(1_000_000, 1_000_000, 60_000, 4)
+        rows = {
+            0: _image(4),
+            1: _image(4, b_rpm_tk={"N": "0"}),
+            # Slot 2 has been swept.
+            3: _image(4, b_rpm_fi={"N": str(fi.created_empty(T0, params))}),
+        }
+        for slot, row in rows.items():
+            del row["rx"]
+            row["PK"] = {"S": pk_bucket("ns", "e1", RESOURCE, slot)}
+        del rows[1]["xi"], rows[1]["b_rpm_fi"]
+        assert not shard_return.plan_return("t", rows, 0, 1, {"removed": 1}, {}, T0, counter=True)
+        writes = shard_return.plan_return("t", rows, 0, 1, {"rpm": 1000}, {}, T0, counter=False)
+        assert [op["Update"]["Key"]["PK"] for op in writes] == [rows[i]["PK"] for i in (0, 3)]
+        assert all("ADD" not in op["Update"]["UpdateExpression"] for op in writes)
+
+    async def test_an_oversized_release_cannot_transfer_another_callers_debit(self, limiter, clock):
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=200)
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 100}) as lease:
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            await lease.release(rpm=300)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 300_000]
+
+    async def test_shared_schedule_clock_reexpresses_untouched_rates(self, limiter, clock):
+        from zae_limiter import ScheduleEntry
+
+        repo = limiter._repository
+        clock.now = T0 // 86_400_000 * 86_400_000
+        slow = Limit.custom("other", 1000, 1, 1).with_schedule(
+            (ScheduleEntry("1 * * * *", scale=0.5),)
+        )
+        quota = QUOTA.with_schedule((ScheduleEntry("1 * * * *", scale=0.5),))
+        await repo.set_limits("e1", [Limit.per_day("tokens", 64), slow, quota], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, tokens=3, other=1000, rpd=1)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"tokens": 7}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                clock.now += 70_000
+                raise RuntimeError("abort")
+        assert await _balances(repo, "e1", "other", 2, clock.now) == [32_500, 32_500]
+        assert await _balances(repo, "e1", "tokens", 2, clock.now) == [32_000, 29_025]
+        for slot in range(2):
+            assert "b_rpd_fi" not in await _item(repo, "e1", slot)
+
+
 class TestTheRaiseGivesUp:
     async def test_a_live_marker_held_by_another_raise_leaves_the_count(
         self, limiter, clock

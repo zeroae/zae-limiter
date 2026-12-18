@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/zae-limiter"]
+members = ["crates/zae-limiter", "crates/python"]
 default-members = ["crates/zae-limiter"]
 
 [workspace.package]

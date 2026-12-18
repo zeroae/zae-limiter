@@ -4,7 +4,7 @@ A bucket the pre-#745 aggregator walked past ``MAX_SHARD_COUNT`` (2048 seen)
 admits almost nothing, and nothing lowered a ``shard_count``. The collapse is
 three steps, all of them built here as pure functions on wire-format items:
 
-1. **The flip** (:func:`plan_flip`): one ``UpdateItem`` on shard 0 that stores
+1. **The flip** (:func:`plan_flip`): a transaction fencing old siblings and storing
    ``shard_count = 1`` under a *newer bucket generation* (``sgen``). Every
    client that learns the item learns the lower count (``_learn_shard_count``
    replaces a count on a newer generation only), and the guard every shard
@@ -14,10 +14,10 @@ three steps, all of them built here as pure functions on wire-format items:
    nothing is minted; ``wcu`` starts full; each quota is reset the way
    ``reset_bucket`` resets it (an operator reset, ADR-149), starting a fresh
    period at one shard.
-2. **The drain** (:func:`drain_delete`): every other shard is deleted, the
-   item it held returned by the delete itself (``ALL_OLD``), conditioned on
-   not carrying the flip's generation, so a shard a hot entity legitimately
-   raised into existence afterwards is left alone.
+2. **The drain** (:func:`drain_delete`): each transaction removes a batch
+   of siblings together with the corresponding balance change on shard zero.
+   It checks the source images and the root generation so an interrupted or
+   repeated drain cannot lose a balance or apply it twice.
 3. **The fold** (:func:`fold_amounts`): the balance each drained shard's
    dripping limits held, evaluated at the flip's instant and no later (shard 0
    already earns refill at the full rate since the flip; counting a drained
@@ -36,6 +36,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import fill_instant, fill_sync, schedule, schema, shard_raise
+
+# Keep transactions below the DynamoDB action limit, including the root.
+FENCE_BATCH = 64
 
 
 def _n(value: int) -> dict[str, str]:
@@ -61,7 +64,7 @@ def stored_generation(item: dict[str, Any]) -> int:
 
 @dataclass(frozen=True)
 class FlipPlan:
-    """The flip's write: ``UpdateItem`` kwargs, the generation it stamps and its instant."""
+    """The root update in the final transaction and its new generation and instant."""
 
     from_count: int
     sgen: int
@@ -119,12 +122,28 @@ def plan_flip(
         "#sg": schema.BUCKET_FIELD_SGEN,
         "#xi": schema.BUCKET_FIELD_XI,
     }
-    values: dict[str, Any] = {":sc": _n(1), ":sg": _n(new_gen), ":xi": _n(t_flip)}
-    sets = ["#sc = :sc", "#sg = :sg", "#xi = :xi"]
+    values: dict[str, Any] = {
+        ":sc": _n(1),
+        ":sg": _n(new_gen),
+        ":xi": _n(t_flip),
+        ":old": _n(stored_generation(item)),
+    }
+    # A refund may follow this exact generation across a collapse. A fresh
+    # bucket at the same key has no such link to the old debit.
+    sets = ["#sc = :sc", "#sg = :sg", "#xi = :xi", "collapsed_from = :old"]
+    if from_count > schema.MAX_SHARD_COUNT:
+        # Rust and Python can both resume a legacy drain by key, even before
+        # its index has caught up with the flip.
+        sets.extend(["drain_count = :scr", "drain_at = :xi"])
     removes: list[str] = []
     guard, guard_names, guard_values = schema.raise_guard(now_ms)
     names.update(guard_names)
     values.update(guard_values)
+    if from_count - 1 > FENCE_BATCH:
+        # Earlier batches have already closed the root and any new creates.
+        guard = "#rx = :rxt"
+        values[":rxt"] = _n(schema.COLLAPSE_FENCE)
+        removes.append("#rx")
     conditions = ["attribute_exists(PK)", guard]
 
     def pin(token: str, attr: str, read: dict[str, Any] | None, alias: str) -> None:
@@ -264,32 +283,122 @@ def plan_flip(
     )
 
 
+def fence_batch(
+    plan: FlipPlan,
+    keys: list[dict[str, Any]],
+    existing: set[str],
+    *,
+    first: bool,
+    last: bool,
+    now_ms: int,
+) -> list[dict[str, Any]]:
+    """Close a group of slots in the same transaction as a guarded root update.
+
+    While a large family needs several transactions, the root marker also
+    refuses creates into already visited slots. A new worker may repeat any
+    batch. Only the last one publishes the new generation.
+    """
+    flip = plan.update
+    table = flip["TableName"]
+    if last:
+        root = flip
+    else:
+        values = flip["ExpressionAttributeValues"]
+        guard, names, bounds = schema.raise_guard(now_ms)
+        names.update({"#sc": "shard_count", "#sg": schema.BUCKET_FIELD_SGEN})
+        bounds.update({":sc": _n(plan.from_count), ":hold": _n(schema.COLLAPSE_FENCE)})
+        generation = "attribute_not_exists(#sg)"
+        if ":sgr" in values:
+            generation = "#sg = :sgr"
+            bounds[":sgr"] = values[":sgr"]
+        if first:
+            guard = f"({guard} OR #rx = :hold)"
+        else:
+            guard = "#rx = :hold"
+            del bounds[":rxt"]
+        root = {
+            "TableName": table,
+            "Key": flip["Key"],
+            "UpdateExpression": "SET #rx = :hold",
+            "ConditionExpression": f"#sc = :sc AND {generation} AND {guard}",
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": bounds,
+        }
+    actions = [{"Update": root}]
+    for key in keys:
+        if key["PK"]["S"] not in existing:
+            if first:
+                # A guarded create could have landed before this transaction.
+                actions.append(
+                    {
+                        "ConditionCheck": {
+                            "TableName": table,
+                            "Key": key,
+                            "ConditionExpression": "attribute_not_exists(PK)",
+                        }
+                    }
+                )
+            continue
+        actions.append(
+            {
+                "Update": {
+                    "TableName": table,
+                    "Key": key,
+                    "UpdateExpression": "SET #rx = :hold",
+                    "ConditionExpression": (
+                        "attribute_exists(PK) AND (attribute_not_exists(#g) OR #g <= :old)"
+                        " AND (attribute_not_exists(#rx) OR #rx <= :now OR #rx = :hold)"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#g": schema.BUCKET_FIELD_SGEN,
+                        "#rx": schema.BUCKET_FIELD_RAISE,
+                    },
+                    "ExpressionAttributeValues": {
+                        ":old": flip["ExpressionAttributeValues"][":old"],
+                        ":now": _n(now_ms),
+                        ":hold": _n(schema.COLLAPSE_FENCE),
+                    },
+                }
+            }
+        )
+    return actions
+
+
 def drain_delete(
     table_name: str,
-    namespace_id: str,
-    entity_id: str,
-    resource: str,
-    shard: int,
+    image: dict[str, Any],
     sgen: int,
     now_ms: int,
 ) -> dict[str, Any]:
-    """``DeleteItem`` kwargs removing one shard N>0 the flip left behind.
+    """Delete only the source image used to compute a batch's balance.
 
-    Conditioned on the shard not carrying the flip's generation or a later one
-    (a shard raised into existence after the flip is the new bucket's, S4) and
-    on no live raise marker (``schema.raise_guard``); the item it held comes
-    back as ``ALL_OLD``, on success and on a failed condition alike. A shard
-    that does not exist deletes harmlessly and returns no image.
+    A missing item must cancel the entire transaction. Another worker may
+    already have removed it and transferred its share to shard zero.
     """
-    guard, guard_names, guard_values = schema.raise_guard(now_ms)
+    guard, names, values = schema.raise_guard(now_ms)
+    names["#dg"] = schema.BUCKET_FIELD_SGEN
+    values.update({":dg": _n(sgen), ":hold": _n(schema.COLLAPSE_FENCE)})
+    conditions = [
+        "attribute_exists(PK)",
+        "(attribute_not_exists(#dg) OR #dg < :dg)",
+        f"({guard} OR #rx = :hold)",
+    ]
+    fields = ["rx", "sgen", "rf", "xi", "shard_count", "sched", "sched_tz", "pinc"]
+    fields.extend(k for k in image if k.startswith("b_"))
+    for i, field in enumerate(fields):
+        alias, value = f"#p{i}", f":p{i}"
+        names[alias] = field
+        if field in image:
+            values[value] = image[field]
+            conditions.append(f"{alias} = {value}")
+        else:
+            conditions.append(f"attribute_not_exists({alias})")
     return {
         "TableName": table_name,
-        "Key": _key(namespace_id, entity_id, resource, shard),
-        "ConditionExpression": f"(attribute_not_exists(#dg) OR #dg < :dg) AND {guard}",
-        "ExpressionAttributeNames": {"#dg": schema.BUCKET_FIELD_SGEN, **guard_names},
-        "ExpressionAttributeValues": {":dg": _n(sgen), **guard_values},
-        "ReturnValues": "ALL_OLD",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        "Key": {"PK": image["PK"], "SK": image["SK"]},
+        "ConditionExpression": " AND ".join(conditions),
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
     }
 
 

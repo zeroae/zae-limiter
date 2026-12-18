@@ -982,6 +982,7 @@ class SyncRepositoryProtocol(Protocol):
         expressed_ms: int,
         shard_count: int,
         counter: bool = True,
+        reserved: dict[str, int] | None = None,
     ) -> bool:
         """Return fill-instant debits exactly (ADR-155, #819).
 
@@ -991,7 +992,8 @@ class SyncRepositoryProtocol(Protocol):
         False) with no balance condition, pinned on the fill instant existing,
         the state's stored ``cp`` / ``ra`` / ``rp``, ``shard_count`` and
         ``expressed_ms`` (the item's ``xi``). Returns False when a pin failed and
-        the return was dropped (an under-admission).
+        the return was dropped (an under-admission). After a raise, at most
+        ``reserved`` millitokens per limit can follow the debit to new shards.
         """
         ...
 

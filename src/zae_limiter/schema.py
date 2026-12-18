@@ -93,6 +93,9 @@ BUCKET_FIELD_RAISE = "rx"
 #: write and one transaction; a raiser that dies leaves the bucket refusing
 #: writes for at most this long, and a writer that must land waits at most this.
 RAISE_MARKER_MS = 2_000
+# Old slots stay closed until the collapse deletes them, even after a crash.
+# The int64 maximum is reserved by both readers and never a real deadline.
+COLLAPSE_FENCE = 2**63 - 1
 
 # Scheduled limits (#222, ADR-135). The compact encoding lives in
 # ``zae_limiter.schedule``; these are the attribute names it is stored under.
@@ -310,6 +313,13 @@ def decode_stamp(attr: dict[str, Any] | None) -> int | None:
     if raw is None:
         return STAMP_EXPIRED
     return int(raw)
+
+
+def generation_pin(generation: int, names: dict[str, str], values: dict[str, Any]) -> str:
+    """Pin the original shard generation, including unstamped legacy items."""
+    names["#sg"] = BUCKET_FIELD_SGEN
+    values[":sg"] = {"N": str(generation)}
+    return "(attribute_not_exists(#sg) OR #sg = :sg)" if generation == 0 else "#sg = :sg"
 
 
 def shard_guard_condition(

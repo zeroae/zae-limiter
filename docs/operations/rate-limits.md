@@ -137,12 +137,11 @@ zae-limiter entity collapse-shards user-123 --resource gpt-4 --name <name> --yes
 zae-limiter entity collapse-shards --all --name <name> --yes
 ```
 
-The collapse works on a live system; **no client has to be stopped** (see
-[ADR-157](../adr/157-collapse-over-sharded-buckets.md)). It stamps shard 0 with
-`shard_count = 1` under a new *bucket generation*, deletes every other shard, and folds each
-dripping limit's balance onto shard 0. Running clients adopt the single shard on their next
-request, because the generation is newer than the one they cached; a client still holding the
-old count can no longer recreate a shard at it.
+Use an updated client for every collapse. The operation can run while clients are active
+([ADR-157](../adr/157-collapse-over-sharded-buckets.md)). It closes the old shards before
+shard zero begins earning refill at the full rate. A client with a cached shard may see
+contention during this step. The new generation tells it to use shard zero. The drain moves
+each batch's balances and deletes its source items in the same transaction.
 
 | Limit shape | What the collapse does |
 |-------------|------------------------|
@@ -154,19 +153,16 @@ old count can no longer recreate a shard at it.
 Consumption counters (usage snapshots), `disabled` / bypass / soft stamps, owner stamps,
 entity metadata, stored limits and operation records are not touched.
 
-It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a shard held by a live
-shard raise), run the command again promptly to finish it; the command exits 1 and says so when
-shards remain. Until a leftover shard is deleted, a client that has not yet seen the new
-generation can spend that shard's refill on top of shard 0's, so the entity can exceed its limit
-by up to the refill of that time. A collapse of 2048 shards took about 5.5 seconds on AWS, so a
-run that completes can exceed a per-minute limit by at most about 9% of one minute's allowance,
-once. A bucket that is already one
-shard, or has no bucket, is left alone. Each collapse writes a `bucket_shards_collapsed` audit
-event, and the Python API is `Repository.collapse_shards(entity_id, resource)`.
+**Repeat the command for that entity and resource after an interruption.** The command
+exits 1 when shards remain. Closed shards stay closed until the operation finishes.
+For a large bucket the first batch can also close shard zero during preparation.
+Do not remove `rx` or edit `shard_count` by hand. A repeated call skips completed transfers.
+The Python API is `Repository.collapse_shards(entity_id, resource)`. It records the
+`bucket_shards_collapsed` audit event.
 
-**Cost.** A collapse from `S` shards is `S + 3` write units and four strongly consistent
-reads of shard 0 and the version record (plus two index queries), once; discovery with
-`list-over-sharded` adds the one table scan.
+**Cost.** Strong reads and transactional writes scale with the number of shards.
+Discovery with `list-over-sharded` adds a table scan. The extra work runs during
+collapse. A warm single-shard admission still uses one conditional write.
 
 
 **Client clock skew can still double up to 32.** The aggregator projects a bucket's stored
