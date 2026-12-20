@@ -85,6 +85,6 @@
     ]
   },
   "enabledPlugins": {
-    "dynamodb@zeroae.com": true
+    "dynamodb@zeroae": true
   }
 }
