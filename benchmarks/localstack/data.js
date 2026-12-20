@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797741510891,
+  "lastUpdate": 1797743635025,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -41865,6 +41865,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.003381680909733165",
             "extra": "mean: 1.0707393862000003 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "180f440592931db5594e8310c2860ae3200d6761",
+          "message": "build(deps-dev): bump ruff from 0.17.3 to 0.17.7 in the dev-dependencies group across 1 directory (#847)\n\nBumps the dev-dependencies group with 1 update in the / directory:\n[ruff](https://github.com/astral-sh/ruff).\n\nUpdates `ruff` from 0.17.3 to 0.17.7\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/astral-sh/ruff/releases\">ruff's\nreleases</a>.</em></p>\n<blockquote>\n<h2>0.17.7</h2>\n<h2>Release Notes</h2>\n<p>Released on 2026-12-10.</p>\n<h3>Preview features</h3>\n<ul>\n<li>Support PEP 723 inline script configuration (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29768\">#29768</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30607\">#30607</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30835\">#30835</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30836\">#30836</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30584\">#30584</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30615\">#30615</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30609\">#30609</a>)</li>\n<li>[<code>pedantic</code>] Implement\n<code>empty-percent-format-cell</code> (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31156\">#31156</a>)</li>\n<li>[<code>pycodestyle</code>] Use the <code>indent-width</code> setting\nin <code>E111</code> and <code>E114</code> (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/28305\">#28305</a>)</li>\n</ul>\n<h3>Bug fixes</h3>\n<ul>\n<li>Escape diagnostic messages and paths in GitHub Actions and Azure\nPipelines output (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30831\">#30831</a>)</li>\n<li>Fix unpacking operands in Python 3.15 dict comprehensions and\ngenerators (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30881\">#30881</a>)</li>\n<li>[<code>flake8-pie</code>] Preserve parentheses when simplifying\nnested dictionary unpacking (<code>PIE804</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30629\">#30629</a>)</li>\n<li>Reject invalid unpacking when only the left operand is parenthesized\n(<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30889\">#30889</a>)</li>\n<li>Report missing parentheses around <code>yield</code> and generator\nexpressions (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31192\">#31192</a>)</li>\n<li>Rescan after a file event queue overflow in <code>ruff check\n--watch</code> (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31373\">#31373</a>)</li>\n<li>Retain global preview mode in Ruff settings and the server (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30576\">#30576</a>)</li>\n<li>[<code>ruff</code>] Skip unused suppression checks when a file fails\nto parse (<code>RUF100</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31422\">#31422</a>)</li>\n<li>Sort parser diagnostics before merging them with lexer errors (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31636\">#31636</a>)</li>\n<li>[<code>fastapi</code>] Don't depend on other fixes being applied\n(<code>FAST002</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29678\">#29678</a>)</li>\n<li>[<code>flake8-bugbear</code>] Detect jumps in nested branches\n(<code>B012</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30421\">#30421</a>)</li>\n<li>[<code>flake8-bugbear</code>] Preserve non-name exception\nexpressions in fix (<code>B014</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31587\">#31587</a>)</li>\n<li>[<code>isort</code>] Ignore trailing comma when splitting aliased\nimports (<code>I001</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29693\">#29693</a>)</li>\n<li>[<code>pep8-naming</code>] Allow trailing underscores in class names\n(<code>N801</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31130\">#31130</a>)</li>\n<li>[<code>pydoclint</code>] Stop parsing parameters at unknown NumPy\nand Google section headings (<code>DOC102</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30148\">#30148</a>)</li>\n<li>[<code>pyflakes</code>] Report loop variables in nested branches\nshadowing imports (<code>F402</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30937\">#30937</a>)</li>\n<li>[<code>pylint</code>] Allow <code>global</code> statements that skip\nan enclosing binding (<code>PLW0602</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29832\">#29832</a>)</li>\n<li>[<code>pylint</code>] Check additional comprehension clauses\n(<code>PLR1736</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30320\">#30320</a>)</li>\n<li>[<code>pylint</code>] Handle chained assignments in\n<code>eq-without-hash</code> (<code>PLW1641</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30991\">#30991</a>)</li>\n<li>[<code>ruff</code>] Honor <code>noqa</code> suppressions for\n<code>needless-else</code> (<code>RUF047</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29671\">#29671</a>)</li>\n<li>[<code>ruff</code>] Avoid flagging assignments inside\n<code>with</code> when the <code>yield</code> is outside\n(<code>RUF070</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31054\">#31054</a>)</li>\n<li>[<code>pylint</code>] Flag <code>from</code> imports that resolve to\nthe current module (<code>PLW0406</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31034\">#31034</a>)</li>\n</ul>\n<h3>Rule changes</h3>\n<ul>\n<li>\n<p>Recognize <code>frozendict.fromkeys</code> as immutable\n(<code>B008</code>, <code>B039</code>, <code>RUF009</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30890\">#30890</a>)</p>\n</li>\n<li>\n<p>[<code>fastapi</code>] Avoid false positive for <code>Depends</code>\nshortcut (<code>FAST003</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30570\">#30570</a>)</p>\n</li>\n<li>\n<p>[<code>ruff</code>] Clarify that <code>invalid-rule-code</code> also\napplies to rule names (<code>RUF102</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30657\">#30657</a>)</p>\n</li>\n<li>\n<p>Improve the names of 196 lint rules (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30465\">#30465</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30471\">#30471</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30475\">#30475</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30476\">#30476</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30477\">#30477</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30479\">#30479</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30482\">#30482</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30544\">#30544</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30660\">#30660</a>)</p>\n<!-- raw HTML omitted -->\n<p>| Code | Old name | New name |</p>\n</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/astral-sh/ruff/blob/main/CHANGELOG.md\">ruff's\nchangelog</a>.</em></p>\n<blockquote>\n<h2>0.17.7</h2>\n<p>Released on 2026-12-10.</p>\n<h3>Preview features</h3>\n<ul>\n<li>Support PEP 723 inline script configuration (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29768\">#29768</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30607\">#30607</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30835\">#30835</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30836\">#30836</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30584\">#30584</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30615\">#30615</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30609\">#30609</a>)</li>\n<li>[<code>pedantic</code>] Implement\n<code>empty-percent-format-cell</code> (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31156\">#31156</a>)</li>\n<li>[<code>pycodestyle</code>] Use the <code>indent-width</code> setting\nin <code>E111</code> and <code>E114</code> (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/28305\">#28305</a>)</li>\n</ul>\n<h3>Bug fixes</h3>\n<ul>\n<li>Escape diagnostic messages and paths in GitHub Actions and Azure\nPipelines output (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30831\">#30831</a>)</li>\n<li>Fix unpacking operands in Python 3.15 dict comprehensions and\ngenerators (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30881\">#30881</a>)</li>\n<li>[<code>flake8-pie</code>] Preserve parentheses when simplifying\nnested dictionary unpacking (<code>PIE804</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30629\">#30629</a>)</li>\n<li>Reject invalid unpacking when only the left operand is parenthesized\n(<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30889\">#30889</a>)</li>\n<li>Report missing parentheses around <code>yield</code> and generator\nexpressions (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31192\">#31192</a>)</li>\n<li>Rescan after a file event queue overflow in <code>ruff check\n--watch</code> (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31373\">#31373</a>)</li>\n<li>Retain global preview mode in Ruff settings and the server (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30576\">#30576</a>)</li>\n<li>[<code>ruff</code>] Skip unused suppression checks when a file fails\nto parse (<code>RUF100</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31422\">#31422</a>)</li>\n<li>Sort parser diagnostics before merging them with lexer errors (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31636\">#31636</a>)</li>\n<li>[<code>fastapi</code>] Don't depend on other fixes being applied\n(<code>FAST002</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29678\">#29678</a>)</li>\n<li>[<code>flake8-bugbear</code>] Detect jumps in nested branches\n(<code>B012</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30421\">#30421</a>)</li>\n<li>[<code>flake8-bugbear</code>] Preserve non-name exception\nexpressions in fix (<code>B014</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31587\">#31587</a>)</li>\n<li>[<code>isort</code>] Ignore trailing comma when splitting aliased\nimports (<code>I001</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29693\">#29693</a>)</li>\n<li>[<code>pep8-naming</code>] Allow trailing underscores in class names\n(<code>N801</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31130\">#31130</a>)</li>\n<li>[<code>pydoclint</code>] Stop parsing parameters at unknown NumPy\nand Google section headings (<code>DOC102</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30148\">#30148</a>)</li>\n<li>[<code>pyflakes</code>] Report loop variables in nested branches\nshadowing imports (<code>F402</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30937\">#30937</a>)</li>\n<li>[<code>pylint</code>] Allow <code>global</code> statements that skip\nan enclosing binding (<code>PLW0602</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29832\">#29832</a>)</li>\n<li>[<code>pylint</code>] Check additional comprehension clauses\n(<code>PLR1736</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30320\">#30320</a>)</li>\n<li>[<code>pylint</code>] Handle chained assignments in\n<code>eq-without-hash</code> (<code>PLW1641</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30991\">#30991</a>)</li>\n<li>[<code>ruff</code>] Honor <code>noqa</code> suppressions for\n<code>needless-else</code> (<code>RUF047</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/29671\">#29671</a>)</li>\n<li>[<code>ruff</code>] Avoid flagging assignments inside\n<code>with</code> when the <code>yield</code> is outside\n(<code>RUF070</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31054\">#31054</a>)</li>\n<li>[<code>pylint</code>] Flag <code>from</code> imports that resolve to\nthe current module (<code>PLW0406</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/31034\">#31034</a>)</li>\n</ul>\n<h3>Rule changes</h3>\n<ul>\n<li>\n<p>Recognize <code>frozendict.fromkeys</code> as immutable\n(<code>B008</code>, <code>B039</code>, <code>RUF009</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30890\">#30890</a>)</p>\n</li>\n<li>\n<p>[<code>fastapi</code>] Avoid false positive for <code>Depends</code>\nshortcut (<code>FAST003</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30570\">#30570</a>)</p>\n</li>\n<li>\n<p>[<code>ruff</code>] Clarify that <code>invalid-rule-code</code> also\napplies to rule names (<code>RUF102</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30657\">#30657</a>)</p>\n</li>\n<li>\n<p>Improve the names of 196 lint rules (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30465\">#30465</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30471\">#30471</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30475\">#30475</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30476\">#30476</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30477\">#30477</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30479\">#30479</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30482\">#30482</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30544\">#30544</a>,\n<a\nhref=\"https://redirect.github.com/astral-sh/ruff/pull/30660\">#30660</a>)</p>\n<!-- raw HTML omitted -->\n<table>\n<thead>\n<tr>\n<th>Code</th>\n<th>Old name</th>\n<th>New name</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/68ee7e86ace3143d849d0b76b1e62da668a8dc91\"><code>68ee7e8</code></a>\nBump version to 0.17.7 (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/31720\">#31720</a>)</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/4157836d5763e54bd9b187874d436a37b0f081d8\"><code>4157836</code></a>\nReuse the Ruff playground workspace across Python edits (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/31722\">#31722</a>)</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/5ead3e6289002019d594afe7e379c823b544c835\"><code>5ead3e6</code></a>\n[ty] Infer return types for async functions (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/31718\">#31718</a>)</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/75668c7c41891fc43e0e041fae96b5f5513fe974\"><code>75668c7</code></a>\n[ty] Check more collection arguments in Pydantic lax mode (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/31715\">#31715</a>)</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/4d34ce45da25a9b4a740f5453f7d0dc26161e235\"><code>4d34ce4</code></a>\n[ty] Skip redundant type normalization during cycle recovery (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/31719\">#31719</a>)</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/a1c960559189ba03636407f4f36a991e480a1737\"><code>a1c9605</code></a>\n[ty] Respect <code>diagnosticMode</code> when publishing configuration\ndiagnostics at st...</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/2caa5f2bb33261f007fa8844fbab96961654c831\"><code>2caa5f2</code></a>\n[<code>pylint</code>] Allow <code>global</code> statements that skip an\nenclosing binding (`PLW0602...</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/8481c12682f17bf8415517ac0214e341e3ba502c\"><code>8481c12</code></a>\n[ty] Reuse filtered unions during type inference (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/31706\">#31706</a>)</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/6d697dd63480e2072b2d5bddbaa56c83d1905427\"><code>6d697dd</code></a>\n[<code>ruff</code>] Honor <code>noqa</code> suppressions for\n<code>needless-else</code> (<code>RUF047</code>) (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/29671\">#29671</a>)</li>\n<li><a\nhref=\"https://github.com/astral-sh/ruff/commit/9cf43b8e5f04ca115bc9a60162454f2db170cc3a\"><code>9cf43b8</code></a>\n[<code>pycodestyle</code>] Use the <code>indent-width</code> setting in\n<code>E111</code> and <code>E114</code> (<a\nhref=\"https://redirect.github.com/astral-sh/ruff/issues/28305\">#28305</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/astral-sh/ruff/compare/0.17.3...0.17.7\">compare\nview</a></li>\n</ul>\n</details>\n<br />",
+          "timestamp": "2026-12-20T00:08:26-05:00",
+          "tree_id": "fcf59f2dd9bb5f4d056b2be73c5b56b53a1855ba",
+          "url": "https://github.com/zeroae/zae-limiter/commit/180f440592931db5594e8310c2860ae3200d6761"
+        },
+        "date": 1797743633626,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 19.550098498700454,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009876257792744283",
+            "extra": "mean: 51.150637428577284 msec\nrounds: 7"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 14.873553968293805,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013980024526067053",
+            "extra": "mean: 67.2334266666673 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 32.50006639615629,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007235837542812401",
+            "extra": "mean: 30.76916790909288 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 30.124879555209027,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0067801722138518435",
+            "extra": "mean: 33.19515346666625 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 21.35535648035204,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007072922111747291",
+            "extra": "mean: 46.82665920000204 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 71.94246803996265,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010315165352387733",
+            "extra": "mean: 13.899995750000116 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 19.559385641416384,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007740535319910903",
+            "extra": "mean: 51.12635020000482 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 19.866970724297047,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009437736742641431",
+            "extra": "mean: 50.33480009999778 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 23.40348395027696,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007224803554459856",
+            "extra": "mean: 42.728680999999824 msec\nrounds: 27"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 23.60974023181259,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008116103674630892",
+            "extra": "mean: 42.35540036364165 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 25.00356606148416,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005884749554357531",
+            "extra": "mean: 39.99429511538411 msec\nrounds: 26"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 20.85004398257989,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0067876286592899356",
+            "extra": "mean: 47.961529521736026 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 27.556394583470937,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004024512691522944",
+            "extra": "mean: 36.28921762500189 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9019047865907621,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00564005754448835",
+            "extra": "mean: 525.7886761999998 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9271234955103806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011995340422576528",
+            "extra": "mean: 518.9081044000034 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9357375002869108,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008622787858749339",
+            "extra": "mean: 1.068675776799995 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9039607945087488,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015189420859839427",
+            "extra": "mean: 1.1062426667999943 sec\nrounds: 5"
           }
         ]
       }
