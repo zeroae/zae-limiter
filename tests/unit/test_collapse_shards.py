@@ -312,9 +312,9 @@ class TestTheCollapse:
         sgen = int(shard1[schema.BUCKET_FIELD_SGEN]["N"])
         assert await repo._drain_shard("e1", RESOURCE, 1, sgen) == (1, "kept", None)
         assert await _item(repo, "e1", 1) is not None
-        # An older generation is deleted, its item returned.
+        # An older generation is eligible for a transactional drain.
         shard, outcome, image = await repo._drain_shard("e1", RESOURCE, 1, sgen + 1)
-        assert (shard, outcome) == (1, "deleted") and image is not None
+        assert (shard, outcome) == (1, "ready") and image is not None
 
     async def test_a_live_raise_marker_is_waited_out_then_reported_busy(
         self,
@@ -503,17 +503,14 @@ class TestTheFlipRetries:
     async def test_any_other_error_is_raised(self, limiter, clock) -> None:  # noqa: F811
         repo = await _sharded(limiter, clock, 2)
         client = await repo._get_client()
-        boom = ClientError({"Error": {"Code": "ValidationException", "Message": "x"}}, "UpdateItem")
-        real = client.update_item
-
-        async def refuses_the_flip(**kwargs):
-            if "#sg" in kwargs.get("ExpressionAttributeNames", {}):
-                raise boom
-            return await real(**kwargs)
-
-        with patch.object(client, "update_item", refuses_the_flip):
+        boom = ClientError(
+            {"Error": {"Code": "ValidationException", "Message": "x"}}, "TransactWriteItems"
+        )
+        with patch.object(client, "transact_write_items", side_effect=boom) as send:
             with pytest.raises(ClientError, match="ValidationException"):
                 await repo.collapse_shards("e1", RESOURCE)
+        assert send.call_count == 1
+        assert (await _item(repo, "e1", 0))["shard_count"] == {"N": "2"}
 
     async def test_a_raise_holding_shard_zero_is_waited_out(self, limiter, clock) -> None:  # noqa: F811
         repo = await _sharded(limiter, clock, 2)
@@ -556,67 +553,46 @@ class TestTheDrain:
             result = await repo.collapse_shards("e1", RESOURCE)
         assert result.drained == 1 and result.remaining == 1
 
-    async def test_a_conflict_with_a_transaction_is_retried(self, limiter, clock) -> None:  # noqa: F811
+    @pytest.mark.parametrize("permanent", [False, True])
+    async def test_known_conflicts_retry_the_whole_transfer(self, limiter, clock, permanent):  # noqa: F811
         repo = await _sharded(limiter, clock, 2)
+        await _stop_after_the_flip(repo)
+        root = await _item(repo, "e1", 0)
+        sibling = await _item(repo, "e1", 1)
         client = await repo._get_client()
-        real = client.delete_item
-        calls: list[int] = []
-        conflict = ClientError(
-            {"Error": {"Code": "TransactionConflictException", "Message": "x"}}, "DeleteItem"
-        )
+        real = client.transact_write_items
+        calls = []
 
-        async def conflicted_once(**kwargs):
-            calls.append(1)
-            if len(calls) == 1:
-                raise conflict
+        async def conflicted(**kwargs):
+            calls.append(kwargs)
+            if permanent or len(calls) == 1:
+                raise ClientError(
+                    {"Error": {"Code": "TransactionConflictException"}}, "TransactWriteItems"
+                )
             return await real(**kwargs)
 
-        async def no_sleep(_s):
-            return None
+        with patch.object(client, "transact_write_items", conflicted):
+            result = await repo.collapse_shards("e1", RESOURCE)
+        assert len(calls) > 1
+        assert (result.drained, result.remaining) == ((0, 1) if permanent else (1, 0))
+        if permanent:
+            assert await _item(repo, "e1", 0) == root
+            assert await _item(repo, "e1", 1) == sibling
+        else:
+            assert await _item(repo, "e1", 1) is None
 
-        with patch.object(client, "delete_item", conflicted_once):
-            with patch("zae_limiter.repository.asyncio.sleep", no_sleep):
-                assert (await repo._drain_shard("e1", RESOURCE, 1, 10**15))[1] == "deleted"
-
-    async def test_a_delete_refused_for_no_live_reason_is_busy(self, limiter, clock) -> None:  # noqa: F811
+    @pytest.mark.parametrize("code", ["ValidationException", "TransactionCanceledException"])
+    async def test_unexplained_delete_failure_leaves_the_batch_intact(self, limiter, clock, code):  # noqa: F811
         repo = await _sharded(limiter, clock, 2)
+        await _stop_after_the_flip(repo)
+        sibling = await _item(repo, "e1", 1)
         client = await repo._get_client()
-        raced = ClientError(
-            {
-                "Error": {"Code": "ConditionalCheckFailedException", "Message": "x"},
-                "Item": {"PK": {"S": "x"}},
-            },
-            "DeleteItem",
-        )
-        with patch.object(client, "delete_item", side_effect=raced):
-            assert await repo._drain_shard("e1", RESOURCE, 1, 10**15) == (1, "busy", None)
-
-    async def test_any_other_delete_error_is_raised(self, limiter, clock) -> None:  # noqa: F811
-        repo = await _sharded(limiter, clock, 2)
-        client = await repo._get_client()
-        boom = ClientError({"Error": {"Code": "ValidationException", "Message": "x"}}, "DeleteItem")
-        with patch.object(client, "delete_item", side_effect=boom):
+        boom = ClientError({"Error": {"Code": code}}, "TransactWriteItems")
+        with patch.object(client, "transact_write_items", side_effect=boom) as send:
             with pytest.raises(ClientError):
-                await repo._drain_shard("e1", RESOURCE, 1, 10**15)
-
-    async def test_a_conflict_that_never_clears_leaves_the_shard_busy(
-        self,
-        limiter,
-        clock,  # noqa: F811
-    ) -> None:
-        repo = await _sharded(limiter, clock, 2)
-        client = await repo._get_client()
-        conflict = ClientError(
-            {"Error": {"Code": "TransactionConflictException", "Message": "x"}}, "DeleteItem"
-        )
-
-        async def no_sleep(_s):
-            return None
-
-        with patch.object(client, "delete_item", side_effect=conflict):
-            with patch("zae_limiter.repository.asyncio.sleep", no_sleep):
-                outcome = await repo._drain_shard("e1", RESOURCE, 1, 10**15)
-        assert outcome == (1, "busy", None)
+                await repo.collapse_shards("e1", RESOURCE)
+        assert send.call_count == 1
+        assert await _item(repo, "e1", 1) == sibling
 
     async def test_the_fold_has_nothing_to_do_for_quotas_or_a_missing_shard_zero(
         self,
@@ -625,8 +601,8 @@ class TestTheDrain:
     ) -> None:
         repo = await _sharded(limiter, clock, 2, limits=(RPM, QUOTA))
         image = await _item(repo, "e1", 1)
-        await repo._fold_drained("e1", RESOURCE, [image], 0, clock.now)  # a quota is dropped
-        await repo._fold_drained("e1", RESOURCE, [], 0, clock.now)
+        await repo._fold_drained("e1", RESOURCE, [image], 0, clock.now, clock.now)  # no flip yet
+        await repo._fold_drained("e1", RESOURCE, [], 0, clock.now, clock.now)
         rpm = await _sharded_image(limiter, clock)
         client = await repo._get_client()
         await client.delete_item(
@@ -636,7 +612,7 @@ class TestTheDrain:
                 "SK": {"S": schema.sk_state()},
             },
         )
-        await repo._fold_drained("e1", RESOURCE, [rpm], 0, clock.now)  # shard 0 is gone
+        await repo._fold_drained("e1", RESOURCE, [rpm], 0, clock.now, clock.now)  # shard 0 is gone
 
     async def test_the_fold_needs_a_shard_zero_expressed_as_fill_instants(
         self,
@@ -654,7 +630,7 @@ class TestTheDrain:
             return item
 
         with patch.object(repo, "_read_bucket_item", without_xi):
-            await repo._fold_drained("e1", RESOURCE, [image], 0, clock.now)
+            await repo._fold_drained("e1", RESOURCE, [image], 0, clock.now, clock.now)
 
 
 async def _sharded_image(limiter, clock) -> dict[str, Any]:  # noqa: F811

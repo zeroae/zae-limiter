@@ -1340,6 +1340,9 @@ class BucketState:
     # shard count is refused, so the slow path answers contended rather than
     # write.
     raise_until_ms: int | None = None
+    # Generation of the item that supplied this state (ADR-157). A legacy
+    # item without sgen is generation zero. None means no item was read.
+    stored_generation: int | None = None
 
     @property
     def is_dripping_state(self) -> bool:
@@ -2441,6 +2444,8 @@ class CreditCeiling:
     quota: bool = False
     quota_period: "QuotaPeriodPin | None" = None
     topped_up_milli: int | None = None
+    # Even a trimmed or counter-only credit belongs to the original generation.
+    generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2511,6 +2516,7 @@ class CreditImage:
     item_sched: tuple[str | None, str | None, str | None]
     rf: int
     limits: tuple[tuple[str, CreditLimitImage], ...]
+    generation: int | None = None
 
     @property
     def pin(self) -> CreditPin:

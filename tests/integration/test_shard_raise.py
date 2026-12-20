@@ -40,6 +40,7 @@ def _balance(repo, item: dict, now_ms: int) -> int:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.rust_calls(raise_shards=6)
 class TestShardRaise:
     async def test_a_raise_to_32_shards_conserves_the_balance(
         self, localstack_limiter, unique_name

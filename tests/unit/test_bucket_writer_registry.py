@@ -68,14 +68,15 @@ REPOSITORY = {
     "_reexpress_item": (False, False),
     "build_fill_return": (False, False),  # the exact return of a fill instant (ADR-155)
     "return_fill_instants": (False, False),
+    "_return_after_raise": (False, False),  # fill instants and the original usage counter
     # (bypass shape: tc only, #311)
     # ADR-156 (#821): marker, then one transaction re-expressing every shard
     # and creating the new ones with no quota; freezes a legacy quota's gc.
     "raise_shards": (False, True),
     # ADR-157 (#747): the flip resets every quota on shard 0 (tk, gc), the drain
-    # deletes the other shards, and the fold is `return_fill_instants`.
+    # deletes the other shards, and the same transaction moves their balances.
     "collapse_shards": (True, True),
-    "_drain_shard": (True, False),
+    "_fold_drained": (True, False),
     "bump_shard_count": (False, False),  # shard_count on shard 0
     "_propagate_shard_count": (False, False),  # shard_count on siblings (R6 residual)
     "_freeze_and_raise_shard_counts": (False, True),  # the planner's raise, with the freeze
@@ -283,9 +284,10 @@ RAISE_MARKER = {
     "_reexpress_item": True,
     "build_fill_return": True,
     "return_fill_instants": "build_fill_return",
+    "_return_after_raise": "shard_return.plan_return",
     "raise_shards": "the raise itself: its marker refuses another's",
     "collapse_shards": "the flip and the drain delete carry schema.raise_guard (shard_lower)",
-    "_drain_shard": "the delete carries schema.raise_guard (shard_lower.drain_delete)",
+    "_fold_drained": "the delete carries schema.raise_guard (shard_lower.drain_delete)",
     "bump_shard_count": _NEVER_DRIPPING,
     "_propagate_shard_count": _NEVER_DRIPPING,
     "_propagate_window_start": _QUOTA_ONLY + " (a session window's ws, and vu)",

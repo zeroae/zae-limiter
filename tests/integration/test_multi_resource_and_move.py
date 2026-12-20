@@ -7,6 +7,8 @@ GSI1 propagation after a move and a second process learning the move against
 LocalStack's DynamoDB (validation of #675 / #677).
 """
 
+import asyncio
+
 import pytest
 
 from tests.fixtures.repositories import make_test_repo
@@ -54,7 +56,7 @@ async def test_the_merged_slow_commit_is_all_or_none(test_repo):
     assert await _consumed(test_repo, "user", "budget") == {"weekly": 10}
 
 
-async def test_a_lost_create_race_inside_the_merged_commit(test_repo):
+async def test_a_lost_create_race_inside_the_merged_commit(test_repo, request, monkeypatch):
     """A rival creates one part's bucket between the plan and the merged commit:
     the transaction is cancelled on that item alone, the rest re-sent, and the
     ledger is exact on a real engine."""
@@ -66,19 +68,34 @@ async def test_a_lost_create_race_inside_the_merged_commit(test_repo):
     real = test_repo.transact_write
     raced: list[int] = []
 
-    async def rival_creates_first(items):
-        if len(items) > 1 and not raced:
-            raced.append(1)
-            async with rival.acquire("user", "budget", {"weekly": 5}):
-                pass
-        return await real(items)
-
-    test_repo.transact_write = rival_creates_first
-    try:
-        async with slow.acquire("user", "search", {"rpm": 1}, also={"budget": {"weekly": 10}}):
+    async def create_rival():
+        raced.append(1)
+        async with rival.acquire("user", "budget", {"weekly": 5}):
             pass
-    finally:
-        test_repo.transact_write = real
+
+    if request.config.pluginmanager.hasplugin("tests.fixtures.native"):
+        # Rust sends its own transaction. Its shard draw runs on a worker
+        # after the batch read, so let the rival commit there instead.
+        loop = asyncio.get_running_loop()
+        draw = test_repo.select_shard
+
+        def rival_before_draw(entity_id, resource, **kwargs):
+            if resource == "budget" and not raced:
+                asyncio.run_coroutine_threadsafe(create_rival(), loop).result(timeout=15)
+            return draw(entity_id, resource, **kwargs)
+
+        monkeypatch.setattr(test_repo, "select_shard", rival_before_draw)
+    else:
+
+        async def rival_creates_first(items):
+            if len(items) > 1 and not raced:
+                await create_rival()
+            return await real(items)
+
+        monkeypatch.setattr(test_repo, "transact_write", rival_creates_first)
+
+    async with slow.acquire("user", "search", {"rpm": 1}, also={"budget": {"weekly": 10}}):
+        pass
     assert raced == [1]
     assert await _consumed(test_repo, "user", "budget") == {"weekly": 15}
     assert await _consumed(test_repo, "user", "search") == {"rpm": 2}

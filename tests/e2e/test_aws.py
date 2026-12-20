@@ -36,7 +36,7 @@ import pytest_asyncio
 
 from tests.fixtures.balances import balance_milli, stored_fill_instant
 from tests.fixtures.names import IAM_NAME_FORMAT, PERMISSION_BOUNDARY, iam_name
-from zae_limiter import Limit, RateLimiter, Repository, StackOptions
+from zae_limiter import Limit, RateLimiter, Repository, ScheduleEntry, StackOptions
 from zae_limiter.models import BucketState
 from zae_limiter.schema import WCU_LIMIT_NAME
 
@@ -910,6 +910,7 @@ class TestE2EAWSXRayTracingDisabled:
         )
 
 
+@pytest.mark.rust_calls(speculative_consume=1)
 class TestE2EAWSSpeculativeConsume:
     """E2E tests for speculative_consume() against real AWS DynamoDB.
 
@@ -1221,16 +1222,12 @@ class TestE2EAWSSpeculativeConsume:
         assert rpm_old_bucket.tokens_milli == 1_000
 
 
+@pytest.mark.rust_calls(acquire=1)
 class TestE2EAWSFillInstants:
-    """Fill instants on real DynamoDB: a mispredicted write, a raise and a collapse (#825, #747).
+    """Exercise conditional writes, refunds, schedules and shard changes on real DynamoDB.
 
-    moto and LocalStack emulate condition expressions and
-    ``ReturnValuesOnConditionCheckFailure``; only real DynamoDB shows that the
-    fast path's refused first write returns the item it was refused on, that
-    the write planned from it lands (ADR-154), and that a raise's marker
-    writes and its one transaction with the owner check commit together and
-    move no token (ADR-156). Those two freeze the repositories' clocks, so
-    nothing refills between the reads and every balance is exact.
+    Freeze the bucket clock for exact balance checks. The request recorder
+    observes either SDK, and strong reads verify the resulting table state.
     """
 
     RESOURCE = "api"
@@ -1278,7 +1275,9 @@ class TestE2EAWSFillInstants:
 
     @staticmethod
     @contextlib.contextmanager
-    def _recording(client: Any, calls: list[tuple[str, str | None]]) -> Iterator[None]:
+    def _recording(
+        limiter: Any, client: Any, calls: list[tuple[str, str | None]]
+    ) -> Iterator[None]:
         """Record every data call on ``client``: its name, and its error code or None."""
         from botocore.exceptions import ClientError
 
@@ -1306,11 +1305,16 @@ class TestE2EAWSFillInstants:
 
             return call
 
+        native = getattr(limiter, "_native_client", None)
+        if native is not None:
+            native._engine.record_requests(True)
         for name in names:
             setattr(client, name, wrap(name))
         try:
             yield
         finally:
+            if native is not None:
+                calls.extend(native._engine.record_requests(False))
             for name, original in originals.items():
                 setattr(client, name, original)
 
@@ -1348,7 +1352,7 @@ class TestE2EAWSFillInstants:
 
         monkeypatch.setattr(repo, "_now_ms", lambda: t1)
         calls: list[tuple[str, str | None]] = []
-        with self._recording(await repo._get_client(), calls):
+        with self._recording(limiter, await repo._get_client(), calls):
             async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 1}) as lease:
                 pass
 
@@ -1369,6 +1373,162 @@ class TestE2EAWSFillInstants:
         assert balance_milli(repo, item, "rpm", t1) == 998_000
 
     @pytest.mark.asyncio(loop_scope="class")
+    @pytest.mark.rust_calls(acquire=3, rollback=1)
+    @pytest.mark.parametrize(
+        "limit",
+        [RPM, Limit.quota("rpd", 1_000, cron="0 0 * * *")],
+        ids=["rate", "quota"],
+    )
+    async def test_rollback_is_one_update_without_a_read(
+        self, fill_repo: Repository, monkeypatch: pytest.MonkeyPatch, limit: Limit
+    ) -> None:
+        """Aborting a warm lease returns only its debit in one UpdateItem."""
+        repo = fill_repo
+        entity_id = f"fi-refund-{limit.name}"
+        now = int(time.time() * 1000)
+        monkeypatch.setattr(repo, "_now_ms", lambda: now)
+        await repo.set_limits(entity_id, [limit], resource=self.RESOURCE)
+        limiter = RateLimiter(repository=repo)
+        async with limiter.acquire(entity_id, self.RESOURCE, consume={limit.name: 100}):
+            pass
+
+        calls: list[tuple[str, str | None]] = []
+        client = await repo._get_client()
+        with contextlib.ExitStack() as trace, pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire(entity_id, self.RESOURCE, consume={limit.name: 400}):
+                item = await self._item(repo, entity_id)
+                assert balance_milli(repo, item, limit.name, now) == 500_000
+                # Start after the debit and keep recording through the lease's __aexit__.
+                trace.enter_context(self._recording(limiter, client, calls))
+                raise RuntimeError("abort")
+
+        assert calls == [("update_item", None)]
+        item = await self._item(repo, entity_id)
+        assert balance_milli(repo, item, limit.name, now) == 900_000
+        assert int(item[f"b_{limit.name}_tc"]["N"]) == 100_000
+
+        # Spend the entire restored balance without a read or a failed prediction.
+        calls.clear()
+        with self._recording(limiter, client, calls):
+            async with limiter.acquire(entity_id, self.RESOURCE, consume={limit.name: 900}):
+                pass
+        assert calls == [("update_item", None)]
+        assert balance_milli(repo, await self._item(repo, entity_id), limit.name, now) == 0
+
+    @pytest.mark.asyncio(loop_scope="class")
+    @pytest.mark.rust_calls(acquire=4)
+    async def test_scheduled_rate_clamps_then_resumes_single_writes(
+        self, fill_repo: Repository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cached full-rate image must expire exactly when the half-rate minute begins."""
+        repo = fill_repo
+        entity_id = "fi-scheduled-rate"
+        hour = (int(time.time()) // 3600 + 1) * 3_600_000
+        now = hour + 59_999
+        monkeypatch.setattr(repo, "_now_ms", lambda: now)
+        limit = self.RPM.with_schedule((ScheduleEntry("1 * * * *", scale=0.5),))
+        await repo.set_limits(entity_id, [limit], resource=self.RESOURCE)
+        limiter = RateLimiter(repository=repo)
+        async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 100}):
+            pass
+        assert int((await self._item(repo, entity_id))["vu"]["N"]) == hour + 60_000
+
+        now = hour + 60_000
+        async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 490}):
+            pass
+        item = await self._item(repo, entity_id)
+        assert balance_milli(repo, item, "rpm", now) == 10_000
+        assert int(item["b_rpm_cp"]["N"]) == 1_000_000
+        assert int(item["vu"]["N"]) == hour + 120_000
+
+        now += 1_200  # 10 more tokens at 500/min
+        calls: list[tuple[str, str | None]] = []
+        with self._recording(limiter, await repo._get_client(), calls):
+            async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 20}):
+                pass
+        assert calls == [("update_item", None)]
+        assert balance_milli(repo, await self._item(repo, entity_id), "rpm", now) == 0
+
+        now = hour + 120_000  # 58.8 s at half rate earns 490 before the ceiling rises.
+        async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 490}):
+            pass
+        assert balance_milli(repo, await self._item(repo, entity_id), "rpm", now) == 0
+
+    @pytest.mark.asyncio(loop_scope="class")
+    @pytest.mark.rust_calls(acquire=2, check=1)
+    async def test_scheduled_refill_and_retry_across_idle_windows(
+        self, fill_repo: Repository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A retry forecast and the eventual debit must agree across overlapping windows."""
+        from zae_limiter import RateLimitExceeded
+
+        repo = fill_repo
+        entity_id = "fi-idle-windows"
+        # 09:00 in New York in January. Keep test TTLs ahead of DynamoDB's real clock.
+        start = datetime(datetime.now(UTC).year + 1, 1, 15, 14, tzinfo=UTC)
+        now = int(start.timestamp() * 1000)
+        monkeypatch.setattr(repo, "_now_ms", lambda: now)
+        zone = "America/New_York"
+        limit = Limit.custom("rpm", 1_000, 1, 1).with_schedule(
+            (
+                ScheduleEntry(
+                    "1 9 * * *", tz=zone, capacity=200, refill_amount=3, refill_period_seconds=2
+                ),
+                ScheduleEntry("1-2 9 * * *", tz=zone, scale=0.5),
+            )
+        )
+        await repo.set_limits(entity_id, [limit], resource=self.RESOURCE)
+        limiter = RateLimiter(repository=repo)
+        async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 1_000}):
+            pass
+
+        # 60 at base, 90 under the first matching entry, 30 at half rate, 2 at base.
+        needed = {"rpm": 182}
+        check = await limiter.check_availability(entity_id, self.RESOURCE, needed=needed)
+        assert not check.allowed
+        # Python rounds an exact wait up by 1 ms. Rust returns the first admissible ms.
+        assert 182 <= check.retry_after_seconds <= 182.001
+        now += 181_999
+        with pytest.raises(RateLimitExceeded) as denied:
+            async with limiter.acquire(entity_id, self.RESOURCE, consume=needed):
+                pass
+        assert not denied.value.contended
+        assert int((await self._item(repo, entity_id))["b_rpm_tc"]["N"]) == 1_000_000
+
+        now += 1
+        async with limiter.acquire(entity_id, self.RESOURCE, consume=needed):
+            pass
+        item = await self._item(repo, entity_id)
+        assert balance_milli(repo, item, "rpm", now) == 0
+        assert int(item["b_rpm_tc"]["N"]) == 1_182_000
+
+    @pytest.mark.asyncio(loop_scope="class")
+    @pytest.mark.rust_calls(acquire=4)
+    async def test_scheduled_quota_replenishes_only_at_reset(
+        self, fill_repo: Repository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Lowering the ceiling trims a quota. Raising it cannot restore spent tokens."""
+        repo = fill_repo
+        entity_id = "fi-scheduled-quota"
+        hour = (int(time.time()) // 3600 + 1) * 3_600_000
+        now = hour
+        monkeypatch.setattr(repo, "_now_ms", lambda: now)
+        quota = Limit.quota("q", 100, cron="2 * * * *").with_schedule(
+            (ScheduleEntry("1-2 * * * *", capacity=50),)
+        )
+        await repo.set_limits(entity_id, [quota], resource=self.RESOURCE)
+        limiter = RateLimiter(repository=repo)
+        # Minute 1 clamps to 50, minute 2 resets to 50, minute 3 only lifts the ceiling.
+        for minute, debit, remaining in [(0, 10, 90), (1, 20, 30), (2, 10, 40), (3, 10, 30)]:
+            now = hour + minute * 60_000
+            async with limiter.acquire(entity_id, self.RESOURCE, consume={"q": debit}):
+                pass
+            item = await self._item(repo, entity_id)
+            assert int(item["b_q_tk"]["N"]) == remaining * 1_000, minute
+            assert int(item["b_q_cp"]["N"]) == 100_000
+
+    @pytest.mark.asyncio(loop_scope="class")
+    @pytest.mark.rust_calls(raise_shards=1)
     async def test_a_raise_from_one_to_two_conserves_the_balance(self, fill_repo, monkeypatch):
         """Shard 0 keeps its new share, shard 1 holds the rest: not a milli
         token minted or lost (ADR-156)."""
@@ -1395,6 +1555,27 @@ class TestE2EAWSFillInstants:
         assert balances == [500_000, 200_000]  # min(b, C/2) stays, the rest moves
         assert all(int(item["shard_count"]["N"]) == 2 for item in items)
         assert all(schema.BUCKET_FIELD_RAISE not in item for item in items)
+
+    @pytest.mark.asyncio(loop_scope="class")
+    @pytest.mark.rust_calls(raise_shards=2, rollback=1)
+    async def test_rollback_after_a_raise_restores_the_balance(self, fill_repo, monkeypatch):
+        """A refund may have to reach two new shards in the same transaction."""
+        repo = fill_repo
+        entity_id = "fi-rollback"
+        now = int(time.time() * 1000)
+        monkeypatch.setattr(repo, "_now_ms", lambda: now)
+        await repo.set_limits(entity_id, [self.RPM], resource=self.RESOURCE)
+        limiter = RateLimiter(repository=repo)
+        async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 100}):
+            pass
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire(entity_id, self.RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards(entity_id, self.RESOURCE, 1) == 2
+                assert await repo.raise_shards(entity_id, self.RESOURCE, 2) == 4
+                raise RuntimeError("abort")
+        items = [await self._item(repo, entity_id, shard) for shard in range(4)]
+        assert sum(balance_milli(repo, item, "rpm", now) for item in items) == 900_000
+        assert [int(item["b_rpm_tc"]["N"]) for item in items] == [100_000, 0, 0, 0]
 
     async def _over_shard(self, repo: Repository, entity_id: str, count: int) -> None:
         """Store ``entity_id``'s one-shard bucket as a pre-#745 aggregator left it:
@@ -1462,16 +1643,15 @@ class TestE2EAWSFillInstants:
             params["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
     @pytest.mark.asyncio(loop_scope="class")
+    @pytest.mark.rust_calls(collapse_shards=1)
     async def test_a_collapse_under_a_running_client_keeps_every_token(
         self, fill_repo, unique_name_class
     ):
         """2048 shards to one while a client that cached 2048 keeps spending (ADR-157, #747).
 
-        Only real DynamoDB shows the conditional deletes returning the image
-        they removed, the guarded creates racing them, and how long the drain
-        takes: the window in which a client can spend a shard's refill beside
-        shard 0's. The limit refills one token an hour, so every token is
-        accounted for: held before, less spent meanwhile, is held after.
+        Race cached admissions against the transactions that retire the old
+        shards and transfer their balances. With one token of refill an hour,
+        the final balance must account for every successful admission.
         """
         from tests.fixtures.balances import balance_milli
         from zae_limiter import RateLimitExceeded, schema

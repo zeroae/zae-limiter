@@ -30,12 +30,25 @@ that bucket, only when it reads a newer generation, and ignores the count of an 
 an equal generation the count stays monotonic as before. A shard N>0 is created, by a client or an aggregator clone, only in a transaction that
 checks shard 0 still holds a count above N at the generation the creator knows; otherwise the
 client re-reads shard 0, takes its count and generation, and re-plans. A shard 0 created beside
-existing shards inherits their generation. `Repository.collapse_shards` lowers a bucket to one
-shard: it flips shard 0 to count 1 at a newer generation with its dripping balances
-re-expressed and every quota reset as an operator reset (ADR-149), deletes each other shard
-unless it already carries the new generation, and adds each deleted image's dripping balances,
-evaluated at the instant that shard was orphaned, to shard 0 as exact returns (ADR-155). A
-debt a deleted shard still owes is debited from shard 0.
+existing shards inherits their generation.
+
+An admission or refund on a warm shard checks its generation in the same conditional
+write that moves the balance. If a sibling disagrees, the client refreshes shard zero.
+A persistent disagreement results in contention. An old item without `sgen` has generation zero.
+
+A write to a sibling cannot check the root in the same `UpdateItem`. Before publishing the
+lower width, a collapse must therefore close or delete all retired slots. Python closes them
+with the reserved marker `rx = 9223372036854775807`. Rust deletes them in the flip transaction
+at ordinary widths and uses the same marker for oversized buckets. The first transaction
+checks empty slots and, when several transactions are required, closes shard zero to new
+creates. The final transaction opens shard zero at width one. It records the previous
+generation in `collapsed_from` so an outstanding rate refund can follow a known collapse.
+Quotas reset as in ADR-149.
+
+Each drain transaction transfers the signed balances of its source images to shard zero
+and deletes those same images. Retrying after a lost reply cannot transfer them twice.
+For legacy widths above 32, `drain_count` and `drain_at` preserve the width and flip instant
+until the drain completes. Both implementations can resume this protocol.
 
 ## Consequences
 
@@ -50,10 +63,11 @@ debt a deleted shard still owes is debited from shard 0.
   tell "my count is from an older bucket" from "siblings exist".
 
 **Negative:**
-- From the flip until a shard is deleted, a client that has not read shard 0 yet can spend that
-  shard's refill while shard 0 earns at the full rate: up to the limit's refill over that time
-  beyond ADR-153's bound. 2048 shards took
-  about 5.5 s on AWS (at most 9% of a minute's refill, once); a stopped drain leaves it open until the re-run.
+- Collapse takes extra reads and transactional writes. Closed slots can return contention
+  during preparation. Their markers never expire, so an interrupted operation must be resumed
+  by calling `collapse_shards` again.
+- A previous release or a manual change that lowers only the root count leaves cached writes
+  to siblings unchecked. Every writer that performs a collapse must use the new protocol.
 - A quota loses its held balance and starts a new period at one shard: up to one extra
   allowance in the period of the collapse, audited (ADR-149). The balance on a drained quota
   shard is not folded.
@@ -84,8 +98,9 @@ Rejected for this release because the grant bookkeeping (`gc`, coverage, windows
 the most intricate in the library, and the reset the operator already accepts in the runbook
 is simpler to verify than a new set of moves.
 
-### Fence shard 0 with the raise marker during the flip
-Rejected because the flip reads only shard 0 and the generation check already blocks creates once it lands, so the marker would only add contended 429s.
+### Fence only shard 0
+A cached writer can still debit a sibling until it is deleted. Closing each sibling prevents
+a second source of refill while keeping a warm admission at one conditional write.
 
 ### Make shard 0's `shard_count` writable only through a fenced operator write
 Rejected because it does not reach running clients, which never read shard 0 to learn the count.

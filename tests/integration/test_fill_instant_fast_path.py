@@ -37,6 +37,7 @@ async def _fi(repo, entity_id: str) -> int:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.rust_calls(acquire=4)
 class TestFillInstantWrites:
     async def test_both_writes_and_a_retry(self, localstack_limiter, unique_name):
         entity_id = f"fill-{unique_name}"
@@ -52,19 +53,17 @@ class TestFillInstantWrites:
         z = await _fi(repo, entity_id)
         assert z == fi.stamp(T0, PARAMS) + fi.span(2_000, PARAMS)
 
-        # An hour idle: the image shows not full, the item is full. The
-        # not-full write fails, and the full write chosen from its ALL_OLD
-        # lands with the same stamp.
-        clock["now"] = T0 + 3_600_000
-        fill_key = (repo._namespace_id, entity_id, RESOURCE, 0)
-        repo._fill_images.store(
-            fill_key,
-            {
-                **repo._fill_images.get(fill_key).item,
-                bucket_attr(RPM.name, BUCKET_FIELD_FI): {
-                    "N": str(fi.stamp(clock["now"], PARAMS) + 1)
-                },
-            },
+        # Another writer returned the debit. Both clients still predict a
+        # not-full write from their own cache. Its ALL_OLD selects the full
+        # write with the same stamp, regardless of the cache implementation.
+        clock["now"] = T0 + 100
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key=_key(repo, entity_id),
+            UpdateExpression="SET #fi = :full",
+            ExpressionAttributeNames={"#fi": bucket_attr(RPM.name, BUCKET_FIELD_FI)},
+            ExpressionAttributeValues={":full": {"N": str(fi.stamp(T0, PARAMS))}},
         )
         async with localstack_limiter.acquire(entity_id, RESOURCE, consume={RPM.name: 3}):
             pass

@@ -57,8 +57,10 @@ from .schema import (
     calculate_ttl,
     decode_stamp,
     explicit_schedule_overrides,
+    generation_pin,
     parse_bucket_pk,
     raise_deadline,
+    raise_guard,
 )
 
 # TransactionConflict retry constants (Issue #332)
@@ -350,6 +352,7 @@ def credit_ceiling(
             sched_raw=None,
             quota=quota,
             quota_period=period,
+            generation=state.stored_generation,
         )
     return CreditCeiling(
         ceiling_milli=int(state.ceiling_milli(now_ms)),
@@ -359,6 +362,7 @@ def credit_ceiling(
         topped_up_milli=limit_image.topped_up_milli,
         quota=quota,
         quota_period=period,
+        generation=state.stored_generation,
     )
 
 
@@ -417,7 +421,12 @@ async def write_credit(
     """
     if not tokens:
         item = repository.build_composite_adjust(
-            entity_id=entity_id, resource=resource, deltas=deltas, shard_id=shard_id, tokens=False
+            entity_id=entity_id,
+            resource=resource,
+            deltas=deltas,
+            shard_id=shard_id,
+            ceilings=ceilings,
+            tokens=False,
         )
         if item:
             await _write_unless_gone(repository, item, resource)
@@ -502,6 +511,7 @@ async def _write_trimmed(
             entity_id=entity_id,
             resource=resource,
             deltas={name: delta for name, delta in deltas.items() if name not in guarded},
+            ceilings={name: c for name, c in ceilings.items() if name not in guarded},
             shard_id=shard_id,
             trim=True,
             **shape,
@@ -1699,6 +1709,8 @@ class Lease:
             self._initial_committed = True
             return
 
+        await _pin_admission_generations(repo, list(groups.items()), items, self.entries, now_ms)
+
         # ADR-145 moves: each donor debit rides in this same transaction (I5),
         # appended after every bucket item so the per-index cancellation
         # reasons below still line up with `groups`. A donor is a sibling
@@ -1986,6 +1998,9 @@ class Lease:
                     now_ms,
                     retry_items,
                 )
+                await _pin_admission_generations(
+                    repo, retry_groups, retry_items, self.entries, now_ms
+                )
                 try:
                     retry_attrs = await _transact_retrying_conflict(
                         repo, retry_items + retry_checks + retry_shard_guards
@@ -2113,6 +2128,9 @@ class Lease:
                 entry._image = entry._period_image = credit_images[key]
             elif key in period_images:
                 entry._period_image = period_images[key]
+            if entry._period_image is not None:
+                # A create learns its generation from the Put that landed.
+                entry.state.stored_generation = entry._period_image.generation
 
         # The lease is committed before the repair and the fan-out run:
         # nothing either does (both swallow their own failures) can leave it
@@ -2614,9 +2632,22 @@ class Lease:
             ret: tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int],
         ) -> Exception | None:
             entity_id, resource, shard_id, credits, xi, count = ret
+            reserved = {
+                entry.limit.name: entry._initial_consumed * 1000
+                for entry in self.entries
+                if (entry.entity_id, entry.resource, entry._shard_id)
+                == (entity_id, resource, shard_id)
+                and entry.limit.name in credits
+            }
             try:
                 await repo.return_fill_instants(
-                    entity_id, resource, shard_id, credits, expressed_ms=xi, shard_count=count
+                    entity_id,
+                    resource,
+                    shard_id,
+                    credits,
+                    expressed_ms=xi,
+                    shard_count=count,
+                    reserved=reserved,
                 )
             except Exception as exc:
                 return exc
@@ -2700,6 +2731,7 @@ def credit_image(states: Iterable[BucketState], rf: int | None = None) -> Credit
         return None
     return CreditImage(
         shard_count=first.shard_count,
+        generation=first.stored_generation,
         vu=first.stored_vu_ms,
         item_sched=item_sched,
         rf=rf if rf is not None else first.last_refill_ms,
@@ -2751,6 +2783,7 @@ def credit_image_from_item(item: Any) -> CreditImage | None:
         )
     return CreditImage(
         shard_count=num("shard_count") or 1,
+        generation=num(BUCKET_FIELD_SGEN) or 0,
         vu=num(BUCKET_FIELD_VU),
         item_sched=(
             text(BUCKET_FIELD_SCHED),
@@ -2806,6 +2839,7 @@ def _written_image(
         )
     return CreditImage(
         shard_count=base.shard_count,
+        generation=base.generation,
         vu=vu,
         item_sched=(sched, rsched, seeded_tz or tz),
         rf=rf,
@@ -3494,6 +3528,54 @@ def _meta_checks(
         repo.build_owner_check(entity_id, exists=exists, pgen=pgen, pinc=pinc)
         for entity_id, (exists, pgen, pinc) in read.items()
     ]
+
+
+async def _pin_admission_generations(
+    repo: Any,
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    items: list[dict[str, Any]],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Guard slow-path updates and consumption-only retries on the same image.
+
+    Existing siblings must agree with the root generation we learned. A
+    different generation requires one authoritative refresh before writing.
+    New slots already have a separate create guard on the root.
+    """
+    known = getattr(repo, "_bucket_generations", None)
+    if not isinstance(known, dict):
+        return
+    for ((entity, resource, shard), group), item in zip(groups, items, strict=True):
+        if "Update" not in item:
+            continue
+        update = item["Update"]
+        names = update.setdefault("ExpressionAttributeNames", {})
+        if "#sg" in names:
+            continue  # a retry can reuse a previously guarded update
+        key = (repo._namespace_id, entity, resource)
+        generation = next(
+            (e.state.stored_generation for e in group if e.state.stored_generation is not None),
+            None,
+        )
+        if generation is None:
+            if not shard:
+                continue  # a lost create: there was no original image
+            generation = known.get(key, 0)
+        if shard and known.get(key) != generation:
+            width = await repo.refresh_bucket_generation(entity, resource)
+            if width <= shard:
+                raise _shard_guard_lost(entries, now_ms)
+            if known.get(key) != generation:
+                raise _contention_rejection(entries, now_ms)
+        values = update.setdefault("ExpressionAttributeValues", {})
+        pin = generation_pin(generation, names, values)
+        if "#rx" not in names:
+            guard, aliases, bounds = raise_guard(now_ms)
+            names.update(aliases)
+            values.update(bounds)
+            pin = f"{pin} AND {guard}"
+        update["ConditionExpression"] = f"({update['ConditionExpression']}) AND {pin}"
 
 
 def _shard_guards(

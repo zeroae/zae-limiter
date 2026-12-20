@@ -918,7 +918,9 @@ class TestCompositeBuilders:
         assert_expression_safe(plan.update)
         # Only a fill instant and a conversion are dripping; both quotas reset.
         assert "ADD" in plan.update["UpdateExpression"]
-        assert_expression_safe(shard_lower.drain_delete("t", "ns", "user-1", "api", 3, 9, 2_000))
+        assert_expression_safe(
+            shard_lower.drain_delete("t", {**item, "PK": {"S": "p"}, "SK": {"S": "s"}}, 9, 2_000)
+        )
 
         bare = {"shard_count": n(2), "b_wcu_cp": n(1), "b_wcu_ra": n(1), "b_wcu_rp": n(1)}
         bare["b_wcu_tk"] = n(1)

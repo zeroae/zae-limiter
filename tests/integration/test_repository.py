@@ -759,6 +759,7 @@ class TestEntityConfigRegistry:
         assert count == 1, "Registry should have count=1, not 2"
 
 
+@pytest.mark.rust_calls(speculative_consume=1)
 class TestSpeculativeConsume:
     """Integration tests for speculative_consume() against real DynamoDB.
 

@@ -108,7 +108,14 @@ from .sync_repository_protocol import SyncRepositoryProtocol
 try:
     from ._version import __version__
 except ImportError:
-    __version__ = "0.0.0+unknown"
+    # Maturin supplies the version in the wheel metadata, without Hatch's generated file.
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as _distribution_version
+
+    try:
+        __version__ = _distribution_version("zae-limiter")
+    except PackageNotFoundError:
+        __version__ = "0.0.0+unknown"
 
 __all__ = [
     # Version

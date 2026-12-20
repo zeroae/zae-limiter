@@ -101,6 +101,10 @@ zae-limiter = "zae_limiter.cli:cli"
 [tool.hatch.version]
 source = "vcs"
 
+[tool.hatch.version.raw-options]
+# The Rust crate has its own crate-v* tags.
+git_describe_command = "git describe --dirty --tags --long --match v[0-9]*"
+
 [tool.hatch.build.hooks.vcs]
 version-file = "src/zae_limiter/_version.py"
 
@@ -124,6 +128,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-v --tb=short -n auto --dist loadscope --import-mode=importlib --benchmark-disable"
 markers = [
+    "rust_calls: minimum native operations in the test body when tests.fixtures.native is loaded",
     "integration: marks tests as integration tests (require Docker or AWS)",
     "benchmark: marks tests as performance benchmarks",
     "aws: marks tests as real AWS tests (require --run-aws flag)",
@@ -198,3 +203,11 @@ omit = [
     "*/sync_*.py",
 ]
 
+# The default source install and pure Python distribution still use Hatch.
+# `maturin build` produces the mixed wheel, with the same public Python package.
+[tool.maturin]
+manifest-path = "crates/python/Cargo.toml"
+module-name = "zae_limiter._native"
+python-source = "src"
+python-packages = ["zae_limiter", "zae_limiter_aggregator", "zae_limiter_provisioner"]
+exclude = ["src/zae_limiter/_version.py", "**/__pycache__/**", "**/*.pyc"]

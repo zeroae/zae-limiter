@@ -106,7 +106,8 @@ def marker_write(deadline_ms: int, now_ms: int) -> dict[str, Any]:
     return {
         "UpdateExpression": "SET #rx = :rxd",
         "ConditionExpression": (
-            "attribute_exists(PK) AND (attribute_not_exists(#rx) OR #rx <= :rxt)"
+            "attribute_exists(PK) AND attribute_not_exists(drain_count)"
+            " AND (attribute_not_exists(#rx) OR #rx <= :rxt)"
         ),
         "ExpressionAttributeNames": {"#rx": schema.BUCKET_FIELD_RAISE},
         "ExpressionAttributeValues": {":rxd": _n(deadline_ms), ":rxt": _n(now_ms)},
@@ -379,6 +380,9 @@ def plan_raise(
         stored_count(existing[0]) if 0 in existing else max(map(stored_count, existing.values()))
     )
     if reference != old_count:
+        return None
+    # A raise must not split an orphan into the current generation.
+    if len({_number(item, schema.BUCKET_FIELD_SGEN) or 0 for item in existing.values()}) != 1:
         return None
     owners = {
         (
