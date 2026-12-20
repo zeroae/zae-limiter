@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797377010420,
+  "lastUpdate": 1797741510891,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -41722,6 +41722,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.008104301100093221",
             "extra": "mean: 1.0539094558000044 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "807cb6485282e906148f222267151d59df066cbd",
+          "message": "🔧 chore(claude): name the plugin marketplace zeroae (#855)\n\n## Summary\n\n[zeroae/skills#66](https://github.com/zeroae/skills/pull/66) renames the Claude Code marketplace from `zeroae.com` to `zeroae`. Sessions here now ask for `dynamodb@zeroae`, the plugin's name after that rename.\n\n```diff\n-    \"dynamodb@zeroae.com\": true\n+    \"dynamodb@zeroae\": true\n```\n\n## Evidence\n\n- In a throwaway Claude Code config folder, with the renamed marketplace added from a checkout of zeroae/skills#66: `claude plugin install dynamodb@zeroae` installs and enables the plugin.\n- Not run: a session in this repo with these settings.\n\n## Merge Danger\n\n**Door:** two-way\n\n**Blast Radius:** sessions\n\nMerge only after zeroae/skills#66. Before it, no marketplace is named `zeroae`, and sessions here lose the plugin. After both, a machine that still has the marketplace as `zeroae.com` has to remove it, add `zeroae/skills` again and reinstall.\n\n## Tracking\n\n- Milestone: none\n- Spec: none\n- Ticket: none\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T23:29:55-05:00",
+          "tree_id": "b4d8bec6e6e70edca96ed97f17acee670806d059",
+          "url": "https://github.com/zeroae/zae-limiter/commit/807cb6485282e906148f222267151d59df066cbd"
+        },
+        "date": 1797741509704,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 34.433934981754824,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0050401776301249755",
+            "extra": "mean: 29.041118899999674 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 22.359032135691482,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011144028584923832",
+            "extra": "mean: 44.72465507143803 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 51.46220089413962,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004370991056316216",
+            "extra": "mean: 19.431737909092753 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 55.536154523134,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0040176138088473074",
+            "extra": "mean: 18.006288130436587 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 31.203012859502156,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005457990411378628",
+            "extra": "mean: 32.04818728571825 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 121.2049228263298,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000986572266400236",
+            "extra": "mean: 8.250489969230575 msec\nrounds: 65"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 38.80835196993678,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003826553893206534",
+            "extra": "mean: 25.767649210527118 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 33.535718215692576,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004599697191114566",
+            "extra": "mean: 29.81895284210922 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 38.98520327265546,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0033450130823716984",
+            "extra": "mean: 25.650757622223512 msec\nrounds: 45"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 41.07590234232739,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005311201702749315",
+            "extra": "mean: 24.345174250001378 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 43.96731110121403,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002488204379799655",
+            "extra": "mean: 22.74417004255664 msec\nrounds: 47"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 38.526849429144846,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00455088777302463",
+            "extra": "mean: 25.955924629630335 msec\nrounds: 27"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 43.179598302860214,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0030423439675476564",
+            "extra": "mean: 23.15908529268926 msec\nrounds: 41"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9360809368443725,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010337687920064106",
+            "extra": "mean: 516.5073324000105 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9403937002235532,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0013861957022234625",
+            "extra": "mean: 515.3593314000091 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9576933560490083,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0021708225765770285",
+            "extra": "mean: 1.0441755638000132 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9339340766654238,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003381680909733165",
+            "extra": "mean: 1.0707393862000003 sec\nrounds: 5"
           }
         ]
       }
