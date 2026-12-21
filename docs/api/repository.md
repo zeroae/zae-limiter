@@ -122,6 +122,12 @@ Implement this protocol to use a different storage backend (e.g., for testing).
       (`SET vu = 0` on DynamoDB).
     - `pin`: the item's (`shard_count`, `vu`, item-level schedule strings) as the
       ceiling saw them, held beside the ceilings.
+    - `CreditCeiling.generation`: the bucket generation the debit was made in
+      (ADR-157), or `None` for none. When set, fail the write unless the item
+      still carries that generation (`sgen`; an item with none is generation 0),
+      in the first write, the `trim=True` one and a `tokens=False` one alike. A
+      credit onto an item that replaced the debit's bucket hands back tokens
+      the replacement never lent.
 
     **`build_composite_normal(read_tokens=...)`**: limit name → the `tk` the
     slow pass read (millitokens). For every limit whose refill delta is

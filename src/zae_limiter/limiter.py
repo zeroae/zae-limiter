@@ -2262,6 +2262,10 @@ class RateLimiter:
             retry = await self._repository.speculative_consume(
                 entity_id, resource, consume, ttl_seconds, shard_id=new_shard, now_ms=now_ms
             )
+            # The shard the answer is about: a sibling a collapse retired sends
+            # the write to shard 0 instead (#858).
+            new_shard = retry.shard_id
+            tried_shards.add(new_shard)
             if retry.success and retry.cascade and retry.parent_id:
                 # This shard's own stamp says the resource cascades (ADR-146):
                 # shards of one (entity, resource) can disagree while a policy

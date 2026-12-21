@@ -57,6 +57,7 @@ from .schema import (
     calculate_ttl,
     decode_stamp,
     explicit_schedule_overrides,
+    generation_pin,
     parse_bucket_pk,
     raise_deadline,
 )
@@ -319,6 +320,9 @@ def credit_ceiling(
     credit is dropped too. An operator reset (ADR-149) crosses no edge, so it
     also pins the reset count ``b_{name}_rn`` from the newest view.
 
+    Every credit also carries the bucket generation its state was read at
+    (ADR-157, #858), so it never lands on an item that replaced the debit's.
+
     The one place the ceiling and its pins are decided, with
     ``Repository._credit_limit_terms`` the one place they become condition
     terms: a new input to the ceiling extends both, as a quota's top-up
@@ -350,6 +354,7 @@ def credit_ceiling(
             sched_raw=None,
             quota=quota,
             quota_period=period,
+            generation=state.stored_generation,
         )
     return CreditCeiling(
         ceiling_milli=int(state.ceiling_milli(now_ms)),
@@ -359,6 +364,7 @@ def credit_ceiling(
         topped_up_milli=limit_image.topped_up_milli,
         quota=quota,
         quota_period=period,
+        generation=state.stored_generation,
     )
 
 
@@ -411,13 +417,21 @@ async def write_credit(
 
     ``tokens=False`` is a bypassed item's adjustment (#311): it writes ``tc``
     only, so there is no balance to bound and no ceiling or period applies —
-    a counter credit can admit nothing (review D6). ``counter=False`` is the
+    a counter credit can admit nothing (review D6). It is still pinned on the
+    bucket generation its ceilings carry (#858), like every credit here: a
+    failed pin reads as "the bucket is gone". ``counter=False`` is the
     opposite, ``tk`` only: the bypass refund (#311), whose consumption stays
     counted; its credit trims itself like any other.
     """
     if not tokens:
         item = repository.build_composite_adjust(
-            entity_id=entity_id, resource=resource, deltas=deltas, shard_id=shard_id, tokens=False
+            entity_id=entity_id,
+            resource=resource,
+            deltas=deltas,
+            shard_id=shard_id,
+            # Only for the generation each credit is pinned on (#858).
+            ceilings=ceilings,
+            tokens=False,
         )
         if item:
             await _write_unless_gone(repository, item, resource)
@@ -503,6 +517,8 @@ async def _write_trimmed(
             resource=resource,
             deltas={name: delta for name, delta in deltas.items() if name not in guarded},
             shard_id=shard_id,
+            # Still pinned on the bucket generation (#858).
+            ceilings={name: c for name, c in ceilings.items() if name not in guarded},
             trim=True,
             **shape,
         )
@@ -1710,6 +1726,9 @@ class Lease:
                 by_bucket.setdefault((entry.entity_id, entry.resource), []).append(
                     entry._donor_debit
                 )
+        # #858: every write of an existing item is pinned on the bucket
+        # generation it was planned at, so it cannot land on a replacement.
+        await _pin_admission_generations(repo, list(groups.items()), items, self.entries, now_ms)
         donor_items: list[dict[str, Any]] = []
         for (entity_id, resource), debits in by_bucket.items():
             donor_items += repo.build_quota_donor_debits(entity_id, resource, debits)
@@ -1986,6 +2005,9 @@ class Lease:
                     now_ms,
                     retry_items,
                 )
+                await _pin_admission_generations(
+                    repo, retry_groups, retry_items, self.entries, now_ms
+                )
                 try:
                     retry_attrs = await _transact_retrying_conflict(
                         repo, retry_items + retry_checks + retry_shard_guards
@@ -2048,6 +2070,11 @@ class Lease:
                         ):
                             # A raise took the item between the read and the
                             # retry (ADR-156): refused, nothing debited.
+                            raise _contention_rejection(self.entries, now_ms) from retry_exc
+                        if _generation_moved(retry_exc, retry_groups, retry_items):
+                            # The bucket was replaced between the read and the
+                            # retry (#858): its balance is another bucket's,
+                            # and nothing was debited.
                             raise _contention_rejection(self.entries, now_ms) from retry_exc
                         if _still_unseeded(
                             retry_unseeded, images, bool(retry_maybe_missing)
@@ -2113,6 +2140,11 @@ class Lease:
                 entry._image = entry._period_image = credit_images[key]
             elif key in period_images:
                 entry._period_image = period_images[key]
+            if entry.state.stored_generation is None and entry._period_image is not None:
+                # A state not read off an item (a create, or a lost create's
+                # retry on the winner's item) takes the generation of the item
+                # the write left, which every refund is pinned on (#858).
+                entry.state.stored_generation = entry._period_image.generation
 
         # The lease is committed before the repair and the fan-out run:
         # nothing either does (both swallow their own failures) can leave it
@@ -2700,6 +2732,7 @@ def credit_image(states: Iterable[BucketState], rf: int | None = None) -> Credit
         return None
     return CreditImage(
         shard_count=first.shard_count,
+        generation=first.stored_generation or 0,
         vu=first.stored_vu_ms,
         item_sched=item_sched,
         rf=rf if rf is not None else first.last_refill_ms,
@@ -2751,6 +2784,7 @@ def credit_image_from_item(item: Any) -> CreditImage | None:
         )
     return CreditImage(
         shard_count=num("shard_count") or 1,
+        generation=num(BUCKET_FIELD_SGEN) or 0,
         vu=num(BUCKET_FIELD_VU),
         item_sched=(
             text(BUCKET_FIELD_SCHED),
@@ -2806,6 +2840,7 @@ def _written_image(
         )
     return CreditImage(
         shard_count=base.shard_count,
+        generation=base.generation,
         vu=vu,
         item_sched=(sched, rsched, seeded_tz or tz),
         rf=rf,
@@ -3570,6 +3605,74 @@ async def _merged_guard_lost(repo: Any, merged: dict[tuple[str, str], tuple[int,
         generation = repo._bucket_generations.get((repo._namespace_id, entity_id, resource), 0)
         lost = lost or count <= shard_id or generation != known
     return lost
+
+
+async def _pin_admission_generations(
+    repo: "RepositoryProtocol",
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    items: list[dict[str, Any]],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Pin every ``Update`` of an admission on the bucket generation it was planned at (#858).
+
+    The generation is the one the pass read off the item; a lost create's
+    retry on a sibling, which read no item, takes the one this process knows.
+    A create (``Put``) is left to its own guards. A sibling (shard N>0) whose
+    generation is not the one this process knows for the bucket is checked
+    against shard 0 first (one strongly consistent read): shard 0 no longer
+    counting it is a lost shard guard (the caller re-plans), and one that
+    still disagrees is contention. Nothing is written in either case.
+    A repository without ``_bucket_generations`` pins nothing.
+    """
+    known = getattr(repo, "_bucket_generations", None)
+    if not isinstance(known, dict):
+        return
+    pinning: Any = repo
+    for ((entity_id, resource, shard_id), group), item in zip(groups, items, strict=True):
+        if "Update" not in item:
+            continue
+        update = item["Update"]
+        names = update.setdefault("ExpressionAttributeNames", {})
+        if "#sg" in names:
+            continue  # a retry re-sends an item it pinned already
+        key = (pinning._namespace_id, entity_id, resource)
+        generation = next(
+            (e.state.stored_generation for e in group if e.state.stored_generation is not None),
+            None,
+        )
+        if generation is None:
+            if not shard_id:
+                continue  # a lost create of shard 0: nothing was read to compare
+            generation = known.get(key, 0)
+        if shard_id and known.get(key, 0) != generation:
+            count = await pinning.refresh_bucket_generation(entity_id, resource)
+            if count <= shard_id:
+                raise _shard_guard_lost(entries, now_ms)
+            if known.get(key, 0) != generation:
+                raise _contention_rejection(entries, now_ms)
+        values = update.setdefault("ExpressionAttributeValues", {})
+        pin = generation_pin(generation, names, values)
+        update["ConditionExpression"] = f"({update['ConditionExpression']}) AND {pin}"
+
+
+def _generation_moved(
+    exc: Exception,
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    items: list[dict[str, Any]],
+) -> bool:
+    """Whether a failed item's image shows another bucket generation than its pin (#858)."""
+    images = _retry_failure_images(exc, [key for key, _group in groups])
+    for (key, _group), item in zip(groups, items, strict=True):
+        image = images.get(key)
+        if image is None or not isinstance(item, dict):
+            continue
+        pinned = item.get("Update", {}).get("ExpressionAttributeValues", {}).get(":sg")
+        if pinned is None:
+            continue
+        if image.get(BUCKET_FIELD_SGEN, {}).get("N", "0") != pinned["N"]:
+            return True
+    return False
 
 
 def _shard_guard_lost(entries: list[LeaseEntry], now_ms: int) -> "ShardGuardLostError":

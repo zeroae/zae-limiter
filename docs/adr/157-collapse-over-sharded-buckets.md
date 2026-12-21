@@ -2,7 +2,7 @@
 
 **Status:** Proposed
 **Date:** 2026-12-14
-**Issue:** Refs [#747](https://github.com/zeroae/zae-limiter/issues/747)
+**Issue:** Refs [#747](https://github.com/zeroae/zae-limiter/issues/747), [#858](https://github.com/zeroae/zae-limiter/issues/858)
 **Amends:** [ADR-156](156-dripping-shard-raises.md) (a raise requires shard 0 to still store the count it raises from, pinned on the generation)
 **Related:** [ADR-133](133-client-shard-creation.md), [ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-149](149-reset-and-top-up.md), [ADR-150](150-move-entity-to-new-parent.md), [ADR-153](153-admission-contract-for-dripping-limits.md), [ADR-155](155-fill-instant-writers.md)
 **Design:** [Collapse plan](../plans/2026-12-14-collapse-over-sharded-buckets-plan.md)
@@ -37,6 +37,23 @@ unless it already carries the new generation, and adds each deleted image's drip
 evaluated at the instant that shard was orphaned, to shard 0 as exact returns (ADR-155). A
 debt a deleted shard still owes is debited from shard 0.
 
+Each write an acquire or its lease makes to an existing bucket item is conditioned on the
+generation of the item it was planned against, as one more term of that same write (#858):
+the fast path's writes, the slow path's commit and its consumption-only retry, a lease's
+refund (rollback, release, negative adjustment, and a bypassed lease's counter credit) and
+the debit of a soft limit after admission. A first write to shard 0, planned against no
+image, carries no such term, since shard 0 is the item that defines the generation; a first
+write to a sibling carries the generation the client knows. A refund that finds another
+generation at its key is dropped: that item replaced
+the bucket the debit was made on and never lent the tokens. The one generation change a rate
+limit's refund follows is a collapse of its own bucket: the flip records the generation it
+replaced on shard 0 (`collapsed_from`), and shard 0 still holds the debit. Only shard 0 says
+which generation a bucket is in. A shard N>0 carrying any other generation than the one the
+client knows is not written and teaches the client nothing: the client reads shard 0 again,
+sends the request to that shard if the two now agree, or to shard 0 if the bucket is down to
+one shard, and otherwise answers the contended 429. An item with no `sgen`, written before
+v0.19.0, counts as generation 0.
+
 ## Consequences
 
 **Positive:**
@@ -48,6 +65,9 @@ debt a deleted shard still owes is debited from shard 0.
   withheld, and a re-run folds them without the refill shard 0 has earned since.
 - The generation is also what a later fix for swept shards coming back empty (#848) needs to
   tell "my count is from an older bucket" from "siblings exist".
+- What a client holds about one bucket never lands on the item that replaced it at the same
+  key. Before the check, a lease rolled back after its entity was deleted and created again
+  credited the new bucket: 1400 tokens spendable against 1000.
 
 **Negative:**
 - From the flip until a shard is deleted, a client that has not read shard 0 yet can spend that
@@ -62,6 +82,17 @@ debt a deleted shard still owes is debited from shard 0.
 - A process running a build without the guarded create can still recreate drained shards at
   its old count; the version gate refuses new ones, and the runbook says to restart old ones.
 - Invariant 9 changes: a cached count is monotonic only within one generation.
+- The generation check costs no capacity on a warm request: it is a condition term. A client
+  whose sibling disagrees with the generation it knows pays one strongly consistent read of
+  shard 0 (1 RCU) before it retries or answers contended.
+- A refund dropped by the check is an under-admission of what it would have returned. That
+  includes a quota's refund after a collapse (the quota was reset) and any refund of a debit
+  made on a shard the collapse deleted.
+- A sibling orphaned by a collapse still carries the generation a client with the old count
+  knows, so the check does not close the window in the first Negative above.
+- A positive lease adjustment is debited from whatever bucket is at the key when it lands
+  (under-admission only), and two buckets created at one key in the same millisecond share a
+  generation and are not told apart.
 - Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
   the API/CLI parity rule.
 

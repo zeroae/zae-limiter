@@ -1048,6 +1048,7 @@ class TestLeaseRetryPath:
         state.soft_until_ms = None  # hard: no soft stamp (ADR-151)
         state.fill_instant = None  # stored as `tk` (#818)
         state.raise_until_ms = None  # no raise holds it (ADR-156)
+        state.stored_generation = None  # not read off an item (#858)
 
         entry = LeaseEntry(
             entity_id="e1",
@@ -1111,6 +1112,7 @@ class TestWriteOnEnter:
         state.stored_sched_raw = (None, None)
         state.fill_instant = None  # stored as `tk` (#818)
         state.raise_until_ms = None  # no raise holds it (ADR-156)
+        state.stored_generation = None  # not read off an item (#858)
         state.limit_name = "rpm"
         return LeaseEntry(
             entity_id=entity_id,

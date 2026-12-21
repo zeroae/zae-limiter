@@ -1812,6 +1812,8 @@ class SyncRateLimiter:
             retry = self._repository.speculative_consume(
                 entity_id, resource, consume, ttl_seconds, shard_id=new_shard, now_ms=now_ms
             )
+            new_shard = retry.shard_id
+            tried_shards.add(new_shard)
             if retry.success and retry.cascade and retry.parent_id:
                 self._compensate_speculative(
                     entity_id, resource, consume, new_shard, retry.buckets, bypassed=retry.bypassed

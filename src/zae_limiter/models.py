@@ -1340,6 +1340,11 @@ class BucketState:
     # shard count is refused, so the slow path answers contended rather than
     # write.
     raise_until_ms: int | None = None
+    # The bucket generation of the item this state was read off (ADR-157): 0
+    # for an item carrying no `sgen` (written before v0.19.0), None when the
+    # state was not read off an item. Every write that moves the balance is
+    # pinned on it (#858).
+    stored_generation: int | None = None
 
     @property
     def is_dripping_state(self) -> bool:
@@ -2441,6 +2446,11 @@ class CreditCeiling:
     quota: bool = False
     quota_period: "QuotaPeriodPin | None" = None
     topped_up_milli: int | None = None
+    # The bucket generation the debit was made in (ADR-157, #858): a credit
+    # lands only on an item still carrying it, in the first write and the
+    # trimmed one, with or without a balance (a bypassed lease's counter
+    # credit). None when the state was not read off an item: nothing is pinned.
+    generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2511,6 +2521,8 @@ class CreditImage:
     item_sched: tuple[str | None, str | None, str | None]
     rf: int
     limits: tuple[tuple[str, CreditLimitImage], ...]
+    # The item's bucket generation (ADR-157): 0 when it carries no `sgen`.
+    generation: int = 0
 
     @property
     def pin(self) -> CreditPin:

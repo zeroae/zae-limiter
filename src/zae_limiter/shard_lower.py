@@ -99,11 +99,13 @@ def plan_flip(
     full; each quota is reset (calendar: its full effective capacity,
     ``gc = 1``, ``rn`` bumped, ``tu`` dropped; session: its window ended and
     applied, ``wtc`` dropped), and ``vu = 0`` sends the next acquire through
-    one materialising pass. Pinned on everything read: ``shard_count``,
+    one materialising pass. ``collapsed_from`` records the generation the flip
+    replaced, so a refund of a debit shard 0 took before it can still land
+    (#858). Pinned on everything read: ``shard_count``,
     ``sgen``, ``xi``, ``rf``, each fill instant (or the ``tk`` a pre-v0.18
     item stores) with its ``cp`` / ``ra`` / ``rp`` / ``sched``, and a live
     raise marker (``schema.raise_guard``) cancels it. Positional tokens
-    (#634): ``#sc`` / ``:sc`` / ``:scr``, ``#sg`` / ``:sg`` / ``:sgr``,
+    (#634): ``#sc`` / ``:sc`` / ``:scr``, ``#sg`` / ``:sg`` / ``:sgr``, ``#sgo`` / ``:sgo``,
     ``#xi`` / ``:xi`` / ``:xir``, ``#rf`` / ``:rf`` / ``:rfr``, ``#vu``,
     ``#f{k}`` / ``:f{k}`` / ``:fb{k}`` and ``#c{f}{k}`` per dripping limit,
     ``#q{f}{m}`` / ``:q{f}{m}`` per quota.
@@ -119,8 +121,14 @@ def plan_flip(
         "#sg": schema.BUCKET_FIELD_SGEN,
         "#xi": schema.BUCKET_FIELD_XI,
     }
-    values: dict[str, Any] = {":sc": _n(1), ":sg": _n(new_gen), ":xi": _n(t_flip)}
-    sets = ["#sc = :sc", "#sg = :sg", "#xi = :xi"]
+    values: dict[str, Any] = {
+        ":sc": _n(1),
+        ":sg": _n(new_gen),
+        ":xi": _n(t_flip),
+        ":sgo": _n(stored_generation(item)),
+    }
+    names["#sgo"] = schema.BUCKET_FIELD_COLLAPSED_FROM
+    sets = ["#sc = :sc", "#sg = :sg", "#xi = :xi", "#sgo = :sgo"]
     removes: list[str] = []
     guard, guard_names, guard_values = schema.raise_guard(now_ms)
     names.update(guard_names)

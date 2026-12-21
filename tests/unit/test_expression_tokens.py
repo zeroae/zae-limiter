@@ -431,7 +431,8 @@ class TestCompositeBuilders:
 
     @pytest.mark.parametrize("bypassed", [False, True])
     @pytest.mark.parametrize("guards", [True, False])
-    def test_fill_write(self, bypassed: bool, guards: bool) -> None:
+    @pytest.mark.parametrize("sgen", [None, 0, 1_700_000_000_000])
+    def test_fill_write(self, bypassed: bool, guards: bool, sgen: int | None) -> None:
         """#819: ADR-154's two writes, every side, beside a quota's `tk` terms."""
         from zae_limiter import fill_instant
 
@@ -461,12 +462,15 @@ class TestCompositeBuilders:
             expressed_ms=2_000,
             shard_count=4,
             item_sched=("1h9-17s500", "UTC"),
+            sgen=sgen,
             bypassed=bypassed,
             guards=guards,
             soft_pins={"soft.a": None, "soft-b": 9_000},
         )
         assert_expression_safe(request)
         assert " BETWEEN " in request["ConditionExpression"]
+        # #858: pinned on the bucket generation of the image it was planned from.
+        assert ("#sg" in request["ExpressionAttributeNames"]) is (sgen is not None)
 
     def test_param_sync_re_expression(self) -> None:
         """#820: the parameter sync's re-expression of a fill instant (`fill_sync`)."""
@@ -539,22 +543,24 @@ class TestCompositeBuilders:
         asyncio.run(repo._reexpress_item("user-1", "api", 0, state_item, 3_000))
         assert_expression_safe(captured)
 
-    def test_fill_return(self) -> None:
-        """#819: the exact return of a fill instant (ADR-155)."""
+    @pytest.mark.parametrize("generation", [None, 0, 1_700_000_000_000])
+    def test_fill_return(self, generation: int | None) -> None:
+        """#819: the exact return of a fill instant (ADR-155), on its generation (#858)."""
+        states = [self._fill_state(DOTTED), self._fill_state(HYPHENATED)]
+        for state in states:
+            state.stored_generation = generation
         for counter in (True, False):
             request = _repo().build_fill_return(
                 "user-1",
                 "api",
                 0,
-                {
-                    DOTTED: (1_000, self._fill_state(DOTTED)),
-                    HYPHENATED: (5, self._fill_state(HYPHENATED)),
-                },
+                {DOTTED: (1_000, states[0]), HYPHENATED: (5, states[1])},
                 expressed_ms=2_000,
                 shard_count=1,
                 counter=counter,
             )
             assert_expression_safe(request)
+            assert ("#sg" in request["ExpressionAttributeNames"]) is (generation is not None)
 
     def test_normal_with_only_seeds(self) -> None:
         """No ADD clause at all when every limit written is a seed."""
@@ -827,6 +833,57 @@ class TestCompositeBuilders:
             assert_expression_safe(update)
         assert all(v.endswith("_tc") for v in tc_only["ExpressionAttributeNames"].values())
         assert all(v.endswith("_tk") for v in tk_only["ExpressionAttributeNames"].values())
+
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_credit_pinned_on_its_generation(self, generation: int) -> None:
+        """#858: a credit never lands on a bucket of another generation, `tc`-only included."""
+        deltas = {DOTTED: -1000, HYPHENATED: -2000}
+        ceilings = {
+            DOTTED: CreditCeiling(5000, 10_000, None, (None, None), generation=generation),
+            HYPHENATED: CreditCeiling(9000, 9000, 1, (None, None), generation=generation),
+        }
+        repo = _repo()
+        for kwargs in ({}, {"trim": True}, {"tokens": False}, {"counter": False}):
+            update = repo.build_composite_adjust(
+                "user-1", "api", deltas, ceilings=ceilings, **kwargs
+            )["Update"]
+            assert_expression_safe(update)
+            assert update["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
+
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_admission_pinned_on_its_generation(self, generation: int) -> None:
+        """#858: the slow path's writes, each pinned on the generation it was planned at."""
+        import asyncio
+
+        from zae_limiter.lease import LeaseEntry, _pin_admission_generations
+
+        repo = _repo()
+        state = BucketState.from_limit("user-1", "api", Limit.per_minute(DOTTED, 100), 2_000)
+        state.stored_generation = generation
+        entry = LeaseEntry(
+            entity_id="user-1",
+            resource="api",
+            limit=Limit.per_minute(DOTTED, 100),
+            state=state,
+            consumed=1,
+        )
+        items = [
+            repo.build_composite_normal(
+                "user-1",
+                "api",
+                consumed={DOTTED: 1000},
+                refill_amounts={DOTTED: 0},
+                now_ms=2_000,
+                expected_rf=1_000,
+            ),
+            repo.build_composite_retry("user-1", "api", consumed={DOTTED: 1000}),
+            repo.build_bypass_consume("user-1", "api", {DOTTED: 1000}, bypass_until_ms=9_000),
+        ]
+        groups = [(("user-1", "api", 0), [entry])] * len(items)
+        asyncio.run(_pin_admission_generations(repo, groups, items, [entry], 2_000))
+        for item in items:
+            assert_expression_safe(item["Update"])
+            assert item["Update"]["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
 
     def test_bypass_consume(self) -> None:
         update = _repo().build_bypass_consume(
@@ -1459,6 +1516,12 @@ class TestClientWritesThroughMoto:
         # An expired bypass stamp fails the enforce shape (ADR-151 decision 8).
         condition = spy.call_args.kwargs["ConditionExpression"]
         assert "(attribute_not_exists(#byp) OR #byp > :vu_now)" in condition
+        # #858: a sibling's write is pinned on the generation this process knows.
+        assert "#sg" not in spy.call_args.kwargs["ExpressionAttributeNames"]
+        with patch.object(client, "update_item", spy.forward):
+            await repo._speculative_consume_single("user-1", "api", {DOTTED: 1}, shard_id=1)
+        assert_expression_safe(spy.call_args.kwargs)
+        assert spy.call_args.kwargs["ExpressionAttributeNames"]["#sg"] == "sgen"
 
     async def test_fast_path_bypass_shape(self, limiter: RateLimiter) -> None:
         """#311: `tc` and `wcu` only, conditioned on the stamp, no `vu` guard."""
