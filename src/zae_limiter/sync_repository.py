@@ -11,6 +11,7 @@ import logging
 import random
 import re
 import secrets
+import sys
 import time
 import warnings
 from binascii import crc32
@@ -174,16 +175,20 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
 
 
 _ACCESS_DENIED = "AccessDeniedException"
+_OUTSIDE: ContextVar[tuple[BaseException, ...] | None] = ContextVar(
+    "zae_outside_errors", default=None
+)
 
 
-def _error_chain(error: BaseException, *, context: bool = True) -> Iterator[BaseException]:
-    """``error`` and every error behind it, each once.
+def _links(error: BaseException, outside: tuple[BaseException, ...]) -> Iterator[BaseException]:
+    """``error`` and every error behind it, each once, never one in ``outside``.
 
     Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
     another while a third was being handled keeps that third in
-    ``__context__`` only. Each link once, so a cycle ends. With
-    ``context=False`` only what each error was raised ``from`` is followed.
+    ``__context__`` only. What an error was raised ``from`` is read before
+    its context, and each link once, so a cycle ends.
     """
+    skip = {id(link) for link in outside}
     seen: set[int] = set()
     pending: list[BaseException] = [error]
     while pending:
@@ -192,19 +197,67 @@ def _error_chain(error: BaseException, *, context: bool = True) -> Iterator[Base
             continue
         seen.add(id(link))
         yield link
-        behind = (link.__cause__, link.__context__) if context else (link.__cause__,)
-        pending.extend(e for e in behind if e is not None)
+        for behind in (link.__context__, link.__cause__):
+            if behind is not None and id(behind) not in skip:
+                pending.append(behind)
 
 
-def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientError | None:
+def _handled_errors() -> tuple[BaseException, ...]:
+    """The error being handled right now and every error behind it, or ``()``."""
+    handled = sys.exc_info()[1]
+    return tuple(_links(handled, ())) if handled is not None else ()
+
+
+@contextmanager
+def _callers_errors_set_aside(outside: tuple[BaseException, ...] | None = None) -> Iterator[None]:
+    """Keep the caller's own errors out of what this block's errors are read as (#891).
+
+    Inside the block `_error_chain` stops at every error in ``outside``: what
+    the caller of ``acquire()`` was handling when it called (`_handled_errors`,
+    read before the limiter's first ``try``), and whatever is behind it. An
+    error raised in the block still has them as its ``__context__``; they are
+    simply not this call's.
+
+    With no argument, for an entry point that can also be called on its own
+    (``raise_shards``): what is being handled right now, unless a call further
+    out has already set its own aside, which then stands. A thread of a pool
+    starts with nothing set and nothing being handled, which is right: no
+    error raised there can pick up the caller's.
+
+    Never left set across a ``yield``: a generator's caller would run with it.
+    """
+    current = _OUTSIDE.get()
+    if outside is None:
+        if current is not None:
+            yield
+            return
+        outside = _handled_errors()
+    token = _OUTSIDE.set((current or ()) + outside)
+    try:
+        yield
+    finally:
+        _OUTSIDE.reset(token)
+
+
+def _error_chain(error: BaseException) -> Iterator[BaseException]:
+    """``error`` and every error behind it that is this call's own, each once.
+
+    `_links`, stopping at the errors the caller was handling when it called
+    in (`_callers_errors_set_aside`, #891). ``error`` itself is always read.
+    """
+    return _links(error, _OUTSIDE.get() or ())
+
+
+def _access_denied_in(exc: BaseException) -> ClientError | None:
     """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
 
     The denial may arrive wrapped: a ``RateLimiterUnavailable`` raised from
     it, or an error raised while handling it. DynamoDB reports a denied
     single-item write and a denied item inside ``TransactWriteItems`` the same
-    way, as this code, never as ``TransactionCanceledException``.
+    way, as this code, never as ``TransactionCanceledException``. One the
+    caller was handling when it called in is not this call's (#891).
     """
-    for link in _error_chain(exc, context=context):
+    for link in _error_chain(exc):
         if (
             isinstance(link, ClientError)
             and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
@@ -218,29 +271,16 @@ _is_lost_race = write_errors.is_lost_race
 _is_throttled = write_errors.is_throttled
 
 
-def _marker_denial(error: Exception) -> ClientError | None:
-    """The IAM denial behind a failed marker write, if any (#751, #887).
-
-    DynamoDB's own reply, or one behind another error: a client wrapper's own
-    error is searched whole, a reply only through what it was raised ``from``.
-    A reply's implicit context can be an error the caller of ``acquire()``
-    was handling (#891), and a throttled marker write there is no denial.
-    So a reply of another code that holds a denial only as its implicit
-    context is classified by its own code: telling that denial from the
-    caller's needs to know where it was raised (#891).
-    """
-    return _access_denied_in(error, context=not isinstance(error, ClientError))
-
-
 def _marker_failure_rank(error: Exception) -> int:
     """Which failed marker write stands for all of a raise's: the lowest rank.
 
-    An IAM denial first (`_marker_denial`), since ``acquire()`` refuses one
-    under every mode. Then a write that got no reply, then an error reply
-    that is not a throttle. A throttle stands only when every failed marker
-    write was one.
+    An IAM denial first, since ``acquire()`` refuses one under every mode:
+    DynamoDB's own reply, or one anywhere behind another error, a reply of
+    another code included (#887, #891). Then a write that got no reply, then
+    an error reply that is not a throttle. A throttle stands only when every
+    failed marker write was one.
     """
-    if _marker_denial(error) is not None:
+    if _access_denied_in(error) is not None:
         return 0
     if not isinstance(error, ClientError):
         return 1
@@ -6947,52 +6987,59 @@ class SyncRepository:
             return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
         new_count = current_count * 2
         client = self._get_client()
-        try:
-            self._update_item_retrying_conflict(
-                client,
-                stamp=True,
-                TableName=self.table_name,
-                Key={
-                    "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
-                    "SK": {"S": schema.sk_state()},
-                },
-                UpdateExpression="SET shard_count = :new",
-                ConditionExpression="shard_count = :old AND attribute_not_exists(#dc) AND (attribute_not_exists(#rx) OR #rx < :fence)",
-                ExpressionAttributeNames={
-                    "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
-                    "#rx": schema.BUCKET_FIELD_RAISE,
-                },
-                ExpressionAttributeValues={
-                    ":old": {"N": str(current_count)},
-                    ":new": {"N": str(new_count)},
-                    ":fence": {"N": str(schema.COLLAPSE_FENCE)},
-                },
-                ReturnValuesOnConditionCheckFailure="ALL_OLD",
-            )
-            effective_count = new_count
-            won = True
-        except ClientError as e:
-            won = False
-            if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
-                winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
-                effective_count = max(current_count, winner_count)
-                won = _was_resent(e) and winner_count == new_count
-                if "shard_count" in winner:
-                    known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
-                    winner_sgen = _stamped_sgen(winner)
-                    if known is not None and winner_sgen > known:
-                        effective_count = winner_count
-                    generation = winner_sgen
-            elif _is_item_transaction_conflict(e):
-                effective_count = current_count
-            elif _is_throttled(e):
-                logger.warning(
-                    "shard doubling for resource=%s throttled; left at %d", resource, current_count
+        with _callers_errors_set_aside():
+            try:
+                self._update_item_retrying_conflict(
+                    client,
+                    stamp=True,
+                    TableName=self.table_name,
+                    Key={
+                        "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
+                        "SK": {"S": schema.sk_state()},
+                    },
+                    UpdateExpression="SET shard_count = :new",
+                    ConditionExpression="shard_count = :old AND attribute_not_exists(#dc) AND (attribute_not_exists(#rx) OR #rx < :fence)",
+                    ExpressionAttributeNames={
+                        "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
+                        "#rx": schema.BUCKET_FIELD_RAISE,
+                    },
+                    ExpressionAttributeValues={
+                        ":old": {"N": str(current_count)},
+                        ":new": {"N": str(new_count)},
+                        ":fence": {"N": str(schema.COLLAPSE_FENCE)},
+                    },
+                    ReturnValuesOnConditionCheckFailure="ALL_OLD",
                 )
-                effective_count = current_count
-            else:
-                raise
+                effective_count = new_count
+                won = True
+            except ClientError as e:
+                won = False
+                if _access_denied_in(e) is not None:
+                    raise
+                if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                    winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
+                    winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
+                    effective_count = max(current_count, winner_count)
+                    won = _was_resent(e) and winner_count == new_count
+                    if "shard_count" in winner:
+                        known = self._bucket_generations.get(
+                            (self._namespace_id, entity_id, resource)
+                        )
+                        winner_sgen = _stamped_sgen(winner)
+                        if known is not None and winner_sgen > known:
+                            effective_count = winner_count
+                        generation = winner_sgen
+                elif _is_item_transaction_conflict(e):
+                    effective_count = current_count
+                elif _is_throttled(e):
+                    logger.warning(
+                        "shard doubling for resource=%s throttled; left at %d",
+                        resource,
+                        current_count,
+                    )
+                    effective_count = current_count
+                else:
+                    raise
         if won:
             try:
                 self._propagate_shard_count(entity_id, resource, current_count, new_count)
@@ -7047,9 +7094,11 @@ class SyncRepository:
                 no reason. An IAM denial of a marker write on any shard is
                 the one raised, whatever the others failed with (#887): the
                 denial itself, also when it was behind a client wrapper's
-                own error or a reply raised ``from`` it. A reply of another
-                code holding a denial only as implicit context is classified
-                by its own code (#891).
+                own error or a reply of another code, a throttle, a failed
+                condition or a conflict included, on a marker write or the
+                transaction (#891). A denial the caller of this method was
+                handling when it called is not this raise's: an error that
+                only has it as implicit context is classified by what it is.
             Exception: A marker write got no reply at all (a connection
                 failure, not a ``ClientError``) and none was denied: raised
                 as it is once the markers the other shards took were
@@ -7058,6 +7107,11 @@ class SyncRepository:
                 out of the planner, propagates with the markers still set
                 (#889).
         """
+        with _callers_errors_set_aside():
+            return self._raise_shards_scoped(entity_id, resource, current_count)
+
+    def _raise_shards_scoped(self, entity_id: str, resource: str, current_count: int) -> int:
+        """`raise_shards`, with the caller's own errors set aside (#891)."""
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
         if current_count >= schema.MAX_SHARD_COUNT:
@@ -7095,6 +7149,9 @@ class SyncRepository:
                     **marker,
                 )
             except ClientError as e:
+                if _access_denied_in(e) is not None:
+                    failed.append(e)
+                    return (shard, None, -1)
                 if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                     held = cast(dict[str, Any] | None, e.response.get("Item"))
                     if not held:
@@ -7134,6 +7191,9 @@ class SyncRepository:
         def give_up(error: ClientError) -> int:
             """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
             release(stamped)
+            denied = _access_denied_in(error)
+            if denied is not None:
+                raise denied
             if _is_throttled(error):
                 logger.warning("shard raise for resource=%s throttled; left at %d", resource, seen)
             elif _is_lost_race(error):
@@ -7144,7 +7204,7 @@ class SyncRepository:
 
         if failed:
             standing = min(failed, key=_marker_failure_rank)
-            standing = _marker_denial(standing) or standing
+            standing = _access_denied_in(standing) or standing
             if isinstance(standing, ClientError):
                 return give_up(standing)
             release(stamped)
@@ -7168,12 +7228,15 @@ class SyncRepository:
             if first is not None and shard_raise.stored_count(first) < current_count:
                 return self.refresh_bucket_generation(entity_id, resource)
             return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+        refused: ClientError | None = None
         try:
             client.transact_write_items(
                 TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
             )
         except ClientError as e:
-            return give_up(e)
+            refused = e
+        if refused is not None:
+            return give_up(refused)
         for shard in range(current_count):
             self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
         return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)

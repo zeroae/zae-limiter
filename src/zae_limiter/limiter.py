@@ -81,7 +81,13 @@ from .models import (
     validate_identifier,
     validate_resource,
 )
-from .repository import Repository, _access_denied_in, _error_chain
+from .repository import (
+    Repository,
+    _access_denied_in,
+    _callers_errors_set_aside,
+    _error_chain,
+    _handled_errors,
+)
 from .repository_protocol import SpeculativeFailureReason
 from .schedule import (
     effective_params,
@@ -151,7 +157,10 @@ def _is_custom_config(config_source: str | None) -> bool:
 
 
 def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
-    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
+
+    Never one the caller was handling when it called in (#891).
+    """
     for link in _error_chain(error):
         if isinstance(link, FillInstantOverflowError):
             return link
@@ -993,6 +1002,11 @@ class RateLimiter:
                 and the stack's Lambdas predate it (#638). Never subject to
                 ``on_unavailable``.
         """
+        # What the caller is handling as it calls (an `except` block around
+        # this acquire) is not the limiter's own error (#891). Read before
+        # anything is raised or handled here.
+        outside = _handled_errors()
+
         # Before any I/O: a bad `also` is the caller's error (ADR-148).
         parts = self._acquire_parts(resource, consume, limits, also)
 
@@ -1013,41 +1027,44 @@ class RateLimiter:
 
         # Acquire the lease (this may fail due to rate limit or infrastructure)
         try:
-            # #638: an override carrying `reset_after` is written onto the
-            # bucket by the slow path, where a pre-v0.15 aggregator over-admits
-            # it. The pre-check is here, not in the backend, so a backend is
-            # only asked when an override actually carries one — getattr,
-            # because the override is caller input not yet validated. Inside
-            # the `try` so a failed version read is a backend error like any
-            # other (RateLimiterUnavailable, or a degraded lease that writes
-            # nothing under ALLOW); a refusal itself is re-raised below.
-            if limits is not None and any(
-                getattr(limit, "reset_after", None) is not None for limit in limits
-            ):
-                await self._repository.require_reset_after_readers(limits)
+            # The caller's own errors are set aside for the admission only,
+            # never across the `yield` below (#891).
+            with _callers_errors_set_aside(outside):
+                # #638: an override carrying `reset_after` is written onto the
+                # bucket by the slow path, where a pre-v0.15 aggregator over-admits
+                # it. The pre-check is here, not in the backend, so a backend is
+                # only asked when an override actually carries one — getattr,
+                # because the override is caller input not yet validated. Inside
+                # the `try` so a failed version read is a backend error like any
+                # other (RateLimiterUnavailable, or a degraded lease that writes
+                # nothing under ALLOW); a refusal itself is re-raised below.
+                if limits is not None and any(
+                    getattr(limit, "reset_after", None) is not None for limit in limits
+                ):
+                    await self._repository.require_reset_after_readers(limits)
 
-            # Several resources, all or none (ADR-148): arrives committed, and
-            # refunded whole if anything failed.
-            if len(parts) > 1:
-                lease = await self._acquire_resources(entity_id, parts)
-            else:
-                lease = await self._admit_one(entity_id, resource, consume, limits)
+                # Several resources, all or none (ADR-148): arrives committed, and
+                # refunded whole if anything failed.
+                if len(parts) > 1:
+                    lease = await self._acquire_resources(entity_id, parts)
+                else:
+                    lease = await self._admit_one(entity_id, resource, consume, limits)
 
-            # Write initial consumption to DynamoDB before yielding (Issue
-            # #309). No-op for speculative leases (already committed by
-            # UpdateItem). Inside this `try` so a backend error from the
-            # slow path's commit surfaces exactly as one from the fast path
-            # does -- `RateLimiterUnavailable`, or a degraded lease under
-            # ALLOW -- rather than as a raw `ClientError` that bypasses
-            # `on_unavailable` (#634). The commit is a single write, so a
-            # failure that DynamoDB answered wrote nothing. One it did not
-            # answer may have landed (#731): the lease is dropped without a
-            # refund either way, since refunding a debit that did not land
-            # would mint tokens. Its consumption-only retry still raises
-            # `RateLimitExceeded`, which the clause below passes through.
-            # A slow-path lease arrives committed already (`_slow_acquire`);
-            # this is then a no-op.
-            await lease._commit_initial()
+                # Write initial consumption to DynamoDB before yielding (Issue
+                # #309). No-op for speculative leases (already committed by
+                # UpdateItem). Inside this `try` so a backend error from the
+                # slow path's commit surfaces exactly as one from the fast path
+                # does -- `RateLimiterUnavailable`, or a degraded lease under
+                # ALLOW -- rather than as a raw `ClientError` that bypasses
+                # `on_unavailable` (#634). The commit is a single write, so a
+                # failure that DynamoDB answered wrote nothing. One it did not
+                # answer may have landed (#731): the lease is dropped without a
+                # refund either way, since refunding a debit that did not land
+                # would mint tokens. Its consumption-only retry still raises
+                # `RateLimitExceeded`, which the clause below passes through.
+                # A slow-path lease arrives committed already (`_slow_acquire`);
+                # this is then a no-op.
+                await lease._commit_initial()
         except (
             RateLimitExceeded,
             ValidationError,
@@ -1062,7 +1079,8 @@ class RateLimiter:
             # RateLimiterUnavailable or swallowed by a degraded lease.
             raise
         except Exception as e:
-            self._raise_unless_allowed(e, mode, entity_id, resource)
+            with _callers_errors_set_aside(outside):
+                self._raise_unless_allowed(e, mode, entity_id, resource)
             # Return a no-op lease. `degraded` exempts it from declared-
             # scope validation (Issue #455): it has no entries by design.
             yield Lease(repository=self._repository, degraded=True)
@@ -1075,21 +1093,24 @@ class RateLimiter:
         async def admit(target: str, amounts: dict[str, int]) -> Lease | None:
             """A `consume()` call (ADR-153, #822): admitted as `acquire()` admits."""
             override = limits if target == resource else None
-            try:
-                inner = await self._admit_one(entity_id, target, amounts, override)
-                await inner._commit_initial()
-                return inner
-            except (
-                RateLimitExceeded,
-                ValidationError,
-                ResourceDisabled,
-                VersionMismatchError,
-                Warning,
-            ):
-                raise
-            except Exception as e:
-                self._raise_unless_allowed(e, mode, entity_id, target)
-                return None
+            # As in `acquire()`: what the caller of `consume()` is handling
+            # is not this call's error (#891).
+            with _callers_errors_set_aside(_handled_errors()):
+                try:
+                    inner = await self._admit_one(entity_id, target, amounts, override)
+                    await inner._commit_initial()
+                    return inner
+                except (
+                    RateLimitExceeded,
+                    ValidationError,
+                    ResourceDisabled,
+                    VersionMismatchError,
+                    Warning,
+                ):
+                    raise
+                except Exception as e:
+                    self._raise_unless_allowed(e, mode, entity_id, target)
+                    return None
 
         lease._admit = admit
         try:
@@ -3689,7 +3710,9 @@ class RateLimiter:
         other error, whichever of the two comes first (review M4, #887):
         returned behind, say, a throttle on another resource, it would reach
         ``on_unavailable=ALLOW`` as an outage and admit the call unlimited,
-        where ``acquire()`` refuses both under every mode (#751, #824).
+        where ``acquire()`` refuses both under every mode (#751, #824). The
+        denial or overflow is returned itself, not the error it was found
+        behind (#891).
         """
         for error in errors:
             if isinstance(error, ResourceDisabled):
@@ -3703,15 +3726,16 @@ class RateLimiter:
                 statuses + self._admitted_statuses(admitted),
                 contended=all(error.contended for error in rejections),
             )
-        refused = next(
-            (
-                error
-                for error in errors
-                if _access_denied_in(error) is not None or _overflow_in(error) is not None
-            ),
-            None,
-        )
-        return refused if refused is not None else errors[0]
+        for error in errors:
+            refused = _access_denied_in(error) or _overflow_in(error)
+            if refused is not None:
+                # The denial or overflow itself, not an error that only holds
+                # it as context: the caller raises what this returns, and
+                # raised while another error is being handled (the acquire
+                # was called from an `except` block) that context is replaced
+                # and the refusal lost (#891).
+                return refused
+        return errors[0]
 
     async def _do_acquire(
         self,

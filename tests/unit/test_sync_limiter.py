@@ -10657,6 +10657,237 @@ class TestPermissionDeniedIsNeverAdmitted:
         assert not isinstance(exc_info.value, PermissionDenied)
 
 
+class TestTheCallersOwnErrorIsNotTheLimiters:
+    """Only an error raised inside ``acquire()`` decides what it raises (#891).
+
+    Python sets an error's ``__context__`` to whatever was being handled when
+    it was raised. So every backend error raised inside an ``acquire()`` that
+    is called from an ``except`` block has the caller's error behind it, and
+    the walk that looks for an IAM denial (#751) or a fill-instant overflow
+    (#824) found that one: a caller handling a denied S3 call saw a DynamoDB
+    throttle refused as ``PermissionDenied`` naming ``s3:GetObject``, under
+    every mode.
+    """
+
+    MODES = [OnUnavailable.ALLOW, OnUnavailable.BLOCK]
+    OUTSIDE = ["a denial", "an overflow", "another error"]
+
+    @staticmethod
+    def _handled_by_the_caller(kind: str) -> Exception:
+        """An error that has nothing to do with the limiter."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        if kind == "a denial":
+            return ClientError(
+                {
+                    "Error": {
+                        "Code": "AccessDeniedException",
+                        "Message": "not authorized to perform: s3:GetObject",
+                    }
+                },
+                "GetObject",
+            )
+        if kind == "an overflow":
+            return FillInstantOverflowError("the caller's own value is outside the exact range")
+        return KeyError("nothing to do with the limiter")
+
+    @staticmethod
+    def _denied() -> ClientError:
+        return ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDeniedException",
+                    "Message": "not authorized to perform: dynamodb:PutItem",
+                }
+            },
+            "TransactWriteItems",
+        )
+
+    @staticmethod
+    def _throttled() -> ClientError:
+        return ClientError(
+            {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "TransactWriteItems"
+        )
+
+    @staticmethod
+    def _raising(inside: Exception, shape: str):
+        """A backend call that fails with ``inside``, in one of three shapes."""
+
+        def fail(*args, **kwargs):
+            if shape == "raised":
+                raise inside
+            try:
+                raise inside
+            except Exception:
+                if shape == "context only":
+                    raise RuntimeError("cleanup failed")
+                raise RuntimeError("cleanup failed") from ValueError("unrelated")
+
+        return fail
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    def test_a_throttle_degrades_under_allow(self, sync_limiter, outside):
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        with patch.object(repo, "transact_write", side_effect=self._throttled()):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                with sync_limiter.acquire(
+                    "caller-allow", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+                ) as lease:
+                    assert lease.degraded is True
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    def test_a_throttle_is_a_plain_outage_under_block(self, sync_limiter, outside):
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        with patch.object(repo, "transact_write", side_effect=self._throttled()):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                with pytest.raises(RateLimiterUnavailable) as exc_info:
+                    with sync_limiter.acquire(
+                        "caller-block",
+                        "gpt-4",
+                        consume={"rpm": 1},
+                        on_unavailable=OnUnavailable.BLOCK,
+                    ):
+                        pass
+        assert type(exc_info.value) is RateLimiterUnavailable
+        assert "s3:GetObject" not in str(exc_info.value)
+        assert "every on_unavailable mode" not in str(exc_info.value)
+        assert "slow down" in str(exc_info.value)
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("outside", OUTSIDE)
+    @pytest.mark.parametrize("shape", ["raised", "context only", "beside a cause"])
+    def test_a_denial_inside_acquire_is_still_refused(self, sync_limiter, mode, outside, shape):
+        """#751 holds whatever the caller is handling, an overflow of its own included."""
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        admitted = False
+        with patch.object(repo, "transact_write", side_effect=self._raising(self._denied(), shape)):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                with pytest.raises(PermissionDenied) as exc_info:
+                    with sync_limiter.acquire(
+                        "inside-denied", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+        assert admitted is False
+        assert "dynamodb:PutItem" in str(exc_info.value)
+        assert "s3:GetObject" not in str(exc_info.value)
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("outside", OUTSIDE)
+    @pytest.mark.parametrize("shape", ["raised", "context only", "beside a cause"])
+    def test_an_overflow_inside_acquire_is_still_refused(self, sync_limiter, mode, outside, shape):
+        """#824 holds whatever the caller is handling, a denial of its own included."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        admitted = False
+        with patch.object(repo, "transact_write", side_effect=self._raising(overflow, shape)):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                with pytest.raises(RateLimiterUnavailable) as exc_info:
+                    with sync_limiter.acquire(
+                        "inside-overflow", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+        assert admitted is False
+        assert type(exc_info.value) is RateLimiterUnavailable
+        assert "10**40" in str(exc_info.value)
+        assert "every on_unavailable mode" in str(exc_info.value)
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    def test_a_consume_call_inside_an_except_block_is_an_outage_too(self, sync_limiter, outside):
+        """``lease.consume()`` maps a backend error as ``acquire()`` does."""
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 100)])
+        throttled = self._throttled()
+        with sync_limiter.acquire(
+            "caller-consume", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+        ) as lease:
+            with patch.object(repo, "speculative_consume", side_effect=throttled):
+                try:
+                    raise self._handled_by_the_caller(outside)
+                except Exception:
+                    lease.consume(rpm=1)
+        with sync_limiter.acquire(
+            "caller-consume", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.BLOCK
+        ) as lease:
+            with patch.object(repo, "speculative_consume", side_effect=throttled):
+                try:
+                    raise self._handled_by_the_caller(outside)
+                except Exception:
+                    with pytest.raises(RateLimiterUnavailable) as exc_info:
+                        lease.consume(rpm=1)
+        assert type(exc_info.value) is RateLimiterUnavailable
+        assert "every on_unavailable mode" not in str(exc_info.value)
+
+    def test_the_boundary_does_not_outlive_the_admission(self, sync_limiter):
+        """What the caller handled on entry is set aside only while admitting."""
+        from zae_limiter.sync_repository import _access_denied_in
+
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        handled = self._handled_by_the_caller("a denial")
+        try:
+            raise handled
+        except Exception:
+            with sync_limiter.acquire("boundary", "gpt-4", consume={"rpm": 1}):
+                wrapped = RuntimeError("wrapped")
+                wrapped.__context__ = handled
+                assert _access_denied_in(wrapped) is handled
+        assert _access_denied_in(wrapped) is handled
+
+    def test_what_an_error_was_raised_from_is_read_before_its_context(self):
+        """An error holding an explicit cause and an implicit denial reports the cause's."""
+        from zae_limiter.sync_repository import _access_denied_in
+
+        explicit, implicit = (self._denied(), self._handled_by_the_caller("a denial"))
+        error = RuntimeError("wrapped")
+        error.__cause__ = explicit
+        error.__context__ = implicit
+        assert _access_denied_in(error) is explicit
+
+    def test_the_callers_errors_are_never_followed(self):
+        """The walk stops at an error set aside, and at everything behind it."""
+        from zae_limiter.sync_repository import _access_denied_in, _callers_errors_set_aside
+
+        denial = self._handled_by_the_caller("a denial")
+        try:
+            try:
+                raise denial
+            except ClientError:
+                raise KeyError("the caller's own, raised while handling its denial")
+        except KeyError:
+            with _callers_errors_set_aside():
+                try:
+                    raise self._throttled()
+                except ClientError as throttle:
+                    assert throttle.__context__.__context__ is denial
+                    assert _access_denied_in(throttle) is None
+                inside = self._denied()
+                try:
+                    try:
+                        raise inside
+                    except ClientError:
+                        raise RuntimeError("cleanup failed")
+                except RuntimeError as wrapped:
+                    assert _access_denied_in(wrapped) is inside
+            try:
+                raise self._throttled()
+            except ClientError as throttle:
+                assert _access_denied_in(throttle) is denial
+
+
 class TestRetryRejectionReportsTheRealWait:
     """A consumption-only retry that fails is reported from the item it failed
     against, not from the in-memory state that just proved stale (#633). From

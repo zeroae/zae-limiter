@@ -89,7 +89,13 @@ from .sync_lease import (
     known_generation,
     write_credit,
 )
-from .sync_repository import SyncRepository, _access_denied_in, _error_chain
+from .sync_repository import (
+    SyncRepository,
+    _access_denied_in,
+    _callers_errors_set_aside,
+    _error_chain,
+    _handled_errors,
+)
 from .sync_repository_protocol import SpeculativeFailureReason
 from .write_errors import failure_codes as _failure_codes
 
@@ -127,7 +133,10 @@ def _is_custom_config(config_source: str | None) -> bool:
 
 
 def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
-    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
+
+    Never one the caller was handling when it called in (#891).
+    """
     for link in _error_chain(error):
         if isinstance(link, FillInstantOverflowError):
             return link
@@ -885,6 +894,7 @@ class SyncRateLimiter:
                 and the stack's Lambdas predate it (#638). Never subject to
                 ``on_unavailable``.
         """
+        outside = _handled_errors()
         parts = self._acquire_parts(resource, consume, limits, also)
         self._ensure_initialized()
         if use_stored_limits:
@@ -895,15 +905,16 @@ class SyncRateLimiter:
             )
         mode = self._resolve_on_unavailable(on_unavailable)
         try:
-            if limits is not None and any(
-                getattr(limit, "reset_after", None) is not None for limit in limits
-            ):
-                self._repository.require_reset_after_readers(limits)
-            if len(parts) > 1:
-                lease = self._acquire_resources(entity_id, parts)
-            else:
-                lease = self._admit_one(entity_id, resource, consume, limits)
-            lease._commit_initial()
+            with _callers_errors_set_aside(outside):
+                if limits is not None and any(
+                    getattr(limit, "reset_after", None) is not None for limit in limits
+                ):
+                    self._repository.require_reset_after_readers(limits)
+                if len(parts) > 1:
+                    lease = self._acquire_resources(entity_id, parts)
+                else:
+                    lease = self._admit_one(entity_id, resource, consume, limits)
+                lease._commit_initial()
         except (
             RateLimitExceeded,
             ValidationError,
@@ -913,7 +924,8 @@ class SyncRateLimiter:
         ):
             raise
         except Exception as e:
-            self._raise_unless_allowed(e, mode, entity_id, resource)
+            with _callers_errors_set_aside(outside):
+                self._raise_unless_allowed(e, mode, entity_id, resource)
             yield SyncLease(repository=self._repository, degraded=True)
             return
         lease._bind_resources(tuple((name for name, _amounts in parts)))
@@ -921,21 +933,22 @@ class SyncRateLimiter:
         def admit(target: str, amounts: dict[str, int]) -> SyncLease | None:
             """A `consume()` call (ADR-153, #822): admitted as `acquire()` admits."""
             override = limits if target == resource else None
-            try:
-                inner = self._admit_one(entity_id, target, amounts, override)
-                inner._commit_initial()
-                return inner
-            except (
-                RateLimitExceeded,
-                ValidationError,
-                ResourceDisabled,
-                VersionMismatchError,
-                Warning,
-            ):
-                raise
-            except Exception as e:
-                self._raise_unless_allowed(e, mode, entity_id, target)
-                return None
+            with _callers_errors_set_aside(_handled_errors()):
+                try:
+                    inner = self._admit_one(entity_id, target, amounts, override)
+                    inner._commit_initial()
+                    return inner
+                except (
+                    RateLimitExceeded,
+                    ValidationError,
+                    ResourceDisabled,
+                    VersionMismatchError,
+                    Warning,
+                ):
+                    raise
+                except Exception as e:
+                    self._raise_unless_allowed(e, mode, entity_id, target)
+                    return None
 
         lease._admit = admit
         try:
@@ -2973,7 +2986,9 @@ class SyncRateLimiter:
         other error, whichever of the two comes first (review M4, #887):
         returned behind, say, a throttle on another resource, it would reach
         ``on_unavailable=ALLOW`` as an outage and admit the call unlimited,
-        where ``acquire()`` refuses both under every mode (#751, #824).
+        where ``acquire()`` refuses both under every mode (#751, #824). The
+        denial or overflow is returned itself, not the error it was found
+        behind (#891).
         """
         for error in errors:
             if isinstance(error, ResourceDisabled):
@@ -2985,15 +3000,11 @@ class SyncRateLimiter:
                 statuses + self._admitted_statuses(admitted),
                 contended=all(error.contended for error in rejections),
             )
-        refused = next(
-            (
-                error
-                for error in errors
-                if _access_denied_in(error) is not None or _overflow_in(error) is not None
-            ),
-            None,
-        )
-        return refused if refused is not None else errors[0]
+        for error in errors:
+            refused = _access_denied_in(error) or _overflow_in(error)
+            if refused is not None:
+                return refused
+        return errors[0]
 
     def _do_acquire(
         self,
