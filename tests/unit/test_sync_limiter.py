@@ -10834,6 +10834,37 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
                         admitted = True
         assert admitted is False
 
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_kept_denial_raised_again_is_refused_again(self, sync_limiter, mode):
+        """The same retry, by a backend that raises the denial it kept and wraps it plainly.
+
+        The wrapper holds the denial only as the error it was raised while
+        handling, and the caller is handling that very denial. It was raised
+        again inside this request all the same, which its traceback shows.
+        """
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept = self._denied()
+        admitted = False
+
+        def fail(*args, **kwargs):
+            try:
+                raise kept
+            except ClientError:
+                raise RuntimeError("the table refused the write")
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                with sync_limiter.acquire("kept", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except PermissionDenied:
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    with sync_limiter.acquire(
+                        "kept", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+        assert admitted is False
+
     @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
     def test_a_consume_call_inside_an_except_block_is_an_outage_too(self, sync_limiter, outside):
         """``lease.consume()`` maps a backend error as ``acquire()`` does."""
@@ -10896,6 +10927,32 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
         gc.collect()
         assert copied is not None
         assert alive() is None
+
+    def test_a_context_copied_during_the_call_sets_nothing_aside_after_it(self):
+        """A task started during an admission runs on, in a copy of its context.
+
+        What the admission set aside ends with it, in the copy too: left
+        there, a later denial raised while handling the same error, or one
+        Python built at a freed error's address, read as the caller's.
+        """
+        import contextvars
+
+        from zae_limiter.sync_repository import _access_denied_in, _callers_errors_set_aside
+
+        def read_again(error):
+            with _callers_errors_set_aside():
+                return _access_denied_in(error)
+
+        denial = self._handled_by_the_caller("a denial")
+        try:
+            raise denial
+        except ClientError:
+            with _callers_errors_set_aside():
+                copied = contextvars.copy_context()
+        later = RuntimeError("raised later, while handling it")
+        later.__context__ = denial
+        assert copied.run(_access_denied_in, later) is denial
+        assert copied.run(read_again, later) is denial
 
     def test_what_an_error_was_raised_from_is_read_before_its_context(self):
         """An error holding an explicit cause and an implicit denial reports the cause's."""

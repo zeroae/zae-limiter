@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
+from types import TracebackType
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import boto3
@@ -175,10 +176,35 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
 
 
 _ACCESS_DENIED = "AccessDeniedException"
-_OUTSIDE: ContextVar[frozenset[int] | None] = ContextVar("zae_outside_errors", default=None)
+_Handled = dict[int, tuple[BaseException, TracebackType | None]]
 
 
-def _links(error: BaseException, outside: frozenset[int]) -> Iterator[BaseException]:
+class _SetAside:
+    """The errors one call into the limiter set aside, until that call ends (#891).
+
+    Holds the errors themselves, so nothing else can take their ``id()`` while
+    the call runs, and drops them when it ends: a context copied meanwhile (a
+    connection opened during the call keeps one for as long as it lives, a
+    task started in it runs on) keeps this object, never the caller's error,
+    its traceback and every local of its frames.
+    """
+
+    __slots__ = ("errors",)
+
+    def __init__(self, errors: _Handled) -> None:
+        self.errors: _Handled | None = errors
+
+
+_OUTSIDE: ContextVar[_SetAside | None] = ContextVar("zae_outside_errors", default=None)
+
+
+def _set_aside() -> _Handled | None:
+    """What the call in progress set aside, or ``None`` when no call is."""
+    current = _OUTSIDE.get()
+    return None if current is None else current.errors
+
+
+def _links(error: BaseException, outside: _Handled) -> Iterator[BaseException]:
     """``error`` and every error behind it, each once.
 
     Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
@@ -186,11 +212,15 @@ def _links(error: BaseException, outside: frozenset[int]) -> Iterator[BaseExcept
     ``__context__`` only. What an error was raised ``from`` is read before
     its context, and each link once, so a cycle ends.
 
-    A ``__context__`` that is one of ``outside`` is not followed: Python set
-    it because the caller happened to be handling that error. A ``__cause__``
-    always is, since only a ``raise ... from`` sets one: a backend that raises
-    again ``from`` the denial it kept is refused again, even when the caller
-    is handling the first refusal, which holds that same denial.
+    A ``__context__`` that is one of ``outside``, as it stood when it was set
+    aside, is not followed: Python set it because the caller happened to be
+    handling that error. Two links to such an error are the request's own and
+    are followed: a ``__cause__``, since only a ``raise ... from`` sets one,
+    and a ``__context__`` once the error was raised again, which its
+    traceback shows (every raise puts a new head on it). So a backend that
+    raises the denial it kept, ``from`` it or wrapped plainly, is refused
+    again, even when the caller is handling the first refusal, which holds
+    that same denial.
     """
     seen: set[int] = set()
     pending: list[BaseException] = [error]
@@ -201,29 +231,33 @@ def _links(error: BaseException, outside: frozenset[int]) -> Iterator[BaseExcept
         seen.add(id(link))
         yield link
         context = link.__context__
-        if context is not None and id(context) not in outside:
-            pending.append(context)
+        if context is not None:
+            handled = outside.get(id(context))
+            if handled is None or handled[1] is not context.__traceback__:
+                pending.append(context)
         if link.__cause__ is not None:
             pending.append(link.__cause__)
 
 
-def _handled_errors() -> frozenset[int]:
-    """The ``id()`` of the error being handled right now and of every error behind it."""
+def _handled_errors() -> _Handled:
+    """The error being handled right now and every error behind it, as they stand."""
     handled = sys.exc_info()[1]
     if handled is None:
-        return frozenset()
-    return frozenset(id(link) for link in _links(handled, frozenset()))
+        return {}
+    return {id(link): (link, link.__traceback__) for link in _links(handled, {})}
 
 
 @contextmanager
-def _callers_errors_set_aside(outside: frozenset[int] | None = None) -> Iterator[None]:
+def _callers_errors_set_aside(outside: _Handled | None = None) -> Iterator[None]:
     """Keep the caller's own errors out of what this block's errors are read as (#891).
 
-    Inside the block `_error_chain` stops at every error in ``outside``: what
-    the caller of ``acquire()`` was handling when it called (`_handled_errors`,
-    read before the limiter's first ``try``), and whatever is behind it. An
-    error raised in the block still has them as its ``__context__``; they are
-    simply not this call's.
+    Inside the block `_error_chain` does not follow an error raised in it to
+    one of ``outside`` that Python hung on it: what the caller of
+    ``acquire()`` was handling when it called (`_handled_errors`, read before
+    the limiter's first ``try``), and whatever is behind it. An error raised
+    in the block still has them as its ``__context__``; they are simply not
+    this call's, unless the block raises one of them again or ``from`` it
+    (`_links`).
 
     With no argument, for an entry point that can also be called on its own
     (``raise_shards``): what is being handled right now, unless a call further
@@ -232,27 +266,30 @@ def _callers_errors_set_aside(outside: frozenset[int] | None = None) -> Iterator
     error raised there can pick up the caller's.
 
     Never left set across a ``yield``: a generator's caller would run with it.
+    Ended with the block in every copy of its context too (`_SetAside`).
     """
-    current = _OUTSIDE.get()
+    current = _set_aside()
     if outside is None:
         if current is not None:
             yield
             return
         outside = _handled_errors()
-    token = _OUTSIDE.set((current or frozenset()) | outside)
+    aside = _SetAside({**(current or {}), **outside})
+    token = _OUTSIDE.set(aside)
     try:
         yield
     finally:
         _OUTSIDE.reset(token)
+        aside.errors = None
 
 
 def _error_chain(error: BaseException) -> Iterator[BaseException]:
     """``error`` and every error behind it that is this call's own, each once.
 
-    `_links`, stopping at the errors the caller was handling when it called
-    in (`_callers_errors_set_aside`, #891). ``error`` itself is always read.
+    `_links`, past the errors the caller was handling when it called in
+    (`_callers_errors_set_aside`, #891). ``error`` itself is always read.
     """
-    return _links(error, _OUTSIDE.get() or frozenset())
+    return _links(error, _set_aside() or {})
 
 
 def _access_denied_in(exc: BaseException) -> ClientError | None:
@@ -262,7 +299,8 @@ def _access_denied_in(exc: BaseException) -> ClientError | None:
     it, or an error raised while handling it. DynamoDB reports a denied
     single-item write and a denied item inside ``TransactWriteItems`` the same
     way, as this code, never as ``TransactionCanceledException``. One the
-    caller was handling when it called in is not this call's (#891).
+    caller was handling when it called in is not this call's, unless the call
+    raised it again or ``from`` it (`_links`, #891).
     """
     for link in _error_chain(exc):
         if (
@@ -276,7 +314,8 @@ def _access_denied_in(exc: BaseException) -> ClientError | None:
 def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError | None:
     """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
 
-    Never one the caller was handling when it called in (#891).
+    Not one the caller was handling when it called in, unless the call raised
+    it again or ``from`` it (`_links`, #891).
     """
     for link in _error_chain(error):
         if isinstance(link, fill_instant.FillInstantOverflowError):
