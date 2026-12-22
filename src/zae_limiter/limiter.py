@@ -1656,8 +1656,9 @@ class RateLimiter:
 
         async def refund_child() -> None:
             """Return what the child's fast-path write debited."""
-            # A soft debit that did not land moved neither the balance nor
-            # `tc`: returned, it would mint the request's tokens.
+            # A soft debit not known to have landed (a lost reply counts) is
+            # left out whole: returned when it was never made, it would mint
+            # the request's tokens.
             debited = {
                 name: amount
                 for name, amount in consume.items()

@@ -1805,8 +1805,10 @@ class TestAnOverrideReachesTheCascadeParent:
         before = await _item(repo, "e1", 0)
         assert before is not None
         rpm_fi = bucket_attr("rpm", BUCKET_FIELD_FI)
+        ran: list[str] = []
 
         async def lose_rpm() -> None:  # another writer removes the limit...
+            ran.append("lost")
             await client.update_item(
                 TableName=repo.table_name,
                 Key=_key(repo, "e1", 0),
@@ -1815,6 +1817,7 @@ class TestAnOverrideReachesTheCascadeParent:
             )
 
         async def restore_rpm() -> None:  # ...and it is back before `tpm` is debited alone
+            ran.append("restored")
             await client.update_item(
                 TableName=repo.table_name,
                 Key=_key(repo, "e1", 0),
@@ -1830,6 +1833,7 @@ class TestAnOverrideReachesTheCascadeParent:
             ):
                 pass
 
+        assert ran == ["lost", "restored"]
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
         assert await _balances(repo, "e1", "tpm", 1, clock.now) == [99_997_000]
         after = await _item(repo, "e1", 0)

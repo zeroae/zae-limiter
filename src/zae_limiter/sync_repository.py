@@ -5682,10 +5682,12 @@ class SyncRepository:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
         By ADR-155's debit pair (:meth:`debit_fill_instants`). It never
-        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` failed writes, it
-        loses only the reporting (``tc`` and the overdraw). Returns the states
-        of the image the debit landed on and the limits it debited, or None
-        when it did not land.
+        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` lost conditions,
+        or at once on any other error, it loses the reporting (``tc`` and the
+        overdraw) and, for a request whose ``limits=`` override declares the
+        limit hard, that request's debit (#871). Returns the states of the
+        image the debit landed on and the limits it debited, or None when it
+        did not land.
         """
         try:
             landed = self._debit_fill_pair(

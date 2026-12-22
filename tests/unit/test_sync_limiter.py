@@ -12464,8 +12464,8 @@ class TestSelfTrimmingRefunds:
         spend = r1.speculative_consume("low", "r", {"q": 55}, shard_id=0)
         assert not spend.success
 
-    def test_a_cascade_compensation_trims_the_child_too(self, two):
-        """A child's refund is the same self-trimming credit, from its debit's image."""
+    def test_a_speculative_compensation_trims_itself(self, two):
+        """A fast-path refund is the same self-trimming credit, from its debit's image."""
         l1, _, now = two
         r1 = l1._repository
         with l1.acquire("solo", "budget", {"q": 2}):

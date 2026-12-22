@@ -473,7 +473,8 @@ _WRITE_BUDGET: ContextVar["fill_instant.WriteBudget | None"] = ContextVar(
 )
 
 # How many writes a soft limit's debit after admission may take before it is
-# given up (ADR-154): it never rejects, so losing it loses only the reporting.
+# given up (ADR-154): it never rejects, so losing it loses only the reporting
+# (and, under an override that declares the limit hard, that one debit: #871).
 _SOFT_DEBIT_ATTEMPTS = 4
 
 # How many writes one shard's parameter sync may take when a fill instant on it
@@ -6745,10 +6746,12 @@ class Repository:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
         By ADR-155's debit pair (:meth:`debit_fill_instants`). It never
-        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` failed writes, it
-        loses only the reporting (``tc`` and the overdraw). Returns the states
-        of the image the debit landed on and the limits it debited, or None
-        when it did not land.
+        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` lost conditions,
+        or at once on any other error, it loses the reporting (``tc`` and the
+        overdraw) and, for a request whose ``limits=`` override declares the
+        limit hard, that request's debit (#871). Returns the states of the
+        image the debit landed on and the limits it debited, or None when it
+        did not land.
         """
         try:
             landed = await self._debit_fill_pair(
