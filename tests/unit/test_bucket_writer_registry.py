@@ -95,6 +95,8 @@ REPOSITORY = {
     "_update_item_retrying_conflict": NOT_BUCKET,
     # Its PutItem twin, for an entity's META create (review P2).
     "_put_item_retrying_conflict": NOT_BUCKET,
+    # Sends a stamp its caller built, leaving it to the SDK's retries (#731).
+    "_update_stamp": NOT_BUCKET,
     # Config, registry, audit and version items.
     "_cleanup_entity_config_registry": NOT_BUCKET,
     "_initialize_version_record": NOT_BUCKET,
@@ -146,6 +148,7 @@ PROVISIONER = {
 
 _WRITE = re.compile(
     r"update_item\(|_update_item_retrying_conflict\(|_put_item_retrying_conflict\(|put_item\("
+    r"|_update_stamp\("
     r"|delete_item\("
     r"|transact_write_items\("
     r'|"Update"\s*:|"Put"\s*:|"Delete"\s*:|"UpdateExpression"|UpdateExpression='

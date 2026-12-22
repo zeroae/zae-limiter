@@ -670,6 +670,23 @@ class TestLeaseEdgeCases:
 class TestLeaseRetryPath:
     """Tests for lease _commit retry path and helpers (ADR-115)."""
 
+    @pytest.mark.parametrize("kind", ["read-timeout", "connection-closed"])
+    def test_a_transport_error_is_neither_a_lost_condition_nor_a_conflict(self, kind):
+        """botocore's HTTP errors carry `response = None`: reading an error
+        code off it raised `AttributeError` and hid the real error."""
+        from botocore.exceptions import ConnectionClosedError, ReadTimeoutError
+
+        from zae_limiter.sync_lease import _is_condition_check_failure, _is_transaction_conflict
+
+        exc = (
+            ReadTimeoutError(endpoint_url="https://dynamodb")
+            if kind == "read-timeout"
+            else ConnectionClosedError(endpoint_url="https://dynamodb")
+        )
+        assert exc.response is None
+        assert _is_condition_check_failure(exc) is False
+        assert _is_transaction_conflict(exc) is False
+
     def test_is_condition_check_failure_by_class_name(self):
         """Detects ConditionalCheckFailedException by class name."""
         from zae_limiter.sync_lease import _is_condition_check_failure
