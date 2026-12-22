@@ -181,7 +181,7 @@ def _cancellation_reasons(error: ClientError) -> set[str]:
 
 
 def _is_lost_race(error: ClientError) -> bool:
-    """Whether a failed ``TransactWriteItems`` lost to another writer, and to nothing else.
+    """Whether a failed write lost to another writer, and to nothing else.
 
     True for a conflict reported on the call, and for a cancellation whose
     every reason is a lost condition or a conflict. A cancellation that gives
@@ -194,10 +194,11 @@ def _is_lost_race(error: ClientError) -> bool:
 
 
 def _is_throttled(error: ClientError) -> bool:
-    """Whether a failed ``TransactWriteItems`` was throttled, and failed for nothing worse.
+    """Whether a failed write was throttled, and failed for nothing worse.
 
-    True for a throttle reported on the call, and for a cancellation with a
-    throttle among its reasons whose other reasons, if any, are a lost race.
+    True for a throttle reported on the call (an ``UpdateItem`` as much as a
+    ``TransactWriteItems``), and for a cancellation with a throttle among its
+    reasons whose other reasons, if any, are a lost race.
     """
     if error.response.get("Error", {}).get("Code") in _THROTTLE_CODES:
         return True
@@ -6155,7 +6156,9 @@ class SyncRepository:
                 other reason, once this raise's markers were removed (#860).
                 That includes a cancellation with a ``ValidationError`` or
                 ``ItemCollectionSizeLimitExceeded`` reason, and one that gives
-                no reason.
+                no reason. An error that is not a ``ClientError`` (a
+                connection failure) propagates as it is, and the markers
+                already set lapse at their deadline.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -6216,6 +6219,13 @@ class SyncRepository:
 
             self._run_in_executor(*[lambda shard=shard: one(shard) for shard in stamped])
 
+        results = self._run_in_executor(
+            *[lambda shard=shard: stamp(shard) for shard in range(current_count)]
+        )
+        images = {shard: image for shard, image, _count in results}
+        stamped = [shard for shard, image, _count in results if image is not None]
+        seen = max([count for _shard, _image, count in results] + [current_count])
+
         def give_up(error: ClientError) -> int:
             """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
             release(stamped)
@@ -6227,12 +6237,6 @@ class SyncRepository:
                 raise error
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
 
-        results = self._run_in_executor(
-            *[lambda shard=shard: stamp(shard) for shard in range(current_count)]
-        )
-        images = {shard: image for shard, image, _count in results}
-        stamped = [shard for shard, image, _count in results if image is not None]
-        seen = max([count for _shard, _image, count in results] + [current_count])
         if failed:
             return give_up(next((e for e in failed if not _is_throttled(e)), failed[0]))
         if any((count < 0 for _shard, _image, count in results)) or seen > current_count:
