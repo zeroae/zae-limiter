@@ -1254,6 +1254,9 @@ class TestLimitAddedToExistingBucketCapacity:
                 ]
             )
         repo._entity_cache[(repo._namespace_id, "seed-shard")] = (False, None, {"api": 2})
+        # A process that learned the count from shard 0 learned its generation
+        # with it; one that had not would read shard 0 once first (#858).
+        repo._bucket_generations[(repo._namespace_id, "seed-shard", "api")] = 0
         repo.set_resource_defaults("api", [rpm, session])
         repo.invalidate_config_cache()
         sync_limiter._resolve_limits("seed-shard", "api", None)
@@ -1530,6 +1533,34 @@ class TestFillInstantCapacity:
 
         assert outcomes == [None]
         assert self._counts(capacity_counter) == {**self.ZERO, "update_item": 1}
+
+    @pytest.mark.parametrize("shard", [0, 1])
+    def test_an_admission_and_its_rollback_are_one_write_each(
+        self, sync_limiter, capacity_counter, shard
+    ):
+        """Measured: 0 reads, 1 UpdateItem to enter and 1 to roll back = 0 RCU + 1 WCU each.
+
+        Each write is conditioned on the bucket generation it was planned at
+        (#858): one more term of the same write, on shard 0 and on a sibling,
+        never a read of shard 0.
+        """
+        repo = sync_limiter._repository
+        entity = f"fi-generation-{shard}"
+        self._bucket(sync_limiter, entity)
+        assert repo.raise_shards(entity, "api", 1) == 2
+        with pinned_shard(shard), sync_limiter.acquire(entity, "api", consume={"rpm": 1}):
+            pass  # this process has seen the shard
+
+        capacity_counter.reset()
+        with capacity_counter.counting(), self._update_outcomes(repo) as outcomes:
+            with pytest.raises(RuntimeError, match="abort"), pinned_shard(shard):
+                with sync_limiter.acquire(entity, "api", consume={"rpm": 1}):
+                    entered = self._counts(capacity_counter)
+                    raise RuntimeError("abort")
+
+        assert entered == {**self.ZERO, "update_item": 1}
+        assert outcomes == [None, None]
+        assert self._counts(capacity_counter) == {**self.ZERO, "update_item": 2}
 
     def test_a_misprediction_is_one_more_write_and_no_read(self, sync_limiter, capacity_counter):
         """Measured: 0 reads, 2 UpdateItems (the first refused) = 0 RCU + 2 WCU.

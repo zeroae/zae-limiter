@@ -289,7 +289,9 @@ class TestPlanQuotaShard:
         )
         assert count == 2
         assert grants["rpd"] == QuotaGrant(donor_shard=0, tokens_milli=500_000, donor_grant_count=1)
-        assert debits == [QuotaDonorDebit(0, "rpd", 500_000, 1, guard_rf_ms=ANY, guard_wa_ms=None)]
+        assert debits == [
+            QuotaDonorDebit(0, "rpd", 500_000, 1, guard_rf_ms=ANY, guard_wa_ms=None, generation=0)
+        ]
         assert debits[0].guard_rf_ms is not None and debits[0].guard_rf_ms <= now
 
     async def test_the_count_is_the_largest_stored(self, limiter):
@@ -529,7 +531,9 @@ class TestPlanQuotaShard:
         assert grants["session"].donor_shard == 0
         # Written without `gc` (legacy shape), so the debit matches its stored count.
         assert debits == [
-            QuotaDonorDebit(0, "session", 500_000, 1, None, now - 1000, legacy_shard_count=1)
+            QuotaDonorDebit(
+                0, "session", 500_000, 1, None, now - 1000, legacy_shard_count=1, generation=0
+            )
         ]
 
     async def test_a_legacy_sibling_holding_more_than_a_share_covers_by_its_balance(self, limiter):
@@ -544,7 +548,9 @@ class TestPlanQuotaShard:
             "e1", RESOURCE, [self.QUOTA], 1, 2, repo._now_ms()
         )
         assert grants["rpd"] == QuotaGrant(donor_shard=0, tokens_milli=500_000, donor_grant_count=1)
-        assert debits == [QuotaDonorDebit(0, "rpd", 500_000, 1, ANY, None, legacy_shard_count=2)]
+        assert debits == [
+            QuotaDonorDebit(0, "rpd", 500_000, 1, ANY, None, legacy_shard_count=2, generation=0)
+        ]
         await repo.transact_write(repo.build_quota_donor_debits("e1", RESOURCE, debits))
         assert await shard_balances(repo, "e1", "rpd", 1) == [200_000]
 

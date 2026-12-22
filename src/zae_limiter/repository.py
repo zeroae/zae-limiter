@@ -480,6 +480,39 @@ def _stamped_sgen(item: dict[str, Any]) -> int:
     return 0 if raw is None else int(raw)
 
 
+def _returns_generation(returns: dict[str, tuple[int, BucketState]]) -> int | None:
+    """The bucket generation the states of a fill-instant return were read at.
+
+    One item, so one generation: the first one a state carries. None when no
+    state was read off an item, and the return pins none.
+    """
+    return next(
+        (
+            state.stored_generation
+            for _milli, state in returns.values()
+            if state.stored_generation is not None
+        ),
+        None,
+    )
+
+
+def _follows_collapse(image: dict[str, Any], shard_id: int, generation: int) -> bool:
+    """Whether ``image`` is the bucket of ``generation`` after a collapse (ADR-157).
+
+    A collapse flips shard 0 to one shard under a newer generation and records
+    the one it replaced; the flip re-expresses shard 0's balance, so a debit
+    made before it is still there to return. Any other generation at the key
+    is another bucket.
+    """
+    raw = image.get(schema.BUCKET_FIELD_COLLAPSED_FROM, {}).get("N")
+    return (
+        shard_id == 0
+        and raw is not None
+        and int(raw) == generation
+        and _stamped_sgen(image) > generation
+    )
+
+
 def _stamped_pinc(item: dict[str, Any]) -> str | None:
     """The entity incarnation a bucket item carries (ADR-150), or None if none."""
     raw = item.get(schema.BUCKET_FIELD_PINC, {}).get("S")
@@ -3810,18 +3843,10 @@ class Repository:
             }
         }
 
-    async def refresh_bucket_generation(self, entity_id: str, resource: str) -> int:
-        """Re-read shard 0 and make its count and generation the cached truth (ADR-157).
+    async def _read_shard_0_stamp(self, entity_id: str, resource: str) -> tuple[int, int] | None:
+        """Shard 0's stored ``(shard_count, generation)``, or None when it does not exist.
 
-        Authoritative whatever the order of generations: a guard cancelled the
-        create, so what this process knew is wrong, including a generation
-        ahead of a re-created shard 0. Shard 0 absent means no count to trust:
-        the cache falls back to one shard, so the re-plan targets shard 0.
-
-        Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
-
-        Returns:
-            The shard count now cached.
+        One strongly consistent, projected ``GetItem`` (1 RCU).
         """
         client = await self._get_client()
         response = await client.get_item(
@@ -3835,8 +3860,30 @@ class Repository:
             ConsistentRead=True,
         )
         item = response.get("Item")
-        count = int(item.get("shard_count", {}).get("N", "1")) if item else 1
-        generation = _stamped_sgen(item) if item else 0
+        if not item:
+            return None
+        return int(item.get("shard_count", {}).get("N", "1")), _stamped_sgen(item)
+
+    async def refresh_bucket_generation(self, entity_id: str, resource: str) -> int:
+        """Re-read shard 0 and make its count and generation the cached truth (ADR-157).
+
+        Authoritative whatever the order of generations: a guard cancelled the
+        create, so what this process knew is wrong, including a generation
+        ahead of a re-created shard 0. Shard 0 absent means no count to trust:
+        the cache falls back to one shard, so the re-plan targets shard 0.
+
+        Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
+
+        Returns:
+            The shard count now cached.
+        """
+        count, generation = await self._read_shard_0_stamp(entity_id, resource) or (1, 0)
+        return self._adopt_bucket_generation(entity_id, resource, count, generation)
+
+    def _adopt_bucket_generation(
+        self, entity_id: str, resource: str, count: int, generation: int
+    ) -> int:
+        """Make a count and generation read strongly consistent off shard 0 the cached truth."""
         self._bucket_generations[(self._namespace_id, entity_id, resource)] = generation
         entry = self._entity_cache.get((self._namespace_id, entity_id))
         if entry is not None:
@@ -3846,6 +3893,23 @@ class Repository:
         self._rejection_cache.forget_bucket(self._namespace_id, entity_id, resource)
         self._fill_images.forget_bucket(self._namespace_id, entity_id, resource)
         return count
+
+    async def learn_bucket_generation(self, entity_id: str, resource: str) -> None:
+        """Ask shard 0 for a generation this process has never learned (ADR-157, #858).
+
+        Unlike :meth:`refresh_bucket_generation` nothing this process knew has
+        been shown wrong, so shard 0's image is learned from like any other
+        (:meth:`_learn_shard_count`): the generation is recorded and the
+        cached count only grows. A shard 0 that lags its siblings' count must
+        not narrow the draw (#439). Shard 0 absent records generation 0.
+
+        Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
+        """
+        stamp = await self._read_shard_0_stamp(entity_id, resource)
+        if stamp is None:
+            self._bucket_generations.setdefault((self._namespace_id, entity_id, resource), 0)
+            return
+        self._learn_shard_count(entity_id, resource, stamp[0], sgen=stamp[1])
 
     def learn_created_generation(self, entity_id: str, resource: str, sgen: int) -> None:
         """Record the generation a landed create stamped (ADR-157); never lowers one known."""
@@ -3945,6 +4009,10 @@ class Repository:
             item[schema.BUCKET_FIELD_PGEN] = {"N": str(pgen)}
         if pinc is not None:
             item[schema.BUCKET_FIELD_PINC] = {"S": pinc}
+        if sgen is None and shard_id:
+            # A sibling always joins the generation this process knows (#858):
+            # one stamped with none would disagree with shard 0 and be refused.
+            sgen = self.create_generation(entity_id, resource, shard_id, now_ms, created_empty=True)
         if sgen is not None:
             item[schema.BUCKET_FIELD_SGEN] = {"N": str(sgen)}
         # Only add TTL if specified (None means no TTL for entity-level config)
@@ -4023,6 +4091,9 @@ class Repository:
                 "TableName": self.table_name,
                 "Item": item,
                 "ConditionExpression": "attribute_not_exists(PK)",
+                # The item that won a lost create race: its generation is what
+                # the retry that debits it is pinned on (#858).
+                "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
             }
         }
 
@@ -4851,6 +4922,11 @@ class Repository:
         here, so the shard's cached state is forgotten here (ADR-147): tokens
         this process gives back must not be hidden by its own cache.
 
+        Every credit whose ceiling carries a ``generation`` is also pinned on
+        it, in the first write, the trimmed one and a ``tc``-only one (ADR-157,
+        #858): a refund must not land on a bucket that replaced the one its
+        debit was made on. One item, one generation, so one term.
+
         ``tokens=False`` writes ``tc`` only — a bypassed lease's adjustment,
         release or rollback, which never debited ``tk`` (#311).
         ``counter=False`` writes ``tk`` only — the refund of an enforce-shaped
@@ -4893,8 +4969,13 @@ class Repository:
                 condition_parts += _credit_limit_terms(
                     i, name, delta, ceilings[name], attr_names, attr_values
                 )
-            credited = tokens and delta < 0 and name in ceilings
-            period = ceilings[name].quota_period if credited else None
+            credited = delta < 0 and name in ceilings
+            generation = ceilings[name].generation if credited else None
+            if generation is not None and "#sg" not in attr_names:
+                # In both writes, with or without a balance: a credit never
+                # lands on the item that replaced its debit's (ADR-157, #858).
+                condition_parts.append(schema.generation_pin(generation, attr_names, attr_values))
+            period = ceilings[name].quota_period if tokens and credited else None
             if period is not None:
                 # In both writes: a quota credit lands only in its debit's period.
                 condition_parts += _credit_period_terms(i, name, period, attr_names, attr_values)
@@ -5073,6 +5154,8 @@ class Repository:
             "ConditionExpression": "attribute_exists(PK) AND attribute_exists(#byp)",
             "ExpressionAttributeNames": names,
             "ExpressionAttributeValues": values,
+            # The image tells a cleared bypass from a replaced bucket (#858).
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         }
         return {"Update": update}
 
@@ -5546,7 +5629,10 @@ class Repository:
             # enforce-shaped write would fail on the same deadline. So does a
             # #724 CONTENTION: nothing was written and there is no image, so
             # nothing says the bypass was cleared, and a second write on the
-            # same busy item would only collide again (review D8).
+            # same busy item would only collide again (review D8). Nor does an
+            # UNDECIDED: a raise holds the shard, or it is a sibling of another
+            # generation than shard 0's (#858), and an enforce-shaped write
+            # would be refused the same way.
             if (
                 result.success
                 or result.bypassed
@@ -5555,6 +5641,7 @@ class Repository:
                     SpeculativeFailureReason.BUCKET_MISSING,
                     SpeculativeFailureReason.SCHEDULE_BOUNDARY,
                     SpeculativeFailureReason.CONTENTION,
+                    SpeculativeFailureReason.UNDECIDED,
                 )
             ):
                 return result
@@ -5568,7 +5655,9 @@ class Repository:
             bypass_shape=False,
         )
         if result.success and result.bypassed:
-            await self._refund_bypassed_debit(entity_id, resource, consume, shard_id, result)
+            # The shard the write landed on: a sibling a collapse retired sends
+            # the request to shard 0 (`_recover_sibling`).
+            await self._refund_bypassed_debit(entity_id, resource, consume, result.shard_id, result)
         return result
 
     async def _refund_bypassed_debit(
@@ -5626,6 +5715,80 @@ class Repository:
         for state in result.buckets:
             state.tokens_milli += consume.get(state.limit_name, 0) * 1000
 
+    def _stale_sibling(
+        self, key: tuple[str, str, str], shard_id: int, item: dict[str, Any]
+    ) -> bool:
+        """Whether ``item`` is a shard N>0 of another generation than the one known (#858).
+
+        Only shard 0 says which generation a bucket is in (ADR-157). A sibling
+        carrying any other one, newer or older, is not this bucket's shard: an
+        orphan a collapse has not deleted, or an item that replaced it. Its
+        image is not written to and teaches this process nothing. A process
+        that knows no generation for the bucket has not asked shard 0 yet, so
+        no sibling agrees with it: unknown is not generation 0.
+        """
+        return shard_id != 0 and _stamped_sgen(item) != self._bucket_generations.get(key)
+
+    async def _recover_sibling(
+        self,
+        entity_id: str,
+        resource: str,
+        consume: dict[str, int],
+        ttl_seconds: int | None,
+        shard_id: int,
+        now_ms: int,
+        item: dict[str, Any],
+        *,
+        bypass_shape: bool,
+        recovered: bool,
+    ) -> SpeculativeResult:
+        """Decide a request whose sibling shard disagrees with the generation known (#858).
+
+        Shard 0 is read again (:meth:`refresh_bucket_generation`, 1 RCU), since
+        the disagreement may be this process's own stale cache. Then, with the
+        request's own clock reading and write budget:
+
+        - the sibling carries shard 0's generation after all and shard 0 still
+          counts it: the write is sent to it again;
+        - shard 0 is now a single shard (a collapse landed, and the sibling is
+          the orphan it has not deleted yet): the write goes to shard 0;
+        - anything else, or a second disagreement in one request
+          (``recovered``): nothing is written and the answer is ``UNDECIDED``,
+          the contended 429, marked ``stale`` so a caller probing for another
+          shard keeps the answer it already has.
+
+        A write sent again keeps the caller's ``bypass_shape``: the caller
+        reads the result as that shape's.
+        """
+        key = (self._namespace_id, entity_id, resource)
+        target: int | None = None
+        if not recovered:
+            count = await self.refresh_bucket_generation(entity_id, resource)
+            if _stamped_sgen(item) == self._bucket_generations[key] and shard_id < count:
+                target = shard_id
+            elif count == 1:
+                target = 0
+        if target is not None:
+            return await self._speculative_consume_once(
+                entity_id,
+                resource,
+                consume,
+                ttl_seconds,
+                target,
+                now_ms,
+                bypass_shape=bypass_shape,
+                recovered=True,
+            )
+        result = self._image_result(
+            item,
+            self._deserialize_composite_bucket(item),
+            shard_id,
+            success=False,
+            reason=SpeculativeFailureReason.UNDECIDED,
+        )
+        result.stale = True
+        return result
+
     async def _speculative_consume_once(
         self,
         entity_id: str,
@@ -5636,6 +5799,7 @@ class Repository:
         now_ms: int,
         *,
         bypass_shape: bool,
+        recovered: bool = False,
     ) -> SpeculativeResult:
         """Issue a single speculative UpdateItem on a bucket shard.
 
@@ -5668,7 +5832,27 @@ class Repository:
         # An item this process has seen storing fill instants is written by
         # ADR-154's two writes, chosen from that image (#819).
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
+        bypass_key = (self._namespace_id, entity_id, resource)
+        if shard_id and bypass_key not in self._bucket_generations:
+            # A sibling, and this process has never learned the bucket's
+            # generation: shard 0 is asked first (1 RCU, once), so no sibling
+            # is written, or read as generation 0, on a guess (#858).
+            await self.learn_bucket_generation(entity_id, resource)
         cached = self._fill_images.get(fill_key)
+        if cached is not None and self._stale_sibling(bypass_key, shard_id, cached.item):
+            # A sibling's image from another generation than the one known
+            # (ADR-157, #858): never written from.
+            return await self._recover_sibling(
+                entity_id,
+                resource,
+                consume,
+                ttl_seconds,
+                shard_id,
+                now_ms,
+                cached.item,
+                bypass_shape=bypass_shape,
+                recovered=recovered,
+            )
         if cached is not None:
             decided = await self._speculative_consume_fill(
                 entity_id,
@@ -5680,6 +5864,8 @@ class Repository:
                 cached.item,
                 fresh=False,
                 budget=budget,
+                bypass_shape=bypass_shape,
+                recovered=recovered,
             )
             if decided is not None:
                 return decided
@@ -5687,7 +5873,6 @@ class Repository:
             # it may be stale (the slow pass that fixed the item stores none),
             # so it was forgotten and today's write asks the item itself.
         client = await self._get_client()
-        bypass_key = (self._namespace_id, entity_id, resource)
 
         # Build ADD expression for each limit
         add_parts: list[str] = []
@@ -5811,6 +5996,17 @@ class Repository:
         attr_names["#xi"] = schema.BUCKET_FIELD_XI
         condition_parts.append("attribute_not_exists(#xi)")
 
+        # A sibling only in the generation shard 0 taught (ADR-157, #858): one
+        # carrying another is an orphan a collapse left or an item that
+        # replaced the shard, and must not be debited. Shard 0 is not pinned:
+        # it is the one item that says which generation the bucket is in.
+        if shard_id:
+            condition_parts.append(
+                schema.generation_pin(
+                    self._bucket_generations.get(bypass_key, 0), attr_names, attr_values
+                )
+            )
+
         # Never while a raise holds the item (ADR-156): a `tk` it converts is
         # pinned, and this write would break the pin.
         guard, guard_names, guard_values = schema.raise_guard(now_ms)
@@ -5892,6 +6088,19 @@ class Repository:
                 )
             if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 old_item = cast(dict[str, Any] | None, e.response.get("Item"))
+                if old_item and self._stale_sibling(bypass_key, shard_id, old_item):
+                    # Not this bucket's shard (#858): its image teaches nothing.
+                    return await self._recover_sibling(
+                        entity_id,
+                        resource,
+                        consume,
+                        ttl_seconds,
+                        shard_id,
+                        now_ms,
+                        old_item,
+                        bypass_shape=bypass_shape,
+                        recovered=recovered,
+                    )
                 if old_item:
                     old_bypassed = self._learn_bypass(bypass_key, old_item, now_ms)
                     old_buckets = self._deserialize_composite_bucket(old_item)
@@ -6030,6 +6239,8 @@ class Repository:
                             old_item,
                             fresh=True,
                             budget=budget,
+                            bypass_shape=bypass_shape,
+                            recovered=recovered,
                         )
                         assert decided is not None  # a fresh image always decides
                         return decided
@@ -6162,6 +6373,8 @@ class Repository:
         *,
         fresh: bool,
         budget: fill_instant.WriteBudget,
+        bypass_shape: bool = False,
+        recovered: bool = False,
     ) -> SpeculativeResult | None:
         """The fast path on an item storing fill instants (ADR-154, #819).
 
@@ -6189,6 +6402,13 @@ class Repository:
         A cached image is refreshed only by a fast-path write, so trusted here
         it could keep a shard off the fast path after the slow pass that fixed
         it, or answer 403 after another process lifted a disable.
+
+        Every write is pinned on the bucket generation of the image it was
+        chosen from (ADR-157, #858). A failed write whose ``ALL_OLD`` is a
+        sibling of another generation than the one known is never retried
+        from: :meth:`_recover_sibling` decides (``recovered`` says it already
+        has, once, for this request), sending any write of its own in the
+        caller's ``bypass_shape``.
         """
         client = await self._get_client()
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
@@ -6363,6 +6583,7 @@ class Repository:
                 ttl_seconds=ttl_seconds,
                 expressed_ms=xi,
                 shard_count=int(item.get("shard_count", {}).get("N", "1")),
+                sgen=_stamped_sgen(item),
                 item_sched=(
                     item.get(schema.BUCKET_FIELD_SCHED, {}).get("S"),
                     item.get(schema.BUCKET_FIELD_SCHED_TZ, {}).get("S"),
@@ -6387,6 +6608,19 @@ class Repository:
                 if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
                     raise
                 old_item = cast(dict[str, Any] | None, e.response.get("Item"))
+                if old_item is not None and self._stale_sibling(bypass_key, shard_id, old_item):
+                    # Not this bucket's shard (#858): its image teaches nothing.
+                    return await self._recover_sibling(
+                        entity_id,
+                        resource,
+                        consume,
+                        ttl_seconds,
+                        shard_id,
+                        now_ms,
+                        old_item,
+                        bypass_shape=bypass_shape,
+                        recovered=recovered,
+                    )
                 if old_item is not None:
                     old_states = {
                         s.limit_name: s for s in self._deserialize_composite_bucket(old_item)
@@ -6499,6 +6733,11 @@ class Repository:
         ``RateLimiterUnavailable`` after :data:`_DEBIT_ATTEMPTS`, as a
         persistent backend error does (#682). ``counter=False`` leaves ``tc``
         alone: a debt moved between shards (ADR-157) is not new consumption.
+
+        Each write is pinned on the bucket generation of the image it was
+        planned from (#858). A best-effort debit (``attempts`` with ``item``)
+        whose bucket was replaced by one of another generation is given up:
+        it belongs to the bucket that admitted the request.
         """
         client = await self._get_client()
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
@@ -6515,6 +6754,15 @@ class Repository:
                 current = await self._read_bucket_item(entity_id, resource, shard_id)
                 fresh = True
         for _attempt in range(attempts or _DEBIT_ATTEMPTS):
+            if (
+                attempts is not None
+                and item is not None
+                and current is not None
+                and _stamped_sgen(current) != _stamped_sgen(item)
+            ):
+                # A best-effort debit belongs to the bucket that admitted the
+                # request: one of another generation replaced it (#858).
+                return None
             if await self._wait_out_raise(current):
                 # A raise held the item (ADR-156): it has landed or lapsed by
                 # now, and the item it left is read again.
@@ -6565,6 +6813,7 @@ class Repository:
                 ttl_seconds=None,
                 expressed_ms=xi,
                 shard_count=int(current.get("shard_count", {}).get("N", "1")),
+                sgen=_stamped_sgen(current),
                 item_sched=(
                     current.get(schema.BUCKET_FIELD_SCHED, {}).get("S"),
                     current.get(schema.BUCKET_FIELD_SCHED_TZ, {}).get("S"),
@@ -6691,6 +6940,8 @@ class Repository:
         sets = ["#zxi = :zxi"]
         guard, guard_names, guard_values = schema.raise_guard(now_ms)
         conditions = ["attribute_exists(PK)", "#zxi = :zxir", guard]
+        # Never onto a bucket of another generation than the one read (#858).
+        conditions.append(schema.generation_pin(_stamped_sgen(item), names, values))
         names.update(guard_names)
         values.update(guard_values)
         for i, state in enumerate(states):
@@ -6745,6 +6996,7 @@ class Repository:
         expressed_ms: int,
         shard_count: int,
         item_sched: tuple[str | None, str | None],
+        sgen: int,
         bypassed: bool = False,
         guards: bool = True,
         soft_pins: dict[str, int | None] | None = None,
@@ -6765,7 +7017,10 @@ class Repository:
         (enforce) or a live one (``bypassed``); a soft debit carries only the
         pins. ``soft_pins`` pins each soft limit the admission leaves out on
         the stamp it read, so one a fan-out removed since is decided as hard
-        on the retry. Every token is positional (#634).
+        on the retry. ``sgen`` is the bucket generation of the image the write
+        was chosen from (ADR-157, 0 for an item carrying none): the item is
+        pinned on it, so the write never lands on an item that replaced that
+        one (#858). Every token is positional (#634).
         """
         set_parts: list[str] = []
         add_parts: list[str] = []
@@ -6847,6 +7102,7 @@ class Repository:
         conditions.append(
             "(attribute_not_exists(#zsc) OR #zsc = :zsc)" if shard_count == 1 else "#zsc = :zsc"
         )
+        conditions.append(schema.generation_pin(sgen, names, values))
         # Never while a raise holds the item (ADR-156): its pins would break.
         guard, guard_names, guard_values = schema.raise_guard(now_ms)
         conditions.append(guard)
@@ -6928,11 +7184,17 @@ class Repository:
         so a return that fails its pins is dropped (an under-admission). So is
         one that finds a live raise marker at ``now_ms`` (the clock when
         omitted, ADR-156): a raise in progress is pinned on every fill instant.
+        It is also pinned on the bucket generation the states were read at
+        (ADR-157, #858): a return never lands on the item that replaced the
+        debit's own. States not read off an item carry none and pin nothing.
         """
         add_parts: list[str] = []
         conditions: list[str] = ["attribute_exists(PK)"]
         names: dict[str, str] = {}
         values: dict[str, Any] = {}
+        generation = _returns_generation(returns)
+        if generation is not None:
+            conditions.append(schema.generation_pin(generation, names, values))
         for i, (name, (milli, state)) in enumerate(returns.items()):
             # The parameters in force at the item's `xi`: the debit's, since
             # the write is pinned on that `xi` (a schedule may override `rp`).
@@ -6997,10 +7259,16 @@ class Repository:
         failure's image, its ``xi``, parameters and shard count, and re-sent, up
         to ``_RETURN_ATTEMPTS`` times (ADR-155). Only then, or when the item or
         the limit is gone, is it dropped: an under-admission, logged at debug.
+        So is one whose item now belongs to another bucket generation
+        (ADR-157, #858): the bucket was replaced, and the replacement never
+        lent these tokens. The one generation change a return follows is a
+        collapse of this very bucket (:func:`_follows_collapse`), whose shard 0
+        still holds the debit.
         Returns whether it landed. Any other error is raised.
         """
         if not returns:
             return True
+        generation = _returns_generation(returns)
         client = await self._get_client()
         for _attempt in range(_RETURN_ATTEMPTS):
             request = self.build_fill_return(
@@ -7032,6 +7300,11 @@ class Repository:
             if await self._wait_out_raise(image):
                 # A raise held the item (ADR-156): rebuilt from what it left.
                 image = await self._read_bucket_item(entity_id, resource, shard_id)
+            if image and generation is not None and _stamped_sgen(image) != generation:
+                if not _follows_collapse(image, shard_id, generation):
+                    logger.debug("Fill-instant return dropped: the bucket was replaced")
+                    return False
+                generation = _stamped_sgen(image)
             rebuilt = self._returns_against(image, returns)
             if rebuilt is None:
                 logger.debug("Fill-instant return dropped: the item no longer carries it")
@@ -10496,6 +10769,7 @@ class Repository:
                 expressed_ms=stored_xi if stored_fi is not None else None,
                 stored_fill_instant=stored_fi,
                 stored_expressed_ms=stored_xi,
+                stored_generation=_stamped_sgen(item),
                 raise_until_ms=raise_until,
             )
             if stored_fi is not None and not state.is_dripping_state:
@@ -11262,17 +11536,17 @@ class Repository:
 
         return pks
 
-    async def _entity_bucket_items(self, entity_id: str, resource: str) -> list[dict[str, Any]]:
-        """Every shard item of one (entity, resource): GSI3 discovery + BatchGetItem."""
-        pks = await self._discover_entity_bucket_pks(entity_id, resource)
-        if not pks:
-            return []
+    async def _bucket_items(
+        self, entity_id: str, pks: Sequence[str], *, consistent_read: bool = False
+    ) -> list[dict[str, Any]]:
+        """The bucket items at ``pks`` that exist, one ``BatchGetItem`` per 100 keys."""
         keys = [{"PK": {"S": pk}, "SK": {"S": schema.sk_state()}} for pk in pks]
         items: list[dict[str, Any]] = []
         for start in range(0, len(keys), 100):
             items.extend(
                 await self._batch_get_all(
                     keys[start : start + 100],
+                    consistent_read=consistent_read,
                     context=f"quota shards for entity {entity_id!r}",
                     entity_id=entity_id,
                 )
@@ -11305,6 +11579,15 @@ class Repository:
         the returned debits ride in the acquire's own transaction (I5), built
         by :meth:`build_quota_donor_debits`.
 
+        A sibling N>0 of another bucket generation than shard 0's is left out
+        of the plan (ADR-157, #858): it neither covers a slot nor donates.
+        When the images read and the generation this process knows do not all
+        agree, no image is trusted: every shard the index listed, and shard 0,
+        is read again strongly consistent (1 RCU per 4 KB of each, only then),
+        and shard 0's answer becomes the generation this process knows, unless
+        it learned another while that read was in flight. The generation known
+        when this returns is the one the siblings were kept or left out by.
+
         Returns:
             ``(count, {quota_name: QuotaGrant}, debits)``. Grants and debits
             are empty when ``limits`` holds no quota or ``shard_count <= 1``
@@ -11314,11 +11597,58 @@ class Repository:
         quotas = [limit for limit in limits if limit.is_quota]
         if not quotas or shard_count <= 1:
             return shard_count, {}, []
+        # A sibling N>0 of another generation than shard 0's is an orphan, or a
+        # bucket that replaced a sibling: it holds another bucket's tokens
+        # (ADR-157, #858). The read below is eventually consistent, so an
+        # image of another generation may also be a live shard's, served late
+        # (or this process may know a generation shard 0 no longer carries: a
+        # bucket re-created at a lower one). Images and cache that do not all
+        # agree settle nothing, so each key is asked again, strongly
+        # consistent, and only what still disagrees with shard 0 is dropped.
+        generation_key = (self._namespace_id, entity_id, resource)
+        pks = await self._discover_entity_bucket_pks(entity_id, resource)
+        items = await self._bucket_items(entity_id, pks)
+        known = self._bucket_generations.get(generation_key)
+        generations = {_stamped_sgen(item) for item in items}
+        if known is not None:
+            generations.add(known)
+        if len(generations) > 1:
+            # Every shard the index listed, also one the first read did not
+            # return, and shard 0: 1 RCU per 4 KB of each.
+            head = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
+            items = await self._bucket_items(entity_id, sorted({*pks, head}), consistent_read=True)
         stored: dict[int, dict[str, Any]] = {}
-        for item in await self._entity_bucket_items(entity_id, resource):
+        shard_0: dict[str, Any] | None = None
+        for item in items:
             sibling_id = schema.parse_bucket_pk(item["PK"]["S"])[3]
+            if sibling_id == 0:
+                shard_0 = item
             if sibling_id != shard_id:
                 stored[sibling_id] = item
+        if shard_0 is not None:
+            # Shard 0 says which generation the bucket is in, the recipient's
+            # own image included. One older than the generation this process
+            # knew can only be the settled read's, and then what it knew is
+            # wrong: unless it learned another while that read was in flight,
+            # when the answer is the one that is out of date (a collapse).
+            # Any other image is learned from like every image of shard 0, so
+            # a shard 0 that lags its siblings' count does not narrow the draw
+            # (#439).
+            stamped = _stamped_sgen(shard_0)
+            stamped_count = self._stored_shard_count(shard_0)
+            unmoved = self._bucket_generations.get(generation_key) == known
+            if known is not None and stamped < known and unmoved:
+                self._adopt_bucket_generation(entity_id, resource, stamped_count, stamped)
+            else:
+                self._learn_shard_count(entity_id, resource, stamped_count, sgen=stamped)
+        # No shard 0 (swept, or not listed yet): the generation known stands.
+        generation = self._bucket_generations.get(generation_key)
+        if generation is not None:
+            stored = {
+                sid: item
+                for sid, item in stored.items()
+                if sid == 0 or _stamped_sgen(item) == generation
+            }
         counts = {sid: self._stored_shard_count(item) for sid, item in stored.items()}
         count = max([shard_count, *counts.values()])
 
@@ -11382,6 +11712,13 @@ class Repository:
                     [(sid, sizes.get(sid, [])) for sid in lagging],
                     count,
                 )
+                if self._bucket_generations.get(generation_key) != generation:
+                    # Another generation was learned while the raise was being
+                    # written: the plan is made again, on that one, so the
+                    # generation known when this returns is the plan's.
+                    return await self.plan_quota_shard(
+                        entity_id, resource, limits, shard_id, shard_count, now_ms
+                    )
         return count, grants, debits
 
     async def _freeze_and_raise_shard_counts(
@@ -11622,6 +11959,7 @@ class Repository:
             guard_rf_ms=guard_rf_ms,
             guard_wa_ms=guard_wa_ms,
             legacy_shard_count=(cls._stored_shard_count(donor) if stored_gc is None else None),
+            generation=_stamped_sgen(donor),
         )
 
     def build_quota_donor_debits(
@@ -11634,7 +11972,9 @@ class Repository:
         a v0.14 item, design §9); and its grant is still the current period
         (calendar ``rf >= edge``; session ``wa`` unchanged). Several quotas
         moving off one donor share one ``Update``: a transaction may touch an
-        item once. Tokens are positional (#634).
+        item once. Tokens are positional (#634). The write is pinned on the
+        bucket generation the donor was read at (ADR-157, #858), so a move
+        never debits the item that replaced its donor.
         """
         by_shard: dict[int, list[QuotaDonorDebit]] = {}
         for debit in debits:
@@ -11668,6 +12008,8 @@ class Repository:
                     names[f"#qw{i}"] = schema.bucket_attr(debit.limit_name, schema.BUCKET_FIELD_WA)
                     values[f":qw{i}"] = {"N": str(debit.guard_wa_ms)}
                     conds.append(f"#qw{i} = :qw{i}")
+            if group[0].generation is not None:
+                conds.append(schema.generation_pin(group[0].generation, names, values))
             items.append(
                 {
                     "Update": {

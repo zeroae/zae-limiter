@@ -1563,6 +1563,7 @@ async def _debit_elsewhere(repo: Repository, entity_id: str, tokens: int, at_ms:
         expressed_ms=int(item[schema.BUCKET_FIELD_XI]["N"]),
         shard_count=1,
         item_sched=(None, None),
+        sgen=int(item.get(schema.BUCKET_FIELD_SGEN, {}).get("N", "0")),
         guards=False,
     )
     client = await repo._get_client()

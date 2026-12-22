@@ -312,6 +312,20 @@ def decode_stamp(attr: dict[str, Any] | None) -> int | None:
     return int(raw)
 
 
+def generation_pin(generation: int, names: dict[str, str], values: dict[str, Any]) -> str:
+    """The condition term pinning a write on its bucket's generation (ADR-157, #858).
+
+    Adds ``#sg`` / ``:sg`` to ``names`` and ``values`` and returns the term. A
+    write that moves a balance carries it, so what a client holds about one
+    bucket (a lease's refund, a cached image) never lands on the item that
+    replaced it at the same key. Generation 0 also matches an item written
+    before v0.19.0, which carries no ``sgen``.
+    """
+    names["#sg"] = BUCKET_FIELD_SGEN
+    values[":sg"] = {"N": str(generation)}
+    return "(attribute_not_exists(#sg) OR #sg = :sg)" if generation == 0 else "#sg = :sg"
+
+
 def shard_guard_condition(
     shard_id: int, sgen: int, now_ms: int
 ) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
@@ -404,6 +418,12 @@ BUCKET_FIELD_PGEN = "pgen"
 # only on reading a newer generation; within one generation the count stays
 # monotonic.
 BUCKET_FIELD_SGEN = "sgen"
+
+# The generation a collapse replaced (ADR-157, #858), written on shard 0 by the
+# flip beside the new `sgen`. A refund pinned on that exact generation may
+# follow the collapse: the debit it returns is still in shard 0's balance. A
+# fresh bucket at the same key carries none, so no refund follows a re-create.
+BUCKET_FIELD_COLLAPSED_FROM = "collapsed_from"
 
 # Incarnation (ADR-150). A random token `create_entity` writes on META, and
 # every owner stamp copies onto the bucket beside `pgen`. A generation is only

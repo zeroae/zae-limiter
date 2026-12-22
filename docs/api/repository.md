@@ -122,6 +122,12 @@ Implement this protocol to use a different storage backend (e.g., for testing).
       (`SET vu = 0` on DynamoDB).
     - `pin`: the item's (`shard_count`, `vu`, item-level schedule strings) as the
       ceiling saw them, held beside the ceilings.
+    - `CreditCeiling.generation`: the bucket generation the debit was made in
+      (ADR-157), or `None` for none. When set, fail the write unless the item
+      still carries that generation (`sgen`; an item with none is generation 0),
+      in the first write, the `trim=True` one and a `tokens=False` one alike. A
+      credit onto an item that replaced the debit's bucket hands back tokens
+      the replacement never lent.
 
     **`build_composite_normal(read_tokens=...)`**: limit name → the `tk` the
     slow pass read (millitokens). For every limit whose refill delta is
@@ -264,6 +270,29 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     write that moves a fill instant, `xi` or the shard count must refuse a
     live marker (`schema.raise_guard`). It is optional: on a backend without
     it the limiter calls `bump_shard_count`, as for a quota-only bucket.
+
+!!! note "New in v0.19.0: writes check the bucket generation (ADR-157, #858)"
+    A bucket item carries the generation `sgen` it belongs to (an item with
+    none is generation 0), and the lease pins what it writes on the one it
+    read, so nothing lands on an item that replaced the bucket at the same
+    key. For a custom backend:
+
+    - Decode the item's `sgen` onto `BucketState.stored_generation` (leave it
+      `None` for a state not read off an item). The lease copies it into
+      `CreditCeiling.generation` (above) and pins its commit on it.
+    - `build_quota_donor_debits`: when `QuotaDonorDebit.generation` is set,
+      fail the donor's write unless the item still carries that generation.
+    - `build_composite_create` and `build_bypass_consume` should return the
+      item on a failed condition (`ReturnValuesOnConditionCheckFailure`): the
+      lease reads the generation of the item that won a create race, and tells
+      a replaced bucket from a cleared bypass, from that image. A backend that
+      returns none keeps working with fewer writes pinned.
+    - `SpeculativeResult.stale` marks an `UNDECIDED` failure that wrote nothing
+      because the shard carries another generation than shard 0. The limiter
+      then keeps the answer an earlier shard gave.
+
+    The lease's commit pins nothing on a backend without the generation cache
+    (`_bucket_generations`).
 
 !!! warning "Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)"
     Debits, refunds and adjustments add to or subtract from a balance, so a

@@ -88,6 +88,7 @@ from .sync_lease import (
     check_amounts,
     credit_ceilings,
     credit_image,
+    known_generation,
     write_credit,
 )
 from .sync_repository import SyncRepository
@@ -1823,6 +1824,8 @@ class SyncRateLimiter:
             retry = self._repository.speculative_consume(
                 entity_id, resource, consume, ttl_seconds, shard_id=new_shard, now_ms=now_ms
             )
+            new_shard = retry.shard_id
+            tried_shards.add(new_shard)
             if retry.success and retry.cascade and retry.parent_id:
                 self._compensate_speculative(
                     entity_id, resource, consume, new_shard, retry.buckets, bypassed=retry.bypassed
@@ -1835,6 +1838,8 @@ class SyncRateLimiter:
                     None,
                 )
             if retry.failure_reason == SpeculativeFailureReason.UNDECIDED:
+                if retry.stale:
+                    continue
                 raise _undecided_rejection(retry.old_buckets, consume, now_ms)
             if retry.failure_reason in (
                 SpeculativeFailureReason.BUCKET_MISSING,
@@ -3332,6 +3337,11 @@ class SyncRateLimiter:
                 }
                 donor_debits = []
             debit_for = {debit.limit_name: debit for debit in donor_debits}
+            plan_generation = (
+                known_generation(self._repository, eid, resource)
+                if quota_needing and plan_count > 1
+                else None
+            )
             if any_existing:
                 seed_shard_count = grant_count
             else:
@@ -3497,6 +3507,7 @@ class SyncRateLimiter:
                         _stored_reset_after_seconds=stored_rsa,
                         _granted=granted or (is_new and limit.is_quota),
                         _donor_debit=donor,
+                        _plan_generation=plan_generation,
                         _created_empty=created_empty and state.fill_instant is not None,
                         _soft_trusted=soft_authority[eid] != _SOFT_FROM_ITEM or restamp_soft,
                         _soft_restamp=soft_authority[eid] == _SOFT_FROM_CONFIG or restamp_soft,

@@ -121,6 +121,9 @@ class SpeculativeResult:
             nested write in ``parent_result`` went to: the cached parent, which
             the item's ``parent_id`` can contradict after a move (ADR-150).
             None when no parallel parent write was issued.
+        stale: On an ``UNDECIDED`` failure, the shard is a sibling of another
+            bucket generation than shard 0's (ADR-157, #858): nothing was
+            written, and its image says nothing about this bucket.
     """
 
     success: bool
@@ -142,6 +145,7 @@ class SpeculativeResult:
     pinc: str | None = None
     sgen: int | None = None
     debited_parent_id: str | None = None
+    stale: bool = False
 
     @property
     def stamp_is_policy(self) -> bool:
