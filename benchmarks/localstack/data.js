@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797905657406,
+  "lastUpdate": 1797910075735,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -42151,6 +42151,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.17706823800613164",
             "extra": "mean: 1.1608412835999957 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "83ee9a4e9e72bcdc1ea11c1752350d05d031d944",
+          "message": "🐛 fix(repository): send a bucket write once when its outcome is unknown (#879)\n\nCloses #731\nCloses #861\n\n## Summary\n\nA debit or refund whose reply was lost was sent again by the AWS SDK\nand, when the first send had landed, was applied twice: a debit of 10\ncounted 20, and a rollback of 10 returned 20, which admits more than the\nlimit. A write to one bucket item that moves a balance is now sent once\nwhen its outcome is unknown, and the error is reported. A lease write\nthat timed out also no longer surfaces as `AttributeError` (#861).\n\n```text\non(reply to an UpdateItem / PutItem of a bucket item)\n  if the write only stamps (SET / REMOVE under a condition)   -> SDK retries, as before\n  if no reply, a 408, a 5xx, or a body failing its checksum   -> raise now, never re-send\n  otherwise (throttle, failed condition, conflict)            -> SDK retries, as before\n\nreads, DeleteItem, config writes, TransactWriteItems          -> unchanged\n```\n\n**Stamps keep the SDK's retries, which narrows the decision's wording\n(\"single-item bucket write\").** They behave exactly as on `main`;\nguarding them too left a sibling shard on its old count after one\ntransient 5xx (1250 admitted against 1000). The [decision comment on\n#731](https://github.com/zeroae/zae-limiter/issues/731#issuecomment-7933911146)\nrecords this.\n\nA multi-item lease commit needed no change: botocore already re-sends a\n`TransactWriteItems` under one `ClientRequestToken`, now pinned by\ntests.\n\n## Evidence\n\nLimit 1000, amount 10; the first `UpdateItem` lands and its reply is\nreplaced with a `ReadTimeoutError`.\n\n- **Before** (`main` and v0.18.1, as recorded on #731): speculative\ndebit `tc` **+20**, rollback **-20**.\n**After:** one write each, **+10** and **-10**\n(`test_a_speculative_debit_is_applied_once`,\n`test_a_rollback_is_applied_once`, rate and quota, async and sync).\n- On the merged head `ba86892d` (with `main` at `6007c37b`):\n`tests/unit/` 8526 passed, gevent 45 passed; the pre-push hook reports\ndiff coverage 100%.\n- `tests/integration/test_ambiguous_writes.py` on LocalStack: 4 passed.\n- CI on `ba86892d`: all checks green, `codecov/patch` at 100% once every\nflag had uploaded. The benchmark alert on that run did not reproduce\nlocally against `main`'s source (see the PR comment).\n\nNot run locally: the other integration and e2e suites, and real AWS. CI\nruns the first two.\n\n## Merge Danger\n\n**Door:** two-way\n\nReverting restores the SDK's retries. No schema or stored-data change.\n\n**Blast Radius:** every balance write\n\n- A genuine 5xx or connection reset that wrote nothing is no longer\nretried for a debit, refund or adjustment. Under `BLOCK` the caller sees\n`RateLimiterUnavailable` where the retry used to succeed; under `ALLOW`\nthe request is admitted uncounted.\n- A debit that landed with its reply lost is not refunded, and a refund\nwhose reply is lost is not re-sent: at most one request's tokens\nunder-admitted, never a refund applied twice.\n- A custom `RepositoryProtocol` backend owes the same rule\n(`docs/api/repository.md`).\n\nThese costs are the owner's decision on #731. Timeouts, retry mode and\npool size stay with #800.\n\n## Ticket\n\nFrom #731:\n\n- [x] A design decision is recorded in the issue\n([comment](https://github.com/zeroae/zae-limiter/issues/731#issuecomment-7933911146)):\nneither option B nor one-item transactions; the write is sent once.\n- [x] A unit test sends a refund, loses the reply after the write\nlanded, and asserts the credit is applied exactly once.\n\nFrom the first comment on #731 (the lease commit):\n\n- [x] The commit's re-send is idempotent. No explicit\n`{lease_id}-{attempt}` token was added: botocore fills in a fresh\n`ClientRequestToken` per call and re-sends under it, and each send of\nours gets its own, so one token never carries two payloads.\n- [x] A timeout or connection error on the commit is treated as \"may\nhave landed\": a one-item commit (a plain `UpdateItem` / `PutItem`) falls\nunder the hook, and nothing is refunded.\n- [x] A unit test: the commit lands, the reply is lost, the SDK\nre-sends, one debit.\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #731 A refund retried after an ambiguous write can land twice;\n#861 A transport error on a lease write is masked by AttributeError\n\n## Also fixed\n\n- #861: a transport error on a lease write surfaced as `AttributeError`\n(`989dedf5`).\n- A refund whose outcome is unknown now forgets the shard's cached\nstate, since it may have landed (`5de357b7`).\n- A re-sent shard-count stamp or raise marker that fails on its own\nfirst send is recognised as ours, also across a conflict retry\n(`8d7a86ae`, `ba5a46ea`).\n\n## New issues\n\nFound in review, all pre-existing, none under a spec: #870, #871, #872,\n#873, #874, #876.\n\n## Council review\n\nRounds: 4\n\n| Delegate | Round 1 | Round 2 | Round 3 | Round 4 |\n| --- | --- | --- | --- | --- |\n| Claude Opus | 6/10 | 7.5/10 | 8/10 | 9.5/10 |\n| GPT Astra | 7/10 | 6/10 | 7/10 | 9/10 |\n| Gemini Neon | 8/10 | 7/10 | 8.5/10 | 9/10 |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-21T22:22:37-05:00",
+          "tree_id": "79f89ad8a3f6648947b8f8934c7f6abae141ca89",
+          "url": "https://github.com/zeroae/zae-limiter/commit/83ee9a4e9e72bcdc1ea11c1752350d05d031d944"
+        },
+        "date": 1797910074066,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 18.8862551831167,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006367777156314647",
+            "extra": "mean: 52.94855916666563 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 12.450958747325693,
+            "unit": "iter/sec",
+            "range": "stddev: 0.019395949817145902",
+            "extra": "mean: 80.31510024999378 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 31.842335877730108,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005377421092510683",
+            "extra": "mean: 31.404731230769407 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 32.13144754124673,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004669071870003173",
+            "extra": "mean: 31.1221584000009 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 20.07166496741844,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006948459294994397",
+            "extra": "mean: 49.82147727272557 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 67.79241569119074,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0017130234510827542",
+            "extra": "mean: 14.75091261764765 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 21.179496968462537,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005909023362006169",
+            "extra": "mean: 47.21547454545574 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 21.54054769983519,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007526630718623782",
+            "extra": "mean: 46.42407490909115 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 19.214803495809967,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05637392453605188",
+            "extra": "mean: 52.04320721875 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 24.084628422844073,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006373734216451959",
+            "extra": "mean: 41.520258583333934 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 20.725511428092062,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00767199473096902",
+            "extra": "mean: 48.249714052632065 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 21.81276125975734,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0038494959861223596",
+            "extra": "mean: 45.844723100000806 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 26.10255436412566,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004039111645204664",
+            "extra": "mean: 38.31042686666564 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.926533097519797,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0023355552001954145",
+            "extra": "mean: 519.0671269999939 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9293945719934147,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004898551033199973",
+            "extra": "mean: 518.2973014000027 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9435119892834568,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0036809572561339833",
+            "extra": "mean: 1.0598699448000048 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9163063047774779,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011021855921656387",
+            "extra": "mean: 1.0913381200000003 sec\nrounds: 5"
           }
         ]
       }
