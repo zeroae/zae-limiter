@@ -477,6 +477,26 @@ class TestADoublingWhoseOutcomeStaysUnknown:
 
         assert failure.value.operation_name == "UpdateItem"
 
+    async def test_a_read_that_is_denied_is_raised(self, limiter, faults):
+        """A missing permission does not heal (#751): it is not the write's error
+        that stands, or ``acquire()`` would log it and carry on."""
+        repo = await _shards(limiter, 2)
+        faults.lose("UpdateItem", match=_doubles_shard_0, status=500, times=EVERY_SEND)
+        faults.lose(
+            "GetItem",
+            match=_reads_shard_0,
+            status=400,
+            code="AccessDeniedException",
+            land=False,
+            times=EVERY_SEND,
+        )
+
+        with pytest.raises(ClientError) as failure:
+            await repo.bump_shard_count("e", "r", 2)
+
+        assert failure.value.operation_name == "GetItem"
+        assert failure.value.response["Error"]["Code"] == "AccessDeniedException"
+
     async def test_the_next_period_admits_no_more_than_the_quota(self, limiter, faults):
         """The reproduction on #888, through ``acquire()``."""
         from tests.fixtures.sharding import drain_wcu, pinned_shard

@@ -8405,13 +8405,17 @@ class Repository:
         (:func:`_outcome_unknown`): one strongly consistent, projected read of
         shard 0 (1 RCU). None when the outcome is known, when shard 0 stores
         another count or is gone, or when it cannot be read: the write's own
-        error then stands.
+        error then stands. A read IAM denies is raised instead (#751).
         """
         if not _outcome_unknown(error):
             return None
         try:
             stamp = await self._read_shard_0_stamp(entity_id, resource)
-        except Exception:
+        except Exception as exc:
+            if _marker_denial(exc) is not None:
+                # A missing permission does not heal (#751): were the write's
+                # own error left to stand, acquire() would log it and carry on.
+                raise
             return None
         if stamp is None or stamp[0] != new_count:
             return None
