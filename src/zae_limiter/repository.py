@@ -7244,11 +7244,13 @@ class Repository:
            shard created with a full ``wcu``, ADR-150's owner check.
         3. The transaction is sent with a fresh ``ClientRequestToken``.
 
-        Gives up, removing its own markers, when another raise's marker is
-        live, a shard already stores a larger count, the plan is empty, or the
+        Gives up, removing its own markers (best effort: one that cannot be
+        removed lapses at its deadline), when another raise's marker is live,
+        a shard already stores a larger count, the plan is empty, the
         transaction loses a race (a write the marker does not hold off landed,
-        or the owner moved) or is throttled, which is logged as a warning: the
-        caller keeps the shard it has, and the next ``wcu`` exhaustion raises.
+        or the owner moved), or a marker write or the transaction is
+        throttled, which is logged as a warning: the caller keeps the shard it
+        has, and the next ``wcu`` exhaustion raises.
         Cost: ``current_count`` marker writes, then one transaction of at most
         ``2 × current_count`` items plus the check.
 
@@ -7258,10 +7260,11 @@ class Repository:
             otherwise ``current_count``.
 
         Raises:
-            ClientError: The transaction failed for any other reason, after
-                this raise's markers were removed (#860). That includes a
-                cancellation no retry clears (a ``ValidationError``, an item
-                collection over its size limit) and one that gives no reason.
+            ClientError: A marker write or the transaction failed for any
+                other reason, once this raise's markers were removed (#860).
+                That includes a cancellation with a ``ValidationError`` or
+                ``ItemCollectionSizeLimitExceeded`` reason, and one that gives
+                no reason.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -7288,8 +7291,10 @@ class Repository:
                 "SK": {"S": schema.sk_state()},
             }
 
+        failed: list[ClientError] = []
+
         async def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
-            """``(shard, image, count)``: count is -1 for a shard another raise holds."""
+            """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
             try:
                 response = await self._update_item_retrying_conflict(
                     client,
@@ -7307,7 +7312,10 @@ class Repository:
                     return shard, None, -1
                 if _is_item_transaction_conflict(e):
                     return shard, None, -1
-                raise
+                # Kept, not raised: raised here it would end the gather with
+                # the markers the other shards did take still set (#860).
+                failed.append(e)
+                return shard, None, -1
             image = cast(dict[str, Any], response.get("Attributes") or {})
             return shard, image, shard_raise.stored_count(image)
 
@@ -7322,12 +7330,36 @@ class Repository:
 
             await asyncio.gather(*[one(shard) for shard in stamped])
 
+        async def give_up(error: ClientError) -> int:
+            """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
+            await release(stamped)
+            # Never the entity id in either message: it is routinely an API key.
+            if _is_throttled(error):
+                # Not a race, but it clears, and the bucket still works. The
+                # raise runs inside acquire(), where a propagated throttle
+                # would read as an outage: ALLOW would admit with no limit and
+                # BLOCK would refuse. The caller's slow path decides the
+                # request on the shard it has instead.
+                logger.warning("shard raise for resource=%s throttled; left at %d", resource, seen)
+            elif _is_lost_race(error):
+                logger.debug("shard raise for resource=%s cancelled; left at %d", resource, seen)
+            else:
+                # A cancellation that is neither (a ValidationError, an item
+                # collection over its size limit, one that gives no reason),
+                # or another error altogether. Read as a lost race it failed
+                # on every attempt with nothing above debug in the log.
+                raise error
+            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
+
         # A comprehension, not a pre-built list: the sync transformer needs
         # each call deferred into its own lambda (#666).
         results = await asyncio.gather(*[stamp(shard) for shard in range(current_count)])
         images = {shard: image for shard, image, _count in results}
         stamped = [shard for shard, image, _count in results if image is not None]
         seen = max([count for _shard, _image, count in results] + [current_count])
+        if failed:
+            # A throttle is kept only when every failed marker write was one.
+            return await give_up(next((e for e in failed if not _is_throttled(e)), failed[0]))
         if any(count < 0 for _shard, _image, count in results) or seen > current_count:
             await release(stamped)
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
@@ -7354,26 +7386,7 @@ class Repository:
                 TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
             )
         except ClientError as e:
-            await release(stamped)
-            # Never the entity id in either message: it is routinely an API key.
-            if _is_throttled(e):
-                # Not a race, but it clears, and the bucket still works. The
-                # raise runs inside acquire(), where a propagated throttle
-                # would read as an outage: ALLOW would admit with no limit and
-                # BLOCK would refuse. The caller's slow path decides the
-                # request on the shard it has instead.
-                logger.warning(
-                    "shard raise for resource=%s throttled; left at %d", resource, current_count
-                )
-            elif _is_lost_race(e):
-                logger.debug("shard raise for resource=%s cancelled; left at %d", resource, seen)
-            else:
-                # A cancellation no retry clears (a ValidationError, an item
-                # collection over its size limit), one that gives no reason,
-                # or another error altogether (#860). Read as a lost race it
-                # failed silently on every attempt.
-                raise
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            return await give_up(e)
         for shard in range(current_count):
             self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
         return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
