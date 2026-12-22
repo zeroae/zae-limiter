@@ -2310,10 +2310,13 @@ class SyncRepository:
                     principal=principal,
                     details={"records_deleted": deleted, "complete": not left},
                 )
-            except Exception:
+            except Exception as exc:
                 if not left:
                     raise
-                logger.warning("Could not audit an incomplete entity delete", exc_info=True)
+                logger.warning(
+                    "Could not audit an incomplete entity delete (%s)",
+                    write_errors.failure_codes(exc),
+                )
         if left:
             raise RateLimiterUnavailable(
                 f"Could not delete the entity: DynamoDB left {left} delete(s) unprocessed after {_BATCH_WRITE_MAX_RETRIES} retries ({deleted} of {len(seen)} item(s) deleted); call delete_entity again to finish",
@@ -4897,9 +4900,12 @@ class SyncRepository:
                 image.pin if image is not None else None,
                 counter=False,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "bypass refund failed for resource=%s shard=%d", resource, shard_id, exc_info=True
+                "bypass refund failed for resource=%s shard=%d (%s)",
+                resource,
+                shard_id,
+                write_errors.failure_codes(exc),
             )
             return
         for state in result.buckets:
@@ -5728,9 +5734,12 @@ class SyncRepository:
                 attempts=_SOFT_DEBIT_ATTEMPTS,
                 generation=None,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "soft debit failed for resource=%s shard=%d", resource, shard_id, exc_info=True
+                "soft debit failed for resource=%s shard=%d (%s)",
+                resource,
+                shard_id,
+                write_errors.failure_codes(exc),
             )
             return None
         if landed is None:
@@ -7375,10 +7384,10 @@ class SyncRepository:
                 )
                 if code != "ConditionalCheckFailedException":
                     logger.warning(
-                        "duration-window fan-out write failed for resource=%s shard=%d",
+                        "duration-window fan-out write failed for resource=%s shard=%d (%s)",
                         resource,
                         target_shard,
-                        exc_info=True,
+                        write_errors.failure_codes(e),
                     )
                 return 0
 

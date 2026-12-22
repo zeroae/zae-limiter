@@ -4680,11 +4680,12 @@ class RateLimiter:
             raise
         except Exception as exc:
             # Never the entity id: it is routinely an API key
-            # (py/clear-text-logging-sensitive-data).
+            # (py/clear-text-logging-sensitive-data). Nor the error itself,
+            # whose text can quote the item (#893): its type and codes.
             logger.warning(
-                "A rejected pass's quota move on resource %r was not written: %r",
+                "A rejected pass's quota move on resource %r was not written (%s)",
                 entries[0].resource,
-                exc,
+                _failure_codes(exc),
             )
 
     async def _fix_rejected_stamps(self, entries: list[LeaseEntry], now_ms: int) -> None:
@@ -4746,11 +4747,12 @@ class RateLimiter:
                     logger.debug("A stamp correction on resource %r lost its pin", resource)
             except Exception as exc:
                 # Never the entity id: it is routinely an API key
-                # (py/clear-text-logging-sensitive-data).
+                # (py/clear-text-logging-sensitive-data). Nor the error
+                # itself, whose text can quote the item (#893).
                 logger.warning(
-                    "A rejected pass's stamp correction on resource %r was not written: %r",
+                    "A rejected pass's stamp correction on resource %r was not written (%s)",
                     resource,
-                    exc,
+                    _failure_codes(exc),
                 )
 
     @staticmethod

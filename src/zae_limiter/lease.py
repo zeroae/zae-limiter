@@ -63,6 +63,7 @@ from .schema import (
     raise_deadline,
 )
 from .shard_lower import stored_generation
+from .write_errors import failure_codes
 
 # TransactionConflict retry constants (Issue #332)
 _CONFLICT_MAX_RETRIES = 3
@@ -296,8 +297,10 @@ def credit_ceilings(
                 period_image.limit(name) if period_image is not None else None,
                 image.item_sched if image is not None else None,
             )
-        except Exception:
-            logger.warning("Could not check a credit against its ceiling", exc_info=True)
+        except Exception as exc:
+            # Its type only: an error's text or a traceback can quote the
+            # item, whose key holds the entity id (#893).
+            logger.warning("Could not check a credit against its ceiling (%s)", failure_codes(exc))
     return ceilings
 
 
@@ -2409,13 +2412,13 @@ class Lease:
                 await self.repository.repair_created_quota_shard(
                     entity_id, resource, shard_id, created_count, names
                 )
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "quota shard count repair failed for resource=%s shard=%d; the "
+                    "quota shard count repair failed for resource=%s shard=%d (%s); the "
                     "shard keeps its created count until a doubling reaches it",
                     resource,
                     shard_id,
-                    exc_info=True,
+                    failure_codes(exc),
                 )
 
     async def _claim_owner_stamps(
@@ -2458,12 +2461,12 @@ class Lease:
                     await self.repository.restamp_owner_if_current(*key, owner._parent_incarnation)
                     or claimed
                 )
-            except Exception:
+            except Exception as error:
                 logger.warning(
-                    "could not claim a predecessor's bucket for resource=%s shard=%d",
+                    "could not claim a predecessor's bucket for resource=%s shard=%d (%s)",
                     key[1],
                     key[2],
-                    exc_info=True,
+                    failure_codes(error),
                 )
         return claimed
 
@@ -2499,12 +2502,12 @@ class Lease:
                 written = await self.repository._propagate_window_start(
                     entity_id, resource, shard_id, shard_count, windows
                 )
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "duration-window fan-out failed for resource=%s; siblings will "
+                    "duration-window fan-out failed for resource=%s (%s); siblings will "
                     "anchor their own windows until one converges them",
                     resource,
-                    exc_info=True,
+                    failure_codes(exc),
                 )
                 continue
             expected = (shard_count - 1) * len(windows)

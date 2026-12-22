@@ -146,6 +146,23 @@ no entity id, message text or traceback. The limiter client still splits the
 bucket itself when it finds the shard busy, so rate limiting keeps working;
 an ERROR here means the aggregator's earlier split is not happening.
 
+### Client Library Logs
+
+The client library logs through Python's standard `logging` under the
+`zae_limiter` logger, in whatever format your application configures. A
+best-effort write that fails (a refund, a soft limit's debit, a session
+window's fan-out) is logged as a warning and never fails the request:
+
+```text
+soft debit failed for resource=gpt-4 shard=0 (ClientError ValidationException)
+```
+
+The text in parentheses is the error's type and DynamoDB's error codes. An
+entity id is often an API key, so these lines never contain one: they carry
+no entity id, no error message (DynamoDB's messages can quote the item's key,
+which holds the entity id) and no traceback. Use the resource, the shard and
+the error code to find the failing write.
+
 ## CloudWatch Metrics
 
 ### Lambda Metrics

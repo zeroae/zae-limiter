@@ -3633,9 +3633,9 @@ class SyncRateLimiter:
             raise
         except Exception as exc:
             logger.warning(
-                "A rejected pass's quota move on resource %r was not written: %r",
+                "A rejected pass's quota move on resource %r was not written (%s)",
                 entries[0].resource,
-                exc,
+                _failure_codes(exc),
             )
 
     def _fix_rejected_stamps(self, entries: list[LeaseEntry], now_ms: int) -> None:
@@ -3694,9 +3694,9 @@ class SyncRateLimiter:
                     logger.debug("A stamp correction on resource %r lost its pin", resource)
             except Exception as exc:
                 logger.warning(
-                    "A rejected pass's stamp correction on resource %r was not written: %r",
+                    "A rejected pass's stamp correction on resource %r was not written (%s)",
                     resource,
-                    exc,
+                    _failure_codes(exc),
                 )
 
     @staticmethod

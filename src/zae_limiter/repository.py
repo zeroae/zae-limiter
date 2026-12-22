@@ -2748,12 +2748,16 @@ class Repository:
                     principal=principal,
                     details={"records_deleted": deleted, "complete": not left},
                 )
-            except Exception:
+            except Exception as exc:
                 if not left:
                     raise
                 # The incomplete delete is the error worth raising, and the
-                # call that finishes it audits again.
-                logger.warning("Could not audit an incomplete entity delete", exc_info=True)
+                # call that finishes it audits again. The error's type and
+                # codes only: its text can quote the entity id (#893).
+                logger.warning(
+                    "Could not audit an incomplete entity delete (%s)",
+                    write_errors.failure_codes(exc),
+                )
         if left:
             raise RateLimiterUnavailable(
                 f"Could not delete the entity: DynamoDB left {left} delete(s) unprocessed "
@@ -5791,10 +5795,14 @@ class Repository:
                 image.pin if image is not None else None,
                 counter=False,
             )
-        except Exception:
-            # The entity id is routinely an API key; never log it.
+        except Exception as exc:
+            # The entity id is routinely an API key; never log it, nor the
+            # error's text or a traceback, which can quote the item (#893).
             logger.warning(
-                "bypass refund failed for resource=%s shard=%d", resource, shard_id, exc_info=True
+                "bypass refund failed for resource=%s shard=%d (%s)",
+                resource,
+                shard_id,
+                write_errors.failure_codes(exc),
             )
             return
         for state in result.buckets:
@@ -6804,10 +6812,14 @@ class Repository:
                 attempts=_SOFT_DEBIT_ATTEMPTS,
                 generation=None,
             )
-        except Exception:
-            # The entity id is routinely an API key; never log it.
+        except Exception as exc:
+            # The entity id is routinely an API key; never log it, nor the
+            # error's text or a traceback, which can quote the item (#893).
             logger.warning(
-                "soft debit failed for resource=%s shard=%d", resource, shard_id, exc_info=True
+                "soft debit failed for resource=%s shard=%d (%s)",
+                resource,
+                shard_id,
+                write_errors.failure_codes(exc),
             )
             return None
         if landed is None:
@@ -8637,12 +8649,14 @@ class Repository:
                     e.response.get("Error", {}).get("Code") if isinstance(e, ClientError) else None
                 )
                 if code != "ConditionalCheckFailedException":
-                    # The entity id is routinely an API key; never log it.
+                    # The entity id is routinely an API key; never log it,
+                    # nor the error's text or a traceback, which can quote
+                    # the item (#893).
                     logger.warning(
-                        "duration-window fan-out write failed for resource=%s shard=%d",
+                        "duration-window fan-out write failed for resource=%s shard=%d (%s)",
                         resource,
                         target_shard,
-                        exc_info=True,
+                        write_errors.failure_codes(e),
                     )
                 return 0  # not due, absent, or failed: the sibling opens its own
 
