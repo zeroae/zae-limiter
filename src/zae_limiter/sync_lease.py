@@ -111,6 +111,7 @@ class LeaseEntry:
     _seed: bool = False
     _granted: bool = False
     _donor_debit: QuotaDonorDebit | None = None
+    _plan_generation: int | None = None
     _created_empty: bool = False
     _soft_trusted: bool = False
     _soft_restamp: bool = False
@@ -3092,41 +3093,70 @@ def _adopt_winner_generation(
         entry.state.stored_generation = stored_generation(image)
 
 
+def known_generation(repo: "SyncRepositoryProtocol", entity_id: str, resource: str) -> int | None:
+    """The bucket generation ``repo`` knows for one bucket (ADR-157); None when it knows none."""
+    backend: Any = repo
+    known: dict[tuple[str, str, str], int] = getattr(backend, "_bucket_generations", {})
+    return known.get((getattr(backend, "_namespace_id", ""), entity_id, resource))
+
+
 def _check_sibling_generations(
     repo: "SyncRepositoryProtocol",
     groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
     entries: list[LeaseEntry],
     now_ms: int,
 ) -> None:
-    """Settle each existing sibling's generation against shard 0 before a commit (#858).
+    """Settle every bucket's generation against shard 0 before a commit (#858).
 
     Only shard 0 says which generation a bucket is in. A sibling (shard N>0)
     read before this process asked shard 0 at all costs one strongly
     consistent read of it, and one read at another generation than the one
     this process knows costs one more. When that read shows shard 0 no longer
-    counts the shard, or carries another generation than this pass was
-    planned on (a quota plan filters its siblings on it), it is a lost shard
-    guard: the caller re-plans. A sibling that disagrees with a shard 0 that
-    did not move is contention. Nothing is written in either case. A
-    repository without ``_bucket_generations`` checks nothing.
+    counts the shard, or carries another generation than this process knew, it
+    is a lost shard guard: the caller re-plans. So is a quota plan made on
+    another generation than the one known now (another task learned a newer
+    one since), or than the one shard 0 itself was read at: the siblings it
+    read were kept or left out by it. A sibling that disagrees with a shard 0
+    that did not move is contention. Every bucket of the commit is settled
+    before either is raised, so one re-plan serves all of them (an entity
+    re-created elsewhere changes every resource at once). Nothing is written
+    in either case. A repository without ``_bucket_generations`` checks
+    nothing.
     """
     known = getattr(repo, "_bucket_generations", None)
     if not isinstance(known, dict):
         return
     checking: Any = repo
+    moved = stale = False
     for (entity_id, resource, shard_id), group in groups:
-        generation = _group_generation(group)
         key = (checking._namespace_id, entity_id, resource)
-        if not shard_id or generation is None:
+        planned_on = next(
+            (e._plan_generation for e in group if e._plan_generation is not None), None
+        )
+        if planned_on is not None and known.get(key) != planned_on:
+            moved = True
+            continue
+        generation = _group_generation(group)
+        if generation is None:
+            continue
+        if not shard_id:
+            if planned_on is not None and generation != planned_on:
+                checking.refresh_bucket_generation(entity_id, resource)
+                moved = True
             continue
         if key not in known:
             checking.learn_bucket_generation(entity_id, resource)
-        planned = known.get(key)
-        if planned == generation:
+        cached = known.get(key)
+        if cached == generation:
             continue
         count = checking.refresh_bucket_generation(entity_id, resource)
-        if count <= shard_id or known.get(key) != planned:
-            raise _shard_guard_lost(entries, now_ms)
+        if count <= shard_id or known.get(key) != cached:
+            moved = True
+        else:
+            stale = True
+    if moved:
+        raise _shard_guard_lost(entries, now_ms)
+    if stale:
         raise _contention_rejection(entries, now_ms)
 
 

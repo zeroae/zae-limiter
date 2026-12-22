@@ -59,6 +59,7 @@ from .lease import (
     check_amounts,
     credit_ceilings,
     credit_image,
+    known_generation,
     write_credit,
 )
 from .models import (
@@ -4180,6 +4181,15 @@ class RateLimiter:
                 }
                 donor_debits = []
             debit_for = {debit.limit_name: debit for debit in donor_debits}
+            # The generation the plan kept or left out siblings by (ADR-157,
+            # #858), read as the plan returns, before this pass awaits again:
+            # the commit plans again when it is no longer the one known, or
+            # not the one shard 0 was read at.
+            plan_generation = (
+                known_generation(self._repository, eid, resource)
+                if quota_needing and plan_count > 1
+                else None
+            )
             if any_existing:
                 seed_shard_count = grant_count
             else:
@@ -4504,6 +4514,7 @@ class RateLimiter:
                         # it carries `gc` at the count it was sized at.
                         _granted=granted or (is_new and limit.is_quota),
                         _donor_debit=donor,
+                        _plan_generation=plan_generation,
                         _created_empty=created_empty and state.fill_instant is not None,
                         _soft_trusted=soft_authority[eid] != _SOFT_FROM_ITEM or restamp_soft,
                         _soft_restamp=soft_authority[eid] == _SOFT_FROM_CONFIG or restamp_soft,

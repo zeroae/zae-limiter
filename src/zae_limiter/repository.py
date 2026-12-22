@@ -11255,42 +11255,22 @@ class Repository:
 
         return pks
 
-    async def _entity_bucket_items(self, entity_id: str, resource: str) -> list[dict[str, Any]]:
-        """Every shard item of one (entity, resource): GSI3 discovery + BatchGetItem."""
-        pks = await self._discover_entity_bucket_pks(entity_id, resource)
-        if not pks:
-            return []
+    async def _bucket_items(
+        self, entity_id: str, pks: Sequence[str], *, consistent_read: bool = False
+    ) -> list[dict[str, Any]]:
+        """The bucket items at ``pks`` that exist, one ``BatchGetItem`` per 100 keys."""
         keys = [{"PK": {"S": pk}, "SK": {"S": schema.sk_state()}} for pk in pks]
         items: list[dict[str, Any]] = []
         for start in range(0, len(keys), 100):
             items.extend(
                 await self._batch_get_all(
                     keys[start : start + 100],
+                    consistent_read=consistent_read,
                     context=f"quota shards for entity {entity_id!r}",
                     entity_id=entity_id,
                 )
             )
         return items
-
-    async def _settled_bucket_items(
-        self, entity_id: str, resource: str, items: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        """The same shard items, and shard 0, read again strongly consistent (ADR-157, #858).
-
-        For a read whose images do not agree on the bucket's generation: each
-        key is asked for the item it holds now, so an image a replica served
-        late is replaced by the live one and only a real orphan still
-        disagrees with shard 0. Cost: 1 RCU per key, shard 0's included.
-        """
-        pks = {item["PK"]["S"] for item in items}
-        pks.add(schema.pk_bucket(self._namespace_id, entity_id, resource, 0))
-        keys = [{"PK": {"S": pk}, "SK": {"S": schema.sk_state()}} for pk in sorted(pks)]
-        return await self._batch_get_all(
-            keys,
-            consistent_read=True,
-            context=f"quota shards for entity {entity_id!r}",
-            entity_id=entity_id,
-        )
 
     async def plan_quota_shard(
         self,
@@ -11321,9 +11301,11 @@ class Repository:
         A sibling N>0 of another bucket generation than shard 0's is left out
         of the plan (ADR-157, #858): it neither covers a slot nor donates.
         When the images read and the generation this process knows do not all
-        agree, no image is trusted: every shard read, and shard 0, is read
-        again strongly consistent (1 RCU each, only then), and shard 0's answer
-        becomes the generation this process knows.
+        agree, no image is trusted: every shard the index listed, and shard 0,
+        is read again strongly consistent (1 RCU per 4 KB of each, only then),
+        and shard 0's answer becomes the generation this process knows, unless
+        it learned another while that read was in flight. The generation known
+        when this returns is the one the siblings were kept or left out by.
 
         Returns:
             ``(count, {quota_name: QuotaGrant}, debits)``. Grants and debits
@@ -11343,12 +11325,17 @@ class Repository:
         # agree settle nothing, so each key is asked again, strongly
         # consistent, and only what still disagrees with shard 0 is dropped.
         generation_key = (self._namespace_id, entity_id, resource)
-        items = await self._entity_bucket_items(entity_id, resource)
-        views = {_stamped_sgen(item) for item in items}
-        if generation_key in self._bucket_generations:
-            views.add(self._bucket_generations[generation_key])
-        if len(views) > 1:
-            items = await self._settled_bucket_items(entity_id, resource, items)
+        pks = await self._discover_entity_bucket_pks(entity_id, resource)
+        items = await self._bucket_items(entity_id, pks)
+        known = self._bucket_generations.get(generation_key)
+        generations = {_stamped_sgen(item) for item in items}
+        if known is not None:
+            generations.add(known)
+        if len(generations) > 1:
+            # Every shard the index listed, also one the first read did not
+            # return, and shard 0: 1 RCU per 4 KB of each.
+            head = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
+            items = await self._bucket_items(entity_id, sorted({*pks, head}), consistent_read=True)
         stored: dict[int, dict[str, Any]] = {}
         shard_0: dict[str, Any] | None = None
         for item in items:
@@ -11359,13 +11346,17 @@ class Repository:
                 stored[sibling_id] = item
         if shard_0 is not None:
             # Shard 0 says which generation the bucket is in, the recipient's
-            # own image included. One older than the generation known can only
-            # be the settled read's: what this process knew is wrong. Any
-            # other is learned from like every image of shard 0, so a shard 0
-            # that lags its siblings' count does not narrow the draw (#439).
+            # own image included. One older than the generation this process
+            # knew can only be the settled read's, and then what it knew is
+            # wrong: unless it learned another while that read was in flight,
+            # when the answer is the one that is out of date (a collapse).
+            # Any other image is learned from like every image of shard 0, so
+            # a shard 0 that lags its siblings' count does not narrow the draw
+            # (#439).
             stamped = _stamped_sgen(shard_0)
             stamped_count = self._stored_shard_count(shard_0)
-            if stamped < self._bucket_generations.get(generation_key, stamped):
+            unmoved = self._bucket_generations.get(generation_key) == known
+            if known is not None and stamped < known and unmoved:
                 self._adopt_bucket_generation(entity_id, resource, stamped_count, stamped)
             else:
                 self._learn_shard_count(entity_id, resource, stamped_count, sgen=stamped)
@@ -11440,6 +11431,13 @@ class Repository:
                     [(sid, sizes.get(sid, [])) for sid in lagging],
                     count,
                 )
+                if self._bucket_generations.get(generation_key) != generation:
+                    # Another generation was learned while the raise was being
+                    # written: the plan is made again, on that one, so the
+                    # generation known when this returns is the plan's.
+                    return await self.plan_quota_shard(
+                        entity_id, resource, limits, shard_id, shard_count, now_ms
+                    )
         return count, grants, debits
 
     async def _freeze_and_raise_shard_counts(

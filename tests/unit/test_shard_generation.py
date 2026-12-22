@@ -11,7 +11,7 @@ from tests.fixtures.balances import balance_milli
 from tests.fixtures.sharding import pinned_shard
 from tests.unit.test_fill_instant_fast_path import Clock
 from tests.unit.test_shard_raise import QUOTA, RESOURCE, RPM, T0, TPM, _item, _key, _spend_on
-from zae_limiter import Limit, RateLimitExceeded
+from zae_limiter import Limit, RateLimitExceeded, schema
 
 
 @pytest.fixture
@@ -75,16 +75,26 @@ async def _forget_deleted(repo) -> None:
     repo._bucket_generations.pop((repo._namespace_id, "e1", RESOURCE), None)
 
 
-def _stale_read(monkeypatch, repo, alter) -> None:
-    """Pass the planner's next eventually consistent read of the shards through ``alter``."""
-    read = repo._entity_bucket_items
-    pending = [alter]
+def _stale_read(monkeypatch, repo, alter, settled=None) -> None:
+    """Pass the planner's next eventually consistent read of the shards through ``alter``.
 
-    async def stale(*args):
-        rows = await read(*args)
+    ``settled`` runs once, after its strongly consistent re-read was answered
+    and before the planner sees the answer.
+    """
+    ask = repo._batch_get_all
+    pending, late = [alter], [settled] if settled else []
+
+    async def read(keys, *, consistent_read=False, **kwargs):
+        rows = await ask(keys, consistent_read=consistent_read, **kwargs)
+        if "quota shards" not in kwargs["context"]:
+            return rows
+        if consistent_read:
+            if late:
+                await late.pop()()
+            return rows
         return pending.pop()(rows) if pending else rows
 
-    monkeypatch.setattr(repo, "_entity_bucket_items", stale)
+    monkeypatch.setattr(repo, "_batch_get_all", read)
 
 
 async def test_a_rollback_does_not_credit_the_bucket_that_replaced_its_own(limiter, clock):
@@ -443,6 +453,172 @@ async def test_a_stale_image_of_a_swept_shard_0_keeps_the_siblings_generation(
     assert recreated["sgen"] == sibling["sgen"]
 
 
+async def test_a_listed_donor_missing_from_the_first_read_is_asked_for_by_key(
+    limiter, clock, monkeypatch
+):
+    """The index lists shard 1 and a replica has not got it yet: the re-read asks for it."""
+    repo = await _four_shards_with_a_quota(limiter)
+    donor, head = _key(repo, "e1", 1)["PK"], _key(repo, "e1", 0)["PK"]
+    before = await _quota_held(repo)
+    _stale_read(
+        monkeypatch,
+        repo,
+        lambda rows: [
+            dict(row, sgen={"N": str(T0 - 1)}) if row["PK"] == head else row
+            for row in rows
+            if row["PK"] != donor
+        ],
+    )
+    await _spend_on(limiter, "e1", 3, rpd=1)
+    assert await _quota_held(repo) == before - 1000
+
+
+async def test_more_shards_than_one_batch_are_settled_in_several(limiter, clock):
+    """A bucket from before the shard cap, read again strongly consistent."""
+    repo = await _four_shards_with_a_quota(limiter)
+    sibling = await _item(repo, "e1", 1)
+    assert sibling is not None
+    client = await repo._get_client()
+    for shard in range(4, 110):
+        copy = dict(
+            sibling,
+            PK=_key(repo, "e1", shard)["PK"],
+            GSI3SK={"S": schema.gsi3_sk_bucket(RESOURCE, shard)},
+        )
+        await client.put_item(TableName=repo.table_name, Item=copy)
+    repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] = T0 + 100
+    count, _, debits = await repo.plan_quota_shard("e1", RESOURCE, [QUOTA], 3, 4, clock.now)
+    assert (count, len(debits)) == (4, 1)
+
+
+async def test_a_settled_read_answered_late_does_not_undo_a_collapse(limiter, clock, monkeypatch):
+    """The cache learned a collapse while the re-read was in flight: its answer is the old one."""
+    repo = await _four_shards_with_a_quota(limiter)
+    head = _key(repo, "e1", 0)["PK"]
+
+    async def collapse() -> None:
+        clock.now = T0 + 10
+        await repo.collapse_shards("e1", RESOURCE)
+
+    _stale_read(
+        monkeypatch,
+        repo,
+        lambda rows: [
+            dict(row, sgen={"N": str(T0 - 1)}) if row["PK"] == head else row for row in rows
+        ],
+        settled=collapse,
+    )
+    await repo.plan_quota_shard("e1", RESOURCE, [QUOTA], 3, 4, T0)
+    assert repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] == T0 + 10
+
+
+async def test_a_generation_learned_during_the_planners_raise_is_planned_on(
+    limiter, clock, monkeypatch
+):
+    """The plan raises a lagging shard 0; another task learns a generation meanwhile."""
+    repo = await _four_shards_with_a_quota(limiter)
+    key = (repo._namespace_id, "e1", RESOURCE)
+    head = await _item(repo, "e1", 0)
+    assert head is not None
+    head["shard_count"] = {"N": "2"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=head)
+    clock.now += 86_400_000  # the next period: nobody covers slot 3, a fresh grant
+    raise_counts = repo._freeze_and_raise_shard_counts
+    raised = []
+
+    async def while_another_task_learns(*args):
+        raised.append(await raise_counts(*args))
+        repo._bucket_generations[key] = T0 + 7
+        return raised[-1]
+
+    monkeypatch.setattr(repo, "_freeze_and_raise_shard_counts", while_another_task_learns)
+    count, grants, _ = await repo.plan_quota_shard("e1", RESOURCE, [QUOTA], 3, 4, clock.now)
+    # Planned again on what was learned, which the settled read then corrects.
+    assert (count, grants["rpd"].donor_shard, len(raised)) == (4, None, 1)
+    assert repo._bucket_generations[key] == T0
+
+
+async def test_a_plan_another_task_outdated_is_made_again(limiter, clock, monkeypatch):
+    """Planned on a predecessor's images; another task then learns the live generation."""
+    repo = limiter._repository
+    clock.now = T0 + 100
+    await _two_shards(limiter)
+    stale = [await _item(repo, "e1", shard) for shard in (0, 1)]
+    await _forget_deleted(repo)
+    clock.now = T0 + 50
+    await _four_shards_with_a_quota(limiter)
+    before = await _quota_held(repo)
+    key = (repo._namespace_id, "e1", RESOURCE)
+    repo._bucket_generations[key] = T0 + 100
+    _stale_read(monkeypatch, repo, lambda rows: stale)
+    read_on = limiter._seed_window_starts
+    learned = []
+
+    async def while_another_task_asks_shard_0(*args):
+        if not learned:
+            await repo.refresh_bucket_generation("e1", RESOURCE)
+            learned.append(repo._bucket_generations[key])
+        return await read_on(*args)
+
+    # The pass's next await after its plan: any other task may run there.
+    monkeypatch.setattr(limiter, "_seed_window_starts", while_another_task_asks_shard_0)
+    await _spend_on(limiter, "e1", 3, rpd=1)
+    assert learned == [T0 + 50]
+    assert await _quota_held(repo) == before - 1000
+
+
+async def test_a_seed_on_shard_0_is_not_planned_on_a_predecessors_images(
+    limiter, clock, monkeypatch
+):
+    """Shard 0 is read live and its siblings stale: the plan is made again on shard 0's."""
+    repo = limiter._repository
+    clock.now = T0 + 100
+    await _two_shards(limiter)
+    await repo.set_limits("e1", [RPM, QUOTA], resource=RESOURCE)
+    limiter._speculative_writes = False
+    for shard in (0, 1):
+        await _spend_on(limiter, "e1", shard, rpd=1)
+    stale = [await _item(repo, "e1", shard) for shard in (0, 1)]
+    await _forget_deleted(repo)
+    clock.now = T0 + 200
+    await _four_shards_with_a_quota(limiter)
+    # Shard 0 lags its siblings' count (#439) and does not hold the quota yet.
+    head = await _item(repo, "e1", 0)
+    assert head is not None
+    head = {name: value for name, value in head.items() if not name.startswith("b_rpd_")}
+    head["shard_count"] = {"N": "2"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=head)
+    before = await _quota_held(repo)
+    repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] = T0 + 100
+    repo._entity_cache[(repo._namespace_id, "e1")][2][RESOURCE] = 2
+    _stale_read(monkeypatch, repo, lambda rows: stale)
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    # Nobody covers slot 0 of four: a fresh share of 500 // 4, less the one spent.
+    assert await _quota_held(repo) == before + 125_000 - 1000
+
+
+async def test_two_buckets_replaced_together_are_planned_again_once(limiter, clock):
+    """Another host re-created the entity: every resource changed generation at once."""
+    repo = limiter._repository
+    for resource in ("a", "b"):
+        await repo.set_limits("e1", [RPM], resource=resource)
+        for shard in (0, 1):
+            with pinned_shard(shard):
+                async with limiter.acquire("e1", resource, consume={"rpm": 1}):
+                    pass
+            if shard == 0:
+                assert await repo.raise_shards("e1", resource, 1) == 2
+        repo._bucket_generations[(repo._namespace_id, "e1", resource)] = T0 + 100
+    limiter._speculative_writes = False
+    with pinned_shard(1):
+        async with limiter.acquire("e1", "a", consume={"rpm": 1}, also={"b": {"rpm": 1}}) as lease:
+            assert not lease.degraded
+    for resource in ("a", "b"):
+        assert repo._bucket_generations[(repo._namespace_id, "e1", resource)] == T0
+
+
 async def test_a_quota_move_never_debits_the_bucket_that_replaced_its_donor(
     limiter, clock, monkeypatch
 ):
@@ -548,12 +724,13 @@ async def test_a_lost_create_beside_a_real_shortfall_names_only_the_short_resour
     limiter._speculative_writes = False
     async with limiter.acquire("e1", "a", consume={"rpd": 1}):
         pass
-    _race_each_send(monkeypatch, limiter, clock, ["a", "b", "c"])
+    left = _race_each_send(monkeypatch, limiter, clock, ["a", "b", "c"])
     with pytest.raises(RateLimitExceeded) as exc:
         async with limiter.acquire(
             "e1", "a", consume={"rpd": 2}, also={"b": {"rpd": 2}, "c": {"rpd": 500}}
         ):
             pass
+    assert not left
     assert not exc.value.contended
     assert [status.resource for status in exc.value.violations] == ["c"]
 
@@ -653,7 +830,7 @@ async def test_a_created_sibling_and_its_guard_share_one_generation(limiter, clo
 
 
 async def test_a_sibling_is_written_once_shard_0_agrees_with_it(limiter, split):
-    """A generation this process holds that shard 0 does not carry costs one read, not a 429."""
+    """A generation this process holds that shard 0 does not carry is corrected, not a 429."""
     repo = split
     key = (repo._namespace_id, "e1", RESOURCE)
     repo._bucket_generations[key] = T0 + 100
