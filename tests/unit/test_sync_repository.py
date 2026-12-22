@@ -2894,19 +2894,23 @@ class TestEntityConfigRegistry:
         """The fallback delete finds a counted item it did not see: the set won.
 
         The counted transaction fails on an absent item, and a concurrent
-        `set_limits` creates a counted one before the fallback's
-        ``attribute_not_exists(GSI3PK)`` delete runs. That delete lost the race,
-        exactly as if it had run first, so it must not raise.
+        `set_limits` creates a counted one before the fallback's one-item
+        transaction (``attribute_not_exists(GSI3PK)``) runs. That delete lost
+        the race, exactly as if it had run first, so it must not raise.
         """
         client = repo._get_client()
-        real_delete = client.delete_item
+        real_transact = client.transact_write_items
 
         def delete_after_a_concurrent_set(**kwargs):
-            repo.set_limits("racer", [Limit.per_minute("rpm", 5)], resource="gpt-4")
-            return real_delete(**kwargs)
+            if len(kwargs["TransactItems"]) == 1:
+                repo.set_limits("racer", [Limit.per_minute("rpm", 5)], resource="gpt-4")
+            return real_transact(**kwargs)
 
-        with patch.object(client, "delete_item", side_effect=delete_after_a_concurrent_set):
+        with patch.object(
+            client, "transact_write_items", side_effect=delete_after_a_concurrent_set
+        ) as sent:
             repo.delete_limits("racer", resource="gpt-4")
+        assert [len(call.kwargs["TransactItems"]) for call in sent.call_args_list] == [2, 1, 2]
         assert [lim.name for lim in repo.get_limits("racer", resource="gpt-4")] == ["rpm"]
         assert repo.list_resources_with_entity_configs() == ["gpt-4"]
 
@@ -2914,12 +2918,19 @@ class TestEntityConfigRegistry:
         from botocore.exceptions import ClientError
 
         client = repo._get_client()
+        real_transact = client.transact_write_items
         throttled = ClientError(
             {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow"}},
-            "DeleteItem",
+            "TransactWriteItems",
         )
+
+        def throttle_the_fallback(**kwargs):
+            if len(kwargs["TransactItems"]) == 1:
+                raise throttled
+            return real_transact(**kwargs)
+
         with (
-            patch.object(client, "delete_item", side_effect=throttled),
+            patch.object(client, "transact_write_items", side_effect=throttle_the_fallback),
             pytest.raises(ClientError, match="ProvisionedThroughputExceeded"),
         ):
             repo.delete_limits("nobody", resource="gpt-4")

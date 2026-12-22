@@ -9609,13 +9609,16 @@ class Repository:
         # pure waste (two GSI3 discovery passes, a resolve per entity and an
         # UpdateItem per bucket, all serial).
         #
-        # delete_resource_defaults gets this for free from its DeleteItem's
-        # ALL_OLD image, but this path deletes inside a TransactWriteItems,
-        # and transactions return no old image on success — the per-item
-        # Delete shape only offers ReturnValuesOnConditionCheckFailure. So it
-        # costs one projected GetItem (~0.5 RCU) to avoid a fan-out
-        # proportional to the entity's bucket count. `disabled` is a DynamoDB
-        # reserved word, hence the alias.
+        # This path deletes inside a TransactWriteItems, and transactions
+        # return no old image on success — the per-item Delete shape only
+        # offers ReturnValuesOnConditionCheckFailure. So it costs one
+        # projected GetItem (1 RCU) to avoid a fan-out proportional to the
+        # entity's bucket count. `disabled` is a DynamoDB reserved word,
+        # hence the alias.
+        #
+        # Strongly consistent (#872): what this read finds is what the
+        # fan-outs below are decided from, and a stale replica that had not
+        # seen a `disabled` set a moment ago would skip the one that lifts it.
         existing = await client.get_item(
             TableName=self.table_name,
             Key={
@@ -9627,6 +9630,7 @@ class Repository:
                 "#disabled": schema.CONFIG_FIELD_DISABLED,
                 "#cascade": schema.CONFIG_FIELD_CASCADE,
             },
+            ConsistentRead=True,
         )
         had_disabled = schema.CONFIG_FIELD_DISABLED in (existing.get("Item") or {})
         # The same question for the cascade policy (ADR-146), from the same read.
@@ -9674,21 +9678,38 @@ class Repository:
                 raise
             # Absent, or an item the provisioner wrote before it kept the
             # registry (no GSI3PK, never counted): delete that one alone.
+            #
+            # As a transaction of one, never a plain `DeleteItem` (#872). The
+            # SDK re-sends a write whose reply it lost, and a re-sent
+            # `DeleteItem` whose first send landed finds nothing: read as
+            # "nothing to delete", the call returned before the fan-outs of a
+            # delete that did happen. A re-sent transaction carries its
+            # `ClientRequestToken`, so DynamoDB answers it as it answered the
+            # first send, and success means this call deleted the item.
             try:
-                deleted = await client.delete_item(
-                    TableName=self.table_name,
-                    Key=config_key,
-                    ConditionExpression="attribute_not_exists(GSI3PK)",
-                    ReturnValues="ALL_OLD",
+                await client.transact_write_items(
+                    TransactItems=[
+                        {
+                            "Delete": {
+                                "TableName": self.table_name,
+                                "Key": config_key,
+                                "ConditionExpression": (
+                                    "attribute_exists(PK) AND attribute_not_exists(GSI3PK)"
+                                ),
+                            }
+                        }
+                    ]
                 )
             except ClientError as fallback_error:
-                if fallback_error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                if _cancellation_reasons(fallback_error) != {"ConditionalCheckFailed"}:
                     raise
-                # A counted item appeared in between (a concurrent set_limits):
-                # this delete lost the race, exactly as if it had run first.
-                return
-            if not deleted.get("Attributes"):
-                # Config doesn't exist - nothing to delete, skip audit
+                # Nothing to delete, another caller's delete landed first, or
+                # a counted item appeared in between (a concurrent
+                # set_limits) and this delete lost the race exactly as if it
+                # had run first: no fan-out, no audit. Whichever it was, the
+                # level may have changed under this process's cache, which
+                # the caller resolves the fallback limits from.
+                self._config_cache.evict_entity(entity_id, resource)
                 return
             counted = False
 
@@ -9858,6 +9879,9 @@ class Repository:
         A change to the limits reaches the resource's active buckets
         (ADR-153, #823): each bucket its defaults decide is read and written
         once (`_fanout_params`). Re-setting the same limits writes no bucket.
+        Whether anything changed is read off the level before the write
+        (strongly consistent, 1 RCU), so a write the SDK had to send twice
+        still fans out (#872).
 
         Raises:
             VersionMismatchError: ``limits`` carries a ``reset_after`` limit
@@ -9881,9 +9905,14 @@ class Repository:
 
         # Full-replace PutItem would drop `disabled` and `cascade`; preserve
         # them unless the caller passed an explicit value (ADR-125, ADR-146).
-        # One read serves both.
+        # One read serves both, and is what the limit fan-outs below are
+        # predicted from (#872), so it is strongly consistent.
         disabled_explicit = disabled is not _PRESERVE_DISABLED
-        stored_disabled, stored_cascade = await self._get_resource_config_flags(resource)
+        before = await self._read_config_level(
+            schema.pk_resource(self._namespace_id, resource), schema.sk_config()
+        )
+        stored_disabled = schema.decode_disabled(before) if before else None
+        stored_cascade = schema.decode_cascade(before) if before else None
         if not disabled_explicit:
             disabled = stored_disabled
         if not cascade_explicit:
@@ -9910,14 +9939,17 @@ class Repository:
         if cascade_attr is not None:
             item[schema.CONFIG_FIELD_CASCADE] = cascade_attr
 
-        # Single PutItem replaces any existing config for this resource. The
-        # old image is free and says whether any limit's soft-ness changed
-        # (#467): only then do existing buckets need restamping.
+        # Single PutItem replaces any existing config for this resource. Only
+        # a change needs existing buckets restamped (#467, #823): predicted
+        # from the read above, to which the write's free old image can only
+        # add. A write the SDK sent twice returns the first send's item as its
+        # old image, which says nothing changed (#872).
         replaced = await client.put_item(
             TableName=self.table_name, Item=item, ReturnValues="ALL_OLD"
         )
-        soft_changed = self._soft_changed(replaced.get("Attributes"), limits)
-        limits_changed, dropped = self._limits_changed(replaced.get("Attributes"), limits)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, replaced.get("Attributes"), limits
+        )
 
         # Add resource to the registry using atomic ADD operation
         await client.update_item(
@@ -10044,9 +10076,18 @@ class Repository:
         validate_resource(resource)
         client = await self._get_client()
 
-        # Single DeleteItem removes the composite config. ALL_OLD returns the
-        # deleted image at no extra capacity charge, which is what decides
-        # whether the fan-out below is needed at all.
+        # What the level holds before the delete decides which fan-outs below
+        # are needed (#872). Read first, because the delete's own image cannot
+        # be relied on: a `DeleteItem` the SDK sent twice returns no item,
+        # which reads as "the level did not exist", and every bucket kept the
+        # deleted level's limits and its `disabled` and cascade stamps.
+        before = await self._read_config_level(
+            schema.pk_resource(self._namespace_id, resource), schema.sk_config()
+        )
+
+        # Single DeleteItem removes the composite config. Its ALL_OLD image is
+        # free, and can only add to what the read predicts: a value another
+        # writer put on the level between the read and the delete.
         deleted = await client.delete_item(
             TableName=self.table_name,
             Key={
@@ -10055,10 +10096,12 @@ class Repository:
             },
             ReturnValues="ALL_OLD",
         )
-        had_disabled = schema.CONFIG_FIELD_DISABLED in (deleted.get("Attributes") or {})
-        had_cascade = schema.CONFIG_FIELD_CASCADE in (deleted.get("Attributes") or {})
-        soft_changed = self._soft_changed(deleted.get("Attributes"), [])
-        limits_changed, dropped = self._limits_changed(deleted.get("Attributes"), [])
+        seen = [before or {}, deleted.get("Attributes") or {}]
+        had_disabled = any(schema.CONFIG_FIELD_DISABLED in item for item in seen)
+        had_cascade = any(schema.CONFIG_FIELD_CASCADE in item for item in seen)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, deleted.get("Attributes"), []
+        )
 
         # Remove resource from the registry using atomic DELETE operation
         await client.update_item(
@@ -10082,8 +10125,9 @@ class Repository:
         # If the deleted item carried no `disabled` attribute at all, it was
         # never the deciding level, so the resolution is unchanged and every
         # bucket's stamp is already correct. Skipping is not an optimisation
-        # guess: `had_disabled` comes from the image of the item actually
-        # deleted, so there is no window in which it could be stale. An
+        # guess: `had_disabled` is true when either the strongly consistent
+        # read before the delete or the image of the item actually deleted
+        # carried the attribute, so a value set in between is seen too. An
         # explicit `disabled: false` counts as present — removing a resource
         # level re-enable does change the resolution.
         if had_disabled:
@@ -10150,6 +10194,9 @@ class Repository:
 
         A change to the limits reaches every active bucket in the namespace
         that the system defaults decide (ADR-153, #823; `_fanout_params`).
+        Whether anything changed is read off the level before the write
+        (strongly consistent, 1 RCU), so a write the SDK had to send twice
+        still fans out (#872).
 
         Raises:
             VersionMismatchError: ``limits`` carries a ``reset_after`` limit
@@ -10179,15 +10226,23 @@ class Repository:
         item["GSI4PK"] = {"S": self._namespace_id}
         item["GSI4SK"] = {"S": schema.pk_system(self._namespace_id)}
 
-        # Single PutItem replaces any existing system config; the free old
-        # image decides the change-only soft fan-out (#467).
+        # What the change-only fan-outs are predicted from (#872): the level
+        # as it is before the write, which a re-sent write cannot change.
+        before = await self._read_config_level(
+            schema.pk_system(self._namespace_id), schema.sk_config()
+        )
+
+        # Single PutItem replaces any existing system config. Its free old
+        # image can add to the prediction (a change made since the read) and
+        # never takes from it.
         replaced = await client.put_item(
             TableName=self.table_name, Item=item, ReturnValues="ALL_OLD"
         )
-        soft_changed = self._soft_changed(replaced.get("Attributes"), limits)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, replaced.get("Attributes"), limits
+        )
         if soft_changed:
             await self._fanout_soft(resource=None, names=soft_changed)
-        limits_changed, dropped = self._limits_changed(replaced.get("Attributes"), limits)
         if limits_changed:
             await self._fanout_params(resource=None, stale_limit_names=dropped)
 
@@ -10256,8 +10311,18 @@ class Repository:
         """
         client = await self._get_client()
 
-        # Get existing limits for audit logging before deleting
-        limits, on_unavailable = await self.get_system_defaults()
+        # The level before the delete: what the audit event names, and what
+        # the fan-outs below are predicted from (#872). The delete's own image
+        # cannot decide them alone: a `DeleteItem` the SDK sent twice returns
+        # no item, which reads as "there were no system defaults".
+        before = await self._read_config_level(
+            schema.pk_system(self._namespace_id), schema.sk_config()
+        )
+        limits = self._deserialize_composite_limits(before) if before else []
+        on_unavailable = cast(
+            OnUnavailableAction | None,
+            (before or {}).get("on_unavailable", {}).get("S") or None,
+        )
 
         # Single DeleteItem removes the composite config
         deleted = await client.delete_item(
@@ -10268,10 +10333,11 @@ class Repository:
             },
             ReturnValues="ALL_OLD",
         )
-        soft_changed = self._soft_changed(deleted.get("Attributes"), [])
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, deleted.get("Attributes"), []
+        )
         if soft_changed:
             await self._fanout_soft(resource=None, names=soft_changed)
-        limits_changed, dropped = self._limits_changed(deleted.get("Attributes"), [])
         if limits_changed:
             await self._fanout_params(resource=None, stale_limit_names=dropped)
 
@@ -12998,11 +13064,61 @@ class Repository:
             owner.incarnation,
         )
 
+    async def _read_config_level(self, pk: str, sk: str) -> dict[str, Any] | None:
+        """One config level's item as stored now, read strongly consistently (#872).
+
+        Taken before a resource- or system-level config write, it is what the
+        write's bucket fan-outs are predicted from (:meth:`_owed_fanouts`): a
+        read cannot be changed by the SDK sending the write twice, which the
+        write's own ``ALL_OLD`` image can. Strongly consistent (1 RCU), since a
+        stale replica would predict from a level an earlier call has already
+        replaced. None when the level has no item.
+        """
+        client = await self._get_client()
+        response = await client.get_item(
+            TableName=self.table_name,
+            Key={"PK": {"S": pk}, "SK": {"S": sk}},
+            ConsistentRead=True,
+        )
+        return response.get("Item") or None
+
+    def _owed_fanouts(
+        self,
+        before: dict[str, Any] | None,
+        image: dict[str, Any] | None,
+        limits: list[Limit],
+    ) -> tuple[set[str], bool, set[str]]:
+        """The limit fan-outs a config replace or delete owes its buckets (#872).
+
+        ``before`` is the level as read before the write
+        (:meth:`_read_config_level`), ``image`` the write's ``ALL_OLD``, and
+        ``limits`` what the level holds afterwards (empty for a delete).
+        Returns the names whose soft-ness changed (:meth:`_soft_changed`),
+        whether anything else about a limit changed, and the names the write
+        dropped (:meth:`_limits_changed`).
+
+        The prediction from ``before`` stands whatever the image shows. The
+        SDK re-sends a config write whose reply was lost, and the caller sees
+        only the second reply: a re-sent ``PutItem`` returns the item the
+        first send wrote ("nothing changed"), a re-sent ``DeleteItem`` returns
+        nothing ("the level did not exist"). Decided from the image alone,
+        such a call wrote the config and touched no bucket in use. The image
+        only adds: a level another writer changed between the read and the
+        write. Fanning out for a change that turns out not to be one is safe,
+        since every fan-out writes each bucket from its live config.
+        """
+        soft = self._soft_changed(before, limits) | self._soft_changed(image, limits)
+        predicted, predicted_dropped = self._limits_changed(before, limits)
+        shown, shown_dropped = self._limits_changed(image, limits)
+        return soft, predicted or shown, predicted_dropped | shown_dropped
+
     def _soft_changed(self, old_item: dict[str, Any] | None, limits: list[Limit]) -> set[str]:
         """Limit names whose soft-ness a config replace or delete changed (#467).
 
-        ``old_item`` is the ``ALL_OLD`` image of the write (None when the level
-        did not exist). A limit absent on either side counts as hard there, so
+        ``old_item`` is the level as it was: the read taken before the write,
+        or the write's ``ALL_OLD`` image (None when the level did not exist;
+        ``_owed_fanouts`` asks about both, #872). A limit absent on either side
+        counts as hard there, so
         dropping a soft limit, or adding one, is a change; a hard limit coming
         or going is not. An old image that will not deserialize is treated as
         having changed every limit it names, so the fan-out errs toward
@@ -13024,12 +13140,13 @@ class Repository:
     ) -> tuple[bool, set[str]]:
         """Whether a config replace or delete changed any limit but its soft-ness (#823).
 
-        ``old_item`` is the write's ``ALL_OLD`` image (None when the level did
-        not exist). Returns whether a limit was added, removed or changed in
-        anything other than soft-ness (``_soft_changed`` covers that), and the
-        names the write dropped. An old image that will not deserialize counts
-        as changed, dropping every limit it names, so the fan-out errs toward
-        writing.
+        ``old_item`` is the level as it was: the read taken before the write,
+        or the write's ``ALL_OLD`` image (None when the level did not exist;
+        ``_owed_fanouts`` asks about both, #872). Returns whether a limit was
+        added, removed or changed in anything other than soft-ness
+        (``_soft_changed`` covers that), and the names the write dropped. An
+        old image that will not deserialize counts as changed, dropping every
+        limit it names, so the fan-out errs toward writing.
         """
         new = {limit.name: replace(limit, soft=False) for limit in limits}
         if not old_item:
