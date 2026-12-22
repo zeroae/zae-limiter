@@ -39,7 +39,7 @@ from .exceptions import (
     ValidationError,
     VersionMismatchError,
 )
-from .fill_instant import FillInstantOverflowError, WriteBudget
+from .fill_instant import WriteBudget
 from .lease import (
     _CONTENTION_RETRY_AFTER_S,
     BypassLostError,
@@ -85,8 +85,9 @@ from .repository import (
     Repository,
     _access_denied_in,
     _callers_errors_set_aside,
-    _error_chain,
     _handled_errors,
+    _overflow_in,
+    _refusal_in,
 )
 from .repository_protocol import SpeculativeFailureReason
 from .schedule import (
@@ -154,17 +155,6 @@ def _is_custom_config(config_source: str | None) -> bool:
     out. Kept in one place so the call sites cannot drift apart again (#489).
     """
     return config_source in _ENTITY_CONFIG_SOURCES
-
-
-def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
-    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
-
-    Never one the caller was handling when it called in (#891).
-    """
-    for link in _error_chain(error):
-        if isinstance(link, FillInstantOverflowError):
-            return link
-    return None
 
 
 def _speculative_entries(
@@ -1835,7 +1825,7 @@ class RateLimiter:
                     entity_id, resource, result.shard_count
                 )
         except Exception as error:
-            if _overflow_in(error) is not None or _access_denied_in(error) is not None:
+            if _refusal_in(error) is not None:
                 raise
             # Never the entity id: it is routinely an API key.
             logger.error(
@@ -3727,7 +3717,7 @@ class RateLimiter:
                 contended=all(error.contended for error in rejections),
             )
         for error in errors:
-            refused = _access_denied_in(error) or _overflow_in(error)
+            refused = _refusal_in(error)
             if refused is not None:
                 # The denial or overflow itself, not an error that only holds
                 # it as context: the caller raises what this returns, and

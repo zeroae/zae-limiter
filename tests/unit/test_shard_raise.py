@@ -2625,8 +2625,9 @@ class TestOnlyARaisesOwnErrorsDecideIt:
 
     @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
     @pytest.mark.parametrize("reply", ["ThrottlingException", "ConditionalCheckFailedException"])
-    async def test_a_doubling_reply_raised_from_a_denial_is_never_admitted(
-        self, limiter, clock, monkeypatch, mode, reply
+    @pytest.mark.parametrize("link", ["__cause__", "__context__"])
+    async def test_a_doubling_reply_holding_a_denial_is_never_admitted(
+        self, limiter, clock, monkeypatch, mode, reply, link
     ) -> None:
         """``bump_shard_count`` read a throttle or a lost race off the reply's own code."""
         repo = limiter._repository
@@ -2634,7 +2635,7 @@ class TestOnlyARaisesOwnErrorsDecideIt:
         await _spend_on(limiter, "e1", 0, rpd=1)
         await _drain_wcu(repo, "e1", clock.now)
         error = _call_error(reply, "UpdateItem")
-        error.__cause__ = _denied("UpdateItem")
+        setattr(error, link, _denied("UpdateItem"))
         client = await repo._get_client()
         real = client.update_item
 
@@ -2675,6 +2676,54 @@ class TestOnlyARaisesOwnErrorsDecideIt:
         except Exception:
             assert await repo.bump_shard_count("e1", RESOURCE, 1) == 1
 
+    async def test_a_doubling_raises_the_denial_itself(self, limiter, clock, monkeypatch) -> None:
+        """Not the reply holding it, which loses a context when it is raised again."""
+        from botocore.exceptions import ClientError
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpd=1)
+        denial = _denied("UpdateItem")
+        client = await repo._get_client()
+        real = client.update_item
+
+        async def fail(**kwargs):
+            if kwargs.get("UpdateExpression") != "SET shard_count = :new":
+                return await real(**kwargs)
+            try:
+                raise denial
+            except ClientError:
+                raise _call_error("ThrottlingException", "UpdateItem")  # no `from`
+
+        monkeypatch.setattr(client, "update_item", fail)
+
+        with pytest.raises(ClientError) as failure:
+            await repo.bump_shard_count("e1", RESOURCE, 1)
+        assert failure.value is denial
+
+    @pytest.mark.parametrize("step", ["marker", "transaction"])
+    async def test_a_reply_holding_an_overflow_is_an_overflow(
+        self, two_shards, monkeypatch, step
+    ) -> None:
+        """``acquire()`` refuses an overflow as it refuses a denial (#824): never a throttle."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        repo = two_shards
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        if step == "marker":
+            error = _call_error("ThrottlingException", "UpdateItem")
+            error.__context__ = overflow
+            await _fail_the_marker_write(repo, monkeypatch, 1, error)
+        else:
+            error = _call_error("ThrottlingException", "TransactWriteItems")
+            error.__context__ = overflow
+            await _fail_the_transaction(repo, monkeypatch, error)
+
+        with pytest.raises(FillInstantOverflowError) as failure:
+            await repo.raise_shards("e1", RESOURCE, 2)
+        assert failure.value is overflow
+        await _assert_left_at_two_shards(repo)
+
 
 class TestTheSyncTwinSetsTheCallersErrorsAside:
     """In serial mode a marker write runs on the caller's own stack (#891).
@@ -2685,23 +2734,16 @@ class TestTheSyncTwinSetsTheCallersErrorsAside:
     """
 
     @pytest.fixture
-    def serial(self, mock_dynamodb, monkeypatch):
-        """A ``SyncRepository`` in serial mode, ``e1`` at two shards, and its marker writes."""
-        from tests.unit.conftest import _setup_moto_table_sync
-        from zae_limiter import SyncRateLimiter, SyncRepository
-
-        _setup_moto_table_sync()
-        repo = SyncRepository.open(stack="test-rate-limits", parallel_mode="serial")
+    def serial(self, sync_limiter):
+        """The serial-mode ``SyncRepository``, ``e1`` at two shards."""
+        repo = sync_limiter._repository
+        assert repo._parallel_mode == "serial"
         repo._now_ms = lambda: T0
         repo.set_limits("e1", [RPM], resource=RESOURCE)
-        with (
-            pinned_shard(0),
-            SyncRateLimiter(repository=repo).acquire("e1", RESOURCE, consume={"rpm": 1}),
-        ):
+        with pinned_shard(0), sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):
             pass
         assert repo.raise_shards("e1", RESOURCE, 1) == 2
-        yield repo
-        repo.close()
+        return repo
 
     @staticmethod
     def _fail_shard_ones_marker(repo, monkeypatch, make_error) -> list[Exception]:

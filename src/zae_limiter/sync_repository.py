@@ -175,20 +175,23 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
 
 
 _ACCESS_DENIED = "AccessDeniedException"
-_OUTSIDE: ContextVar[tuple[BaseException, ...] | None] = ContextVar(
-    "zae_outside_errors", default=None
-)
+_OUTSIDE: ContextVar[frozenset[int] | None] = ContextVar("zae_outside_errors", default=None)
 
 
-def _links(error: BaseException, outside: tuple[BaseException, ...]) -> Iterator[BaseException]:
-    """``error`` and every error behind it, each once, never one in ``outside``.
+def _links(error: BaseException, outside: frozenset[int]) -> Iterator[BaseException]:
+    """``error`` and every error behind it, each once.
 
     Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
     another while a third was being handled keeps that third in
     ``__context__`` only. What an error was raised ``from`` is read before
     its context, and each link once, so a cycle ends.
+
+    A ``__context__`` that is one of ``outside`` is not followed: Python set
+    it because the caller happened to be handling that error. A ``__cause__``
+    always is, since only a ``raise ... from`` sets one: a backend that raises
+    again ``from`` the denial it kept is refused again, even when the caller
+    is handling the first refusal, which holds that same denial.
     """
-    skip = {id(link) for link in outside}
     seen: set[int] = set()
     pending: list[BaseException] = [error]
     while pending:
@@ -197,19 +200,23 @@ def _links(error: BaseException, outside: tuple[BaseException, ...]) -> Iterator
             continue
         seen.add(id(link))
         yield link
-        for behind in (link.__context__, link.__cause__):
-            if behind is not None and id(behind) not in skip:
-                pending.append(behind)
+        context = link.__context__
+        if context is not None and id(context) not in outside:
+            pending.append(context)
+        if link.__cause__ is not None:
+            pending.append(link.__cause__)
 
 
-def _handled_errors() -> tuple[BaseException, ...]:
-    """The error being handled right now and every error behind it, or ``()``."""
+def _handled_errors() -> frozenset[int]:
+    """The ``id()`` of the error being handled right now and of every error behind it."""
     handled = sys.exc_info()[1]
-    return tuple(_links(handled, ())) if handled is not None else ()
+    if handled is None:
+        return frozenset()
+    return frozenset(id(link) for link in _links(handled, frozenset()))
 
 
 @contextmanager
-def _callers_errors_set_aside(outside: tuple[BaseException, ...] | None = None) -> Iterator[None]:
+def _callers_errors_set_aside(outside: frozenset[int] | None = None) -> Iterator[None]:
     """Keep the caller's own errors out of what this block's errors are read as (#891).
 
     Inside the block `_error_chain` stops at every error in ``outside``: what
@@ -232,7 +239,7 @@ def _callers_errors_set_aside(outside: tuple[BaseException, ...] | None = None) 
             yield
             return
         outside = _handled_errors()
-    token = _OUTSIDE.set((current or ()) + outside)
+    token = _OUTSIDE.set((current or frozenset()) | outside)
     try:
         yield
     finally:
@@ -245,7 +252,7 @@ def _error_chain(error: BaseException) -> Iterator[BaseException]:
     `_links`, stopping at the errors the caller was handling when it called
     in (`_callers_errors_set_aside`, #891). ``error`` itself is always read.
     """
-    return _links(error, _OUTSIDE.get() or ())
+    return _links(error, _OUTSIDE.get() or frozenset())
 
 
 def _access_denied_in(exc: BaseException) -> ClientError | None:
@@ -266,6 +273,27 @@ def _access_denied_in(exc: BaseException) -> ClientError | None:
     return None
 
 
+def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError | None:
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
+
+    Never one the caller was handling when it called in (#891).
+    """
+    for link in _error_chain(error):
+        if isinstance(link, fill_instant.FillInstantOverflowError):
+            return link
+    return None
+
+
+def _refusal_in(error: BaseException) -> Exception | None:
+    """The error in ``error``'s chain that ``acquire()`` refuses under every mode, if any.
+
+    An IAM denial (#751) or a fill-instant overflow (#824): neither heals, so
+    neither is ever a lost race, a throttle or an outage, whatever error it
+    sits behind (#887, #891).
+    """
+    return _access_denied_in(error) or _overflow_in(error)
+
+
 _cancellation_reasons = write_errors.cancellation_reasons
 _is_lost_race = write_errors.is_lost_race
 _is_throttled = write_errors.is_throttled
@@ -274,13 +302,13 @@ _is_throttled = write_errors.is_throttled
 def _marker_failure_rank(error: Exception) -> int:
     """Which failed marker write stands for all of a raise's: the lowest rank.
 
-    An IAM denial first, since ``acquire()`` refuses one under every mode:
-    DynamoDB's own reply, or one anywhere behind another error, a reply of
-    another code included (#887, #891). Then a write that got no reply, then
-    an error reply that is not a throttle. A throttle stands only when every
-    failed marker write was one.
+    An IAM denial or an overflow first, since ``acquire()`` refuses both
+    under every mode (`_refusal_in`): the error itself, or one anywhere behind
+    another error, a reply of another code included (#887, #891). Then a write
+    that got no reply, then an error reply that is not a throttle. A throttle
+    stands only when every failed marker write was one.
     """
-    if _access_denied_in(error) is not None:
+    if _refusal_in(error) is not None:
         return 0
     if not isinstance(error, ClientError):
         return 1
@@ -7014,8 +7042,9 @@ class SyncRepository:
                 won = True
             except ClientError as e:
                 won = False
-                if _access_denied_in(e) is not None:
-                    raise
+                refusal = _refusal_in(e)
+                if refusal is not None:
+                    raise refusal
                 if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                     winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
                     winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
@@ -7108,138 +7137,139 @@ class SyncRepository:
                 (#889).
         """
         with _callers_errors_set_aside():
-            return self._raise_shards_scoped(entity_id, resource, current_count)
+            cache_key = (self._namespace_id, entity_id)
+            meta = None if cache_key in self._entity_cache else (False, None)
+            if current_count >= schema.MAX_SHARD_COUNT:
+                if (entity_id, resource) not in self._shard_cap_warned:
+                    self._shard_cap_warned.add((entity_id, resource))
+                    logger.warning(
+                        "shard_count for resource=%s is at MAX_SHARD_COUNT=%d; refusing to raise further",
+                        resource,
+                        schema.MAX_SHARD_COUNT,
+                    )
+                return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            client = self._get_client()
+            now_ms = self._now_ms()
+            deadline_ms = now_ms + schema.RAISE_MARKER_MS
+            marker = shard_raise.marker_write(deadline_ms, now_ms)
 
-    def _raise_shards_scoped(self, entity_id: str, resource: str, current_count: int) -> int:
-        """`raise_shards`, with the caller's own errors set aside (#891)."""
-        cache_key = (self._namespace_id, entity_id)
-        meta = None if cache_key in self._entity_cache else (False, None)
-        if current_count >= schema.MAX_SHARD_COUNT:
-            if (entity_id, resource) not in self._shard_cap_warned:
-                self._shard_cap_warned.add((entity_id, resource))
-                logger.warning(
-                    "shard_count for resource=%s is at MAX_SHARD_COUNT=%d; refusing to raise further",
-                    resource,
-                    schema.MAX_SHARD_COUNT,
-                )
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
-        client = self._get_client()
-        now_ms = self._now_ms()
-        deadline_ms = now_ms + schema.RAISE_MARKER_MS
-        marker = shard_raise.marker_write(deadline_ms, now_ms)
+            def key(shard: int) -> dict[str, Any]:
+                return {
+                    "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, shard)},
+                    "SK": {"S": schema.sk_state()},
+                }
 
-        def key(shard: int) -> dict[str, Any]:
-            return {
-                "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, shard)},
-                "SK": {"S": schema.sk_state()},
-            }
+            failed: list[Exception] = []
 
-        failed: list[Exception] = []
-
-        def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
-            """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
-            try:
-                response = self._update_item_retrying_conflict(
-                    client,
-                    stamp=True,
-                    TableName=self.table_name,
-                    Key=key(shard),
-                    ReturnValues="ALL_NEW",
-                    ReturnValuesOnConditionCheckFailure="ALL_OLD",
-                    **marker,
-                )
-            except ClientError as e:
-                if _access_denied_in(e) is not None:
+            def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
+                """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
+                try:
+                    response = self._update_item_retrying_conflict(
+                        client,
+                        stamp=True,
+                        TableName=self.table_name,
+                        Key=key(shard),
+                        ReturnValues="ALL_NEW",
+                        ReturnValuesOnConditionCheckFailure="ALL_OLD",
+                        **marker,
+                    )
+                except ClientError as e:
+                    if _refusal_in(e) is not None:
+                        failed.append(e)
+                        return (shard, None, -1)
+                    if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                        held = cast(dict[str, Any] | None, e.response.get("Item"))
+                        if not held:
+                            return (shard, None, 0)
+                        ours = held.get(schema.BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
+                        if ours and _was_resent(e):
+                            return (shard, held, shard_raise.stored_count(held))
+                        return (shard, None, -1)
+                    if _is_item_transaction_conflict(e):
+                        return (shard, None, -1)
                     failed.append(e)
                     return (shard, None, -1)
-                if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                    held = cast(dict[str, Any] | None, e.response.get("Item"))
-                    if not held:
-                        return (shard, None, 0)
-                    ours = held.get(schema.BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
-                    if ours and _was_resent(e):
-                        return (shard, held, shard_raise.stored_count(held))
+                except Exception as e:
+                    failed.append(e)
                     return (shard, None, -1)
-                if _is_item_transaction_conflict(e):
-                    return (shard, None, -1)
-                failed.append(e)
-                return (shard, None, -1)
-            except Exception as e:
-                failed.append(e)
-                return (shard, None, -1)
-            image = cast(dict[str, Any], response.get("Attributes") or {})
-            return (shard, image, shard_raise.stored_count(image))
+                image = cast(dict[str, Any], response.get("Attributes") or {})
+                return (shard, image, shard_raise.stored_count(image))
 
-        def release(stamped: list[int]) -> None:
-            undo = shard_raise.release_write(deadline_ms)
+            def release(stamped: list[int]) -> None:
+                undo = shard_raise.release_write(deadline_ms)
 
-            def one(shard: int) -> None:
-                try:
-                    self._update_stamp(client, TableName=self.table_name, Key=key(shard), **undo)
-                except Exception:
-                    pass
+                def one(shard: int) -> None:
+                    try:
+                        self._update_stamp(
+                            client, TableName=self.table_name, Key=key(shard), **undo
+                        )
+                    except Exception:
+                        pass
 
-            self._run_in_executor(*[lambda shard=shard: one(shard) for shard in stamped])
+                self._run_in_executor(*[lambda shard=shard: one(shard) for shard in stamped])
 
-        results = self._run_in_executor(
-            *[lambda shard=shard: stamp(shard) for shard in range(current_count)]
-        )
-        images = {shard: image for shard, image, _count in results}
-        stamped = [shard for shard, image, _count in results if image is not None]
-        seen = max([count for _shard, _image, count in results] + [current_count])
-
-        def give_up(error: ClientError) -> int:
-            """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
-            release(stamped)
-            denied = _access_denied_in(error)
-            if denied is not None:
-                raise denied
-            if _is_throttled(error):
-                logger.warning("shard raise for resource=%s throttled; left at %d", resource, seen)
-            elif _is_lost_race(error):
-                logger.debug("shard raise for resource=%s cancelled; left at %d", resource, seen)
-            else:
-                raise error
-            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
-
-        if failed:
-            standing = min(failed, key=_marker_failure_rank)
-            standing = _access_denied_in(standing) or standing
-            if isinstance(standing, ClientError):
-                return give_up(standing)
-            release(stamped)
-            raise standing
-        if any((count < 0 for _shard, _image, count in results)) or seen > current_count:
-            release(stamped)
-            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
-        plan = shard_raise.plan_raise(
-            self.table_name,
-            self._namespace_id,
-            entity_id,
-            resource,
-            images,
-            current_count,
-            now_ms,
-            deadline_ms,
-        )
-        if plan is None:
-            release(stamped)
-            first = images.get(0)
-            if first is not None and shard_raise.stored_count(first) < current_count:
-                return self.refresh_bucket_generation(entity_id, resource)
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
-        refused: ClientError | None = None
-        try:
-            client.transact_write_items(
-                TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
+            results = self._run_in_executor(
+                *[lambda shard=shard: stamp(shard) for shard in range(current_count)]
             )
-        except ClientError as e:
-            refused = e
-        if refused is not None:
-            return give_up(refused)
-        for shard in range(current_count):
-            self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
-        return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
+            images = {shard: image for shard, image, _count in results}
+            stamped = [shard for shard, image, _count in results if image is not None]
+            seen = max([count for _shard, _image, count in results] + [current_count])
+
+            def give_up(error: ClientError) -> int:
+                """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
+                release(stamped)
+                refusal = _refusal_in(error)
+                if refusal is not None:
+                    raise refusal
+                if _is_throttled(error):
+                    logger.warning(
+                        "shard raise for resource=%s throttled; left at %d", resource, seen
+                    )
+                elif _is_lost_race(error):
+                    logger.debug(
+                        "shard raise for resource=%s cancelled; left at %d", resource, seen
+                    )
+                else:
+                    raise error
+                return self._learn_shard_count(entity_id, resource, seen, meta=meta)
+
+            if failed:
+                standing = min(failed, key=_marker_failure_rank)
+                if isinstance(standing, ClientError):
+                    return give_up(standing)
+                release(stamped)
+                raise _refusal_in(standing) or standing
+            if any((count < 0 for _shard, _image, count in results)) or seen > current_count:
+                release(stamped)
+                return self._learn_shard_count(entity_id, resource, seen, meta=meta)
+            plan = shard_raise.plan_raise(
+                self.table_name,
+                self._namespace_id,
+                entity_id,
+                resource,
+                images,
+                current_count,
+                now_ms,
+                deadline_ms,
+            )
+            if plan is None:
+                release(stamped)
+                first = images.get(0)
+                if first is not None and shard_raise.stored_count(first) < current_count:
+                    return self.refresh_bucket_generation(entity_id, resource)
+                return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            refused: ClientError | None = None
+            try:
+                client.transact_write_items(
+                    TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
+                )
+            except ClientError as e:
+                refused = e
+            if refused is not None:
+                return give_up(refused)
+            for shard in range(current_count):
+                self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
+            return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
 
     def _propagate_shard_count(
         self, entity_id: str, resource: str, old_count: int, new_count: int

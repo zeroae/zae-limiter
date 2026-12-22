@@ -226,20 +226,29 @@ _ACCESS_DENIED = "AccessDeniedException"
 # outside any such call. Python hangs whatever is being handled on every error
 # raised meanwhile, as its ``__context__``, so without this an ``acquire()``
 # called from an ``except`` block read the caller's error as its own.
-_OUTSIDE: ContextVar[tuple[BaseException, ...] | None] = ContextVar(
-    "zae_outside_errors", default=None
-)
+#
+# Held by ``id()``, never the errors themselves: a context copied while this is
+# set (a connection opened during the call keeps one for as long as it lives)
+# would otherwise keep the caller's error, its traceback and every local of
+# its frames alive. The caller is handling them for as long as this is set, so
+# no id here is reused meanwhile.
+_OUTSIDE: ContextVar[frozenset[int] | None] = ContextVar("zae_outside_errors", default=None)
 
 
-def _links(error: BaseException, outside: tuple[BaseException, ...]) -> Iterator[BaseException]:
-    """``error`` and every error behind it, each once, never one in ``outside``.
+def _links(error: BaseException, outside: frozenset[int]) -> Iterator[BaseException]:
+    """``error`` and every error behind it, each once.
 
     Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
     another while a third was being handled keeps that third in
     ``__context__`` only. What an error was raised ``from`` is read before
     its context, and each link once, so a cycle ends.
+
+    A ``__context__`` that is one of ``outside`` is not followed: Python set
+    it because the caller happened to be handling that error. A ``__cause__``
+    always is, since only a ``raise ... from`` sets one: a backend that raises
+    again ``from`` the denial it kept is refused again, even when the caller
+    is handling the first refusal, which holds that same denial.
     """
-    skip = {id(link) for link in outside}
     seen: set[int] = set()
     pending: list[BaseException] = [error]
     while pending:
@@ -249,21 +258,23 @@ def _links(error: BaseException, outside: tuple[BaseException, ...]) -> Iterator
         seen.add(id(link))
         yield link
         # Popped from the end: the cause goes on last.
-        for behind in (link.__context__, link.__cause__):
-            if behind is not None and id(behind) not in skip:
-                pending.append(behind)
+        context = link.__context__
+        if context is not None and id(context) not in outside:
+            pending.append(context)
+        if link.__cause__ is not None:
+            pending.append(link.__cause__)
 
 
-def _handled_errors() -> tuple[BaseException, ...]:
-    """The error being handled right now and every error behind it, or ``()``."""
+def _handled_errors() -> frozenset[int]:
+    """The ``id()`` of the error being handled right now and of every error behind it."""
     handled = sys.exc_info()[1]
-    return tuple(_links(handled, ())) if handled is not None else ()
+    if handled is None:
+        return frozenset()
+    return frozenset(id(link) for link in _links(handled, frozenset()))
 
 
 @contextmanager
-def _callers_errors_set_aside(
-    outside: tuple[BaseException, ...] | None = None,
-) -> Iterator[None]:
+def _callers_errors_set_aside(outside: frozenset[int] | None = None) -> Iterator[None]:
     """Keep the caller's own errors out of what this block's errors are read as (#891).
 
     Inside the block `_error_chain` stops at every error in ``outside``: what
@@ -286,7 +297,7 @@ def _callers_errors_set_aside(
             yield
             return
         outside = _handled_errors()
-    token = _OUTSIDE.set((current or ()) + outside)
+    token = _OUTSIDE.set((current or frozenset()) | outside)
     try:
         yield
     finally:
@@ -299,7 +310,7 @@ def _error_chain(error: BaseException) -> Iterator[BaseException]:
     `_links`, stopping at the errors the caller was handling when it called
     in (`_callers_errors_set_aside`, #891). ``error`` itself is always read.
     """
-    return _links(error, _OUTSIDE.get() or ())
+    return _links(error, _OUTSIDE.get() or frozenset())
 
 
 def _access_denied_in(exc: BaseException) -> ClientError | None:
@@ -320,6 +331,27 @@ def _access_denied_in(exc: BaseException) -> ClientError | None:
     return None
 
 
+def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError | None:
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
+
+    Never one the caller was handling when it called in (#891).
+    """
+    for link in _error_chain(error):
+        if isinstance(link, fill_instant.FillInstantOverflowError):
+            return link
+    return None
+
+
+def _refusal_in(error: BaseException) -> Exception | None:
+    """The error in ``error``'s chain that ``acquire()`` refuses under every mode, if any.
+
+    An IAM denial (#751) or a fill-instant overflow (#824): neither heals, so
+    neither is ever a lost race, a throttle or an outage, whatever error it
+    sits behind (#887, #891).
+    """
+    return _access_denied_in(error) or _overflow_in(error)
+
+
 # What a failed write was (a lost race, a throttle, something else) is decided
 # in `write_errors`, shared with the aggregator's raise (#866).
 _cancellation_reasons = write_errors.cancellation_reasons
@@ -330,13 +362,13 @@ _is_throttled = write_errors.is_throttled
 def _marker_failure_rank(error: Exception) -> int:
     """Which failed marker write stands for all of a raise's: the lowest rank.
 
-    An IAM denial first, since ``acquire()`` refuses one under every mode:
-    DynamoDB's own reply, or one anywhere behind another error, a reply of
-    another code included (#887, #891). Then a write that got no reply, then
-    an error reply that is not a throttle. A throttle stands only when every
-    failed marker write was one.
+    An IAM denial or an overflow first, since ``acquire()`` refuses both
+    under every mode (`_refusal_in`): the error itself, or one anywhere behind
+    another error, a reply of another code included (#887, #891). Then a write
+    that got no reply, then an error reply that is not a throttle. A throttle
+    stands only when every failed marker write was one.
     """
-    if _access_denied_in(error) is not None:
+    if _refusal_in(error) is not None:
         return 0
     if not isinstance(error, ClientError):
         return 1
@@ -8202,11 +8234,14 @@ class Repository:
                 won = True
             except ClientError as e:
                 won = False
-                if _access_denied_in(e) is not None:
-                    # An IAM denial is never a lost race or a throttle, whatever
-                    # reply it sits behind (#891): acquire() refuses it under
-                    # every mode (#751).
-                    raise
+                refusal = _refusal_in(e)
+                if refusal is not None:
+                    # An IAM denial or an overflow is never a lost race or a
+                    # throttle, whatever reply it sits behind (#891): acquire()
+                    # refuses both under every mode (#751, #824). Itself, not
+                    # the reply holding it: raised again while another error
+                    # is handled, a context is replaced and the refusal lost.
+                    raise refusal
                 if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                     # Another client already doubled: adopt the winner's count —
                     # but never a lower one. Shard 0 can lag its siblings (a TTL
@@ -8340,177 +8375,176 @@ class Repository:
         # What the caller was handling when it called is not this raise's
         # (#891). A no-op inside acquire(), which set its own caller's aside.
         with _callers_errors_set_aside():
-            return await self._raise_shards_scoped(entity_id, resource, current_count)
+            cache_key = (self._namespace_id, entity_id)
+            meta = None if cache_key in self._entity_cache else (False, None)
+            if current_count >= schema.MAX_SHARD_COUNT:
+                if (entity_id, resource) not in self._shard_cap_warned:
+                    self._shard_cap_warned.add((entity_id, resource))
+                    # Never the entity id: it is routinely an API key.
+                    logger.warning(
+                        "shard_count for resource=%s is at MAX_SHARD_COUNT=%d; "
+                        "refusing to raise further",
+                        resource,
+                        schema.MAX_SHARD_COUNT,
+                    )
+                return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
 
-    async def _raise_shards_scoped(self, entity_id: str, resource: str, current_count: int) -> int:
-        """`raise_shards`, with the caller's own errors set aside (#891)."""
-        cache_key = (self._namespace_id, entity_id)
-        meta = None if cache_key in self._entity_cache else (False, None)
-        if current_count >= schema.MAX_SHARD_COUNT:
-            if (entity_id, resource) not in self._shard_cap_warned:
-                self._shard_cap_warned.add((entity_id, resource))
-                # Never the entity id: it is routinely an API key.
-                logger.warning(
-                    "shard_count for resource=%s is at MAX_SHARD_COUNT=%d; "
-                    "refusing to raise further",
-                    resource,
-                    schema.MAX_SHARD_COUNT,
-                )
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            client = await self._get_client()
+            now_ms = self._now_ms()
+            deadline_ms = now_ms + schema.RAISE_MARKER_MS
+            marker = shard_raise.marker_write(deadline_ms, now_ms)
 
-        client = await self._get_client()
-        now_ms = self._now_ms()
-        deadline_ms = now_ms + schema.RAISE_MARKER_MS
-        marker = shard_raise.marker_write(deadline_ms, now_ms)
+            def key(shard: int) -> dict[str, Any]:
+                return {
+                    "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, shard)},
+                    "SK": {"S": schema.sk_state()},
+                }
 
-        def key(shard: int) -> dict[str, Any]:
-            return {
-                "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, shard)},
-                "SK": {"S": schema.sk_state()},
-            }
+            failed: list[Exception] = []
 
-        failed: list[Exception] = []
-
-        async def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
-            """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
-            try:
-                response = await self._update_item_retrying_conflict(
-                    client,
-                    stamp=True,
-                    TableName=self.table_name,
-                    Key=key(shard),
-                    ReturnValues="ALL_NEW",
-                    ReturnValuesOnConditionCheckFailure="ALL_OLD",
-                    **marker,
-                )
-            except ClientError as e:
-                if _access_denied_in(e) is not None:
-                    # A denial behind a reply of any code, a failed condition
-                    # or a conflict included, is a denial (#891).
+            async def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
+                """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
+                try:
+                    response = await self._update_item_retrying_conflict(
+                        client,
+                        stamp=True,
+                        TableName=self.table_name,
+                        Key=key(shard),
+                        ReturnValues="ALL_NEW",
+                        ReturnValuesOnConditionCheckFailure="ALL_OLD",
+                        **marker,
+                    )
+                except ClientError as e:
+                    if _refusal_in(e) is not None:
+                        # A denial or an overflow behind a reply of any code, a
+                        # failed condition or a conflict included, is one (#891).
+                        failed.append(e)
+                        return shard, None, -1
+                    if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                        held = cast(dict[str, Any] | None, e.response.get("Item"))
+                        if not held:
+                            return shard, None, 0  # no item at this slot
+                        ours = held.get(schema.BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
+                        if ours and _was_resent(e):
+                            # The marker an earlier send of this write left (#731):
+                            # the image is the shard as it now stands under it.
+                            return shard, held, shard_raise.stored_count(held)
+                        return shard, None, -1
+                    if _is_item_transaction_conflict(e):
+                        return shard, None, -1
+                    # Kept, not raised: raised here it would end the gather with
+                    # the markers the other shards did take still set (#860).
                     failed.append(e)
                     return shard, None, -1
-                if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                    held = cast(dict[str, Any] | None, e.response.get("Item"))
-                    if not held:
-                        return shard, None, 0  # no item at this slot
-                    ours = held.get(schema.BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
-                    if ours and _was_resent(e):
-                        # The marker an earlier send of this write left (#731):
-                        # the image is the shard as it now stands under it.
-                        return shard, held, shard_raise.stored_count(held)
+                except Exception as e:
+                    # No reply at all (a connection error). Kept for the same
+                    # reason, and so that it cannot end the gather ahead of an IAM
+                    # denial on another shard (#887).
+                    failed.append(e)
                     return shard, None, -1
-                if _is_item_transaction_conflict(e):
-                    return shard, None, -1
-                # Kept, not raised: raised here it would end the gather with
-                # the markers the other shards did take still set (#860).
-                failed.append(e)
-                return shard, None, -1
-            except Exception as e:
-                # No reply at all (a connection error). Kept for the same
-                # reason, and so that it cannot end the gather ahead of an IAM
-                # denial on another shard (#887).
-                failed.append(e)
-                return shard, None, -1
-            image = cast(dict[str, Any], response.get("Attributes") or {})
-            return shard, image, shard_raise.stored_count(image)
+                image = cast(dict[str, Any], response.get("Attributes") or {})
+                return shard, image, shard_raise.stored_count(image)
 
-        async def release(stamped: list[int]) -> None:
-            undo = shard_raise.release_write(deadline_ms)
+            async def release(stamped: list[int]) -> None:
+                undo = shard_raise.release_write(deadline_ms)
 
-            async def one(shard: int) -> None:
-                try:
-                    await self._update_stamp(
-                        client, TableName=self.table_name, Key=key(shard), **undo
+                async def one(shard: int) -> None:
+                    try:
+                        await self._update_stamp(
+                            client, TableName=self.table_name, Key=key(shard), **undo
+                        )
+                    except Exception:
+                        # Gone already, or lapses at its deadline. Best effort for
+                        # any failure: raised from here it would replace the error
+                        # the raise is giving up on, an IAM denial included (#887).
+                        pass
+
+                await asyncio.gather(*[one(shard) for shard in stamped])
+
+            # A comprehension, not a pre-built list: the sync transformer needs
+            # each call deferred into its own lambda (#666).
+            results = await asyncio.gather(*[stamp(shard) for shard in range(current_count)])
+            images = {shard: image for shard, image, _count in results}
+            stamped = [shard for shard, image, _count in results if image is not None]
+            seen = max([count for _shard, _image, count in results] + [current_count])
+
+            async def give_up(error: ClientError) -> int:
+                """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
+                await release(stamped)
+                refusal = _refusal_in(error)
+                if refusal is not None:
+                    # Never a throttle or a lost race, whatever reply it sits
+                    # behind (#891). The denial or overflow itself, not an error
+                    # that only holds it as context: raised again while another
+                    # error is handled, that context is replaced and it is lost.
+                    raise refusal
+                # Never the entity id in either message: it is routinely an API key.
+                if _is_throttled(error):
+                    # Not a race, but it clears, and the bucket still works. The
+                    # raise runs inside acquire(), where a propagated throttle
+                    # would read as an outage: ALLOW would admit with no limit and
+                    # BLOCK would refuse. The caller's slow path decides the
+                    # request on the shard it has instead.
+                    logger.warning(
+                        "shard raise for resource=%s throttled; left at %d", resource, seen
                     )
-                except Exception:
-                    # Gone already, or lapses at its deadline. Best effort for
-                    # any failure: raised from here it would replace the error
-                    # the raise is giving up on, an IAM denial included (#887).
-                    pass
+                elif _is_lost_race(error):
+                    logger.debug(
+                        "shard raise for resource=%s cancelled; left at %d", resource, seen
+                    )
+                else:
+                    # A cancellation that is neither (a ValidationError, an item
+                    # collection over its size limit, one that gives no reason),
+                    # or another error altogether. Read as a lost race it failed
+                    # on every attempt with nothing above debug in the log.
+                    raise error
+                return self._learn_shard_count(entity_id, resource, seen, meta=meta)
 
-            await asyncio.gather(*[one(shard) for shard in stamped])
-
-        # A comprehension, not a pre-built list: the sync transformer needs
-        # each call deferred into its own lambda (#666).
-        results = await asyncio.gather(*[stamp(shard) for shard in range(current_count)])
-        images = {shard: image for shard, image, _count in results}
-        stamped = [shard for shard, image, _count in results if image is not None]
-        seen = max([count for _shard, _image, count in results] + [current_count])
-
-        async def give_up(error: ClientError) -> int:
-            """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
-            await release(stamped)
-            denied = _access_denied_in(error)
-            if denied is not None:
-                # Never a throttle or a lost race, whatever reply it sits
-                # behind (#891). The denial itself, not an error that only
-                # holds it as context: raised again while another error is
-                # handled, that context is replaced and the denial lost.
-                raise denied
-            # Never the entity id in either message: it is routinely an API key.
-            if _is_throttled(error):
-                # Not a race, but it clears, and the bucket still works. The
-                # raise runs inside acquire(), where a propagated throttle
-                # would read as an outage: ALLOW would admit with no limit and
-                # BLOCK would refuse. The caller's slow path decides the
-                # request on the shard it has instead.
-                logger.warning("shard raise for resource=%s throttled; left at %d", resource, seen)
-            elif _is_lost_race(error):
-                logger.debug("shard raise for resource=%s cancelled; left at %d", resource, seen)
-            else:
-                # A cancellation that is neither (a ValidationError, an item
-                # collection over its size limit, one that gives no reason),
-                # or another error altogether. Read as a lost race it failed
-                # on every attempt with nothing above debug in the log.
-                raise error
-            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
-
-        if failed:
-            # One error stands for them all (`_marker_failure_rank`).
-            standing = min(failed, key=_marker_failure_rank)
-            # The denial itself, not an error that only holds it as context:
-            # raised again while another error is handled, that context is
-            # replaced and the denial lost.
-            standing = _access_denied_in(standing) or standing
-            if isinstance(standing, ClientError):
-                return await give_up(standing)
-            await release(stamped)  # no reply: nothing to classify
-            raise standing
-        if any(count < 0 for _shard, _image, count in results) or seen > current_count:
-            await release(stamped)
-            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
-        plan = shard_raise.plan_raise(
-            self.table_name,
-            self._namespace_id,
-            entity_id,
-            resource,
-            images,
-            current_count,
-            now_ms,
-            deadline_ms,
-        )
-        if plan is None:
-            await release(stamped)
-            first = images.get(0)
-            if first is not None and shard_raise.stored_count(first) < current_count:
-                # Shard 0 stores a lower count than this process believes: a
-                # collapse (ADR-157). Learn what it says now, authoritatively.
-                return await self.refresh_bucket_generation(entity_id, resource)
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
-        refused: ClientError | None = None
-        try:
-            await client.transact_write_items(
-                TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
+            if failed:
+                # One error stands for them all (`_marker_failure_rank`).
+                standing = min(failed, key=_marker_failure_rank)
+                if isinstance(standing, ClientError):
+                    return await give_up(standing)
+                await release(stamped)  # no reply: nothing to classify
+                # The denial or overflow itself, not an error that only holds
+                # it as context: raised again while another error is handled,
+                # that context is replaced and it is lost.
+                raise _refusal_in(standing) or standing
+            if any(count < 0 for _shard, _image, count in results) or seen > current_count:
+                await release(stamped)
+                return self._learn_shard_count(entity_id, resource, seen, meta=meta)
+            plan = shard_raise.plan_raise(
+                self.table_name,
+                self._namespace_id,
+                entity_id,
+                resource,
+                images,
+                current_count,
+                now_ms,
+                deadline_ms,
             )
-        except ClientError as e:
-            refused = e
-        if refused is not None:
-            # Outside the handler: what `give_up` raises is not chained to
-            # the reply it was read from.
-            return await give_up(refused)
-        for shard in range(current_count):
-            self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
-        return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
+            if plan is None:
+                await release(stamped)
+                first = images.get(0)
+                if first is not None and shard_raise.stored_count(first) < current_count:
+                    # Shard 0 stores a lower count than this process believes: a
+                    # collapse (ADR-157). Learn what it says now, authoritatively.
+                    return await self.refresh_bucket_generation(entity_id, resource)
+                return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            refused: ClientError | None = None
+            try:
+                await client.transact_write_items(
+                    TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
+                )
+            except ClientError as e:
+                refused = e
+            if refused is not None:
+                # Outside the handler: what `give_up` raises is not chained to
+                # the reply it was read from.
+                return await give_up(refused)
+            for shard in range(current_count):
+                self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
+            return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
 
     async def _propagate_shard_count(
         self, entity_id: str, resource: str, old_count: int, new_count: int

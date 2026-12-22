@@ -44,7 +44,7 @@ from .exceptions import (
     ValidationError,
     VersionMismatchError,
 )
-from .fill_instant import FillInstantOverflowError, WriteBudget
+from .fill_instant import WriteBudget
 from .models import (
     AuditEvent,
     Availability,
@@ -93,8 +93,9 @@ from .sync_repository import (
     SyncRepository,
     _access_denied_in,
     _callers_errors_set_aside,
-    _error_chain,
     _handled_errors,
+    _overflow_in,
+    _refusal_in,
 )
 from .sync_repository_protocol import SpeculativeFailureReason
 from .write_errors import failure_codes as _failure_codes
@@ -130,17 +131,6 @@ def _is_custom_config(config_source: str | None) -> bool:
     out. Kept in one place so the call sites cannot drift apart again (#489).
     """
     return config_source in _ENTITY_CONFIG_SOURCES
-
-
-def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
-    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
-
-    Never one the caller was handling when it called in (#891).
-    """
-    for link in _error_chain(error):
-        if isinstance(link, FillInstantOverflowError):
-            return link
-    return None
 
 
 def _speculative_entries(
@@ -1416,7 +1406,7 @@ class SyncRateLimiter:
                     entity_id, resource, result.shard_count
                 )
         except Exception as error:
-            if _overflow_in(error) is not None or _access_denied_in(error) is not None:
+            if _refusal_in(error) is not None:
                 raise
             logger.error(
                 "shard split for resource=%s failed (%s); the request is decided on the shard it has",
@@ -3001,7 +2991,7 @@ class SyncRateLimiter:
                 contended=all(error.contended for error in rejections),
             )
         for error in errors:
-            refused = _access_denied_in(error) or _overflow_in(error)
+            refused = _refusal_in(error)
             if refused is not None:
                 return refused
         return errors[0]

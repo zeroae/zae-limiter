@@ -13183,6 +13183,36 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
         assert "10**40" in str(exc_info.value)
         assert "every on_unavailable mode" in str(exc_info.value)
 
+    @pytest.mark.parametrize("mode", MODES)
+    async def test_a_denial_raised_from_again_is_refused_again(self, limiter, mode):
+        """A retry inside the handler of the first refusal, which holds the same denial.
+
+        A backend that keeps the denial it got and raises ``from`` it again:
+        the caller is handling that very error, but a ``from`` is the
+        backend's own statement of the cause, never Python's doing.
+        """
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept = self._denied()
+        admitted = False
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("the table refused the write") from kept
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                async with limiter.acquire("again", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except PermissionDenied as first:
+                assert first.__cause__.__cause__ is kept
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    async with limiter.acquire(
+                        "again", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+
+        assert admitted is False
+
     @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
     async def test_a_consume_call_inside_an_except_block_is_an_outage_too(self, limiter, outside):
         """``lease.consume()`` maps a backend error as ``acquire()`` does."""
@@ -13227,6 +13257,27 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
                 # Inside the block, and after it, the denial is found again.
                 assert _access_denied_in(wrapped) is handled
         assert _access_denied_in(wrapped) is handled
+
+    def test_a_context_copied_during_the_call_does_not_keep_the_callers_error(self):
+        """A connection opened during the admission holds a copy of the context for its life."""
+        import contextvars
+        import gc
+        import weakref
+
+        from zae_limiter.repository import _callers_errors_set_aside
+
+        class CallersOwnError(Exception):
+            pass
+
+        try:
+            raise CallersOwnError("holds a traceback, and every local of its frames")
+        except CallersOwnError as handled:
+            alive = weakref.ref(handled)
+            with _callers_errors_set_aside():
+                copied = contextvars.copy_context()
+        gc.collect()
+        assert copied is not None
+        assert alive() is None
 
     def test_what_an_error_was_raised_from_is_read_before_its_context(self):
         """An error holding an explicit cause and an implicit denial reports the cause's."""
