@@ -10739,6 +10739,37 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
                     assert lease.degraded is True
 
     @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    def test_the_callers_error_raised_again_elsewhere_is_still_the_callers(
+        self, sync_limiter, outside
+    ):
+        """A failed task hands the same error to everything waiting on it.
+
+        So the caller's error can be raised again while the request runs, by
+        another waiter that has nothing to do with it. The throttle is still
+        an outage.
+        """
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        handled = self._handled_by_the_caller(outside)
+        throttled = self._throttled()
+
+        def fail(*args, **kwargs):
+            try:
+                raise handled
+            except Exception:
+                pass
+            raise throttled
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                raise handled
+            except Exception:
+                with sync_limiter.acquire(
+                    "elsewhere", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+                ) as lease:
+                    assert lease.degraded is True
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
     def test_a_throttle_is_a_plain_outage_under_block(self, sync_limiter, outside):
         repo = sync_limiter._repository
         repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
@@ -10839,8 +10870,8 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
         """The same retry, by a backend that raises the denial it kept and wraps it plainly.
 
         The wrapper holds the denial only as the error it was raised while
-        handling, and the caller is handling that very denial. It was raised
-        again inside this request all the same, which its traceback shows.
+        handling, and the caller's own error holds that very denial. Only code
+        handling it inside this request can have left it there.
         """
         repo = sync_limiter._repository
         repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
@@ -10861,6 +10892,42 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
                 with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
                     with sync_limiter.acquire(
                         "kept", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+        assert admitted is False
+
+    @pytest.mark.parametrize("again", ["raised again", "raised from"])
+    def test_a_kept_wrapper_of_a_denial_is_refused_again(self, sync_limiter, again):
+        """The same retry, by a backend that keeps the error it built around the denial.
+
+        The wrapper holds the denial only as the error it was raised while
+        handling. Raised again inside the caller's handler, Python puts the
+        caller's error in that place; the denial is the one it came in with.
+        """
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept: list[Exception] = []
+        admitted = False
+
+        def fail(*args, **kwargs):
+            if not kept:
+                try:
+                    raise self._denied()
+                except ClientError:
+                    kept.append(RuntimeError("the table refused the write"))
+                    raise kept[0]
+            if again == "raised again":
+                raise kept[0]
+            raise RuntimeError("still refused") from kept[0]
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                with sync_limiter.acquire("wrapper", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except PermissionDenied:
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    with sync_limiter.acquire(
+                        "wrapper", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
                     ):
                         admitted = True
         assert admitted is False
