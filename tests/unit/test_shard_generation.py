@@ -979,3 +979,90 @@ async def test_a_mixed_adjustment_on_a_legacy_item_still_debits_the_bucket_at_th
     assert item["b_rpm_tk"] == replacement["b_rpm_tk"]
     assert item["b_rpd_tk"] == replacement["b_rpd_tk"]
     assert int(item["b_tpm_tk"]["N"]) == int(replacement["b_tpm_tk"]["N"]) - 3000
+
+
+def _cached_count(repo) -> int:
+    return repo._entity_cache[(repo._namespace_id, "e1")][2][RESOURCE]
+
+
+async def test_a_refresh_answered_late_keeps_what_was_learned_meanwhile(
+    limiter, split, monkeypatch
+):
+    """#882: another task learns a collapse while the read of shard 0 is in flight."""
+    repo = split
+    key = (repo._namespace_id, "e1", RESOURCE)
+    ask = repo._read_shard_0_stamp
+
+    async def answered_late(entity_id, resource):
+        stamp = await ask(entity_id, resource)
+        repo._adopt_bucket_generation(entity_id, resource, 1, T0 + 10)
+        return stamp
+
+    monkeypatch.setattr(repo, "_read_shard_0_stamp", answered_late)
+    assert await repo.refresh_bucket_generation("e1", RESOURCE) == 1
+    assert (repo._bucket_generations[key], _cached_count(repo)) == (T0 + 10, 1)
+
+
+async def test_a_refresh_keeps_a_generation_learned_where_none_was_known(
+    limiter, split, monkeypatch
+):
+    """#882: the process knew no generation when it asked, and learned one meanwhile."""
+    repo = split
+    key = (repo._namespace_id, "e1", RESOURCE)
+    del repo._bucket_generations[key]
+    ask = repo._read_shard_0_stamp
+
+    async def answered_late(entity_id, resource):
+        await ask(entity_id, resource)
+        repo._adopt_bucket_generation(entity_id, resource, 1, T0 + 10)
+        return None  # shard 0 was gone when the read was served
+
+    monkeypatch.setattr(repo, "_read_shard_0_stamp", answered_late)
+    assert await repo.refresh_bucket_generation("e1", RESOURCE) == 1
+    assert repo._bucket_generations[key] == T0 + 10
+
+
+async def test_a_refresh_never_lowers_the_count_within_one_generation(limiter, split):
+    """#882: shard 0 lags its siblings' count for a moment; the draw is not narrowed."""
+    repo = split
+    head = await _item(repo, "e1", 0)
+    assert head is not None
+    head["shard_count"] = {"N": "1"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=head)
+    assert await repo.refresh_bucket_generation("e1", RESOURCE) == 2
+    assert _cached_count(repo) == 2
+
+
+async def test_a_refresh_follows_shard_0_to_another_generation(limiter, split):
+    """A collapse, or a bucket re-created by a host whose clock lags: shard 0 is the truth."""
+    repo = split
+    key = (repo._namespace_id, "e1", RESOURCE)
+    head = await _item(repo, "e1", 0)
+    assert head is not None
+    for generation in (T0 + 10, T0 - 10):
+        head["shard_count"], head["sgen"] = {"N": "1"}, {"N": str(generation)}
+        client = await repo._get_client()
+        await client.put_item(TableName=repo.table_name, Item=head)
+        repo._entity_cache[(repo._namespace_id, "e1")][2][RESOURCE] = 2
+        assert await repo.refresh_bucket_generation("e1", RESOURCE) == 1
+        assert (repo._bucket_generations[key], _cached_count(repo)) == (generation, 1)
+
+
+async def test_a_process_that_knows_no_generation_takes_shard_0s_count(limiter, split):
+    """#882: a count cached without a generation may be a predecessor's (a collapse)."""
+    repo = split
+    row = await _replace(repo, 0, T0 + 1)
+    row["shard_count"] = {"N": "1"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=row)
+    await client.delete_item(TableName=repo.table_name, Key=_key(repo, "e1", 1))
+    repo._bucket_generations.clear()
+    repo._fill_images.clear()
+    for _ in range(2):  # the second draw of shard 1 must not be contended either
+        await _spend_on(limiter, "e1", 1, rpm=1)
+    assert await _item(repo, "e1", 1) is None
+    item = await _item(repo, "e1", 0)
+    assert item is not None
+    assert item["b_rpm_tc"] == {"N": "3000"}
+    assert _cached_count(repo) == 1

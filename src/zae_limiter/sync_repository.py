@@ -3408,20 +3408,64 @@ class SyncRepository:
         return (int(item.get("shard_count", {}).get("N", "1")), _stamped_sgen(item))
 
     def refresh_bucket_generation(self, entity_id: str, resource: str) -> int:
-        """Re-read shard 0 and make its count and generation the cached truth (ADR-157).
+        """Re-read shard 0 and settle the cached count and generation on it (ADR-157).
 
-        Authoritative whatever the order of generations: a guard cancelled the
-        create, so what this process knew is wrong, including a generation
-        ahead of a re-created shard 0. Shard 0 absent means no count to trust:
-        the cache falls back to one shard, so the re-plan targets shard 0.
+        A guard cancelled a create, or a sibling disagreed with the generation
+        known, so what this process knew may be wrong, including a generation
+        ahead of a re-created shard 0: an answer carrying another generation
+        than the one known replaces the cached generation and count, whatever
+        their order. Shard 0 absent means no count to trust: the cache falls
+        back to one shard, so the re-plan targets shard 0. Two answers change
+        nothing (#882, :meth:`_settle_bucket_generation`): one that arrives
+        after this process learned another generation, and, within the
+        generation known, a count below the cached one.
 
         Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
 
         Returns:
             The shard count now cached.
         """
-        count, generation = self._read_shard_0_stamp(entity_id, resource) or (1, 0)
+        asked = self._bucket_generations.get((self._namespace_id, entity_id, resource))
+        stamp = self._read_shard_0_stamp(entity_id, resource)
+        return self._settle_bucket_generation(entity_id, resource, asked, stamp)
+
+    def _settle_bucket_generation(
+        self, entity_id: str, resource: str, asked: int | None, stamp: tuple[int, int] | None
+    ) -> int:
+        """Take a strongly consistent answer of shard 0 into the cache (ADR-157, #882).
+
+        ``asked`` is the generation cached when the read was sent, ``stamp``
+        shard 0's ``(shard_count, generation)`` or None when it does not
+        exist. One rule for every such read (the refresh, the quota planner's
+        settled read):
+
+        - the cached generation is no longer ``asked``: another task learned
+          one while the read was in flight, from a write or a later read, so
+          this answer is the one out of date (a collapse landed in between)
+          and nothing is changed;
+        - the answer carries ``asked``: the cached count only grows, as for
+          every image of one generation (:meth:`_learn_shard_count`). A shard
+          0 that stores a lower count than its siblings does not narrow the
+          draw (#439);
+        - anything else, a missing shard 0 included (one shard, generation 0):
+          the answer replaces the cached generation and count.
+
+        Returns:
+            The shard count now cached.
+        """
+        key = (self._namespace_id, entity_id, resource)
+        if self._bucket_generations.get(key) != asked:
+            return self._cached_shard_count(entity_id, resource)
+        if stamp is not None and stamp[1] == asked:
+            self._learn_shard_count(entity_id, resource, stamp[0], sgen=asked)
+            return max(stamp[0], self._cached_shard_count(entity_id, resource))
+        count, generation = stamp or (1, 0)
         return self._adopt_bucket_generation(entity_id, resource, count, generation)
+
+    def _cached_shard_count(self, entity_id: str, resource: str) -> int:
+        """The shard count cached for a bucket; 1 when none is."""
+        entry = self._entity_cache.get((self._namespace_id, entity_id))
+        return entry[2].get(resource, 1) if entry is not None else 1
 
     def _adopt_bucket_generation(
         self, entity_id: str, resource: str, count: int, generation: int
@@ -3440,19 +3484,23 @@ class SyncRepository:
     def learn_bucket_generation(self, entity_id: str, resource: str) -> None:
         """Ask shard 0 for a generation this process has never learned (ADR-157, #858).
 
-        Unlike :meth:`refresh_bucket_generation` nothing this process knew has
-        been shown wrong, so shard 0's image is learned from like any other
-        (:meth:`_learn_shard_count`): the generation is recorded and the
-        cached count only grows. A shard 0 that lags its siblings' count must
-        not narrow the draw (#439). Shard 0 absent records generation 0.
+        The answer is settled like every strongly consistent read of shard 0
+        (:meth:`_settle_bucket_generation`). A process that knows no
+        generation takes shard 0's count with it: a count it cached without
+        one may be a predecessor's (a collapse it never saw), and within the
+        generation it would then hold nothing could lower it again (#882).
+        Shard 0 absent records generation 0 and leaves the cached count
+        alone: nothing this process knew has been shown wrong.
 
         Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
         """
+        key = (self._namespace_id, entity_id, resource)
+        asked = self._bucket_generations.get(key)
         stamp = self._read_shard_0_stamp(entity_id, resource)
         if stamp is None:
-            self._bucket_generations.setdefault((self._namespace_id, entity_id, resource), 0)
+            self._bucket_generations.setdefault(key, 0)
             return
-        self._learn_shard_count(entity_id, resource, stamp[0], sgen=stamp[1])
+        self._settle_bucket_generation(entity_id, resource, asked, stamp)
 
     def learn_created_generation(self, entity_id: str, resource: str, sgen: int) -> None:
         """Record the generation a landed create stamped (ADR-157); never lowers one known."""
@@ -5002,7 +5050,7 @@ class SyncRepository:
         if not recovered:
             count = self.refresh_bucket_generation(entity_id, resource)
             if (
-                _stamped_sgen(item) == self._bucket_generations[key]
+                _stamped_sgen(item) == self._bucket_generations.get(key)
                 and shard_id < count
                 and (not schema.collapse_fenced(item))
             ):

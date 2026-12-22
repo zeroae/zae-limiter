@@ -686,6 +686,12 @@ async def _set_attr(repo, entity_id, shard_id, attr, value, resource=RESOURCE):
     )
 
 
+async def _collapse_to_one(repo, entity_id, resource=RESOURCE):
+    """Leave shard 0 as a collapse's flip does: one shard, a newer generation."""
+    await _set_attr(repo, entity_id, 0, "shard_count", 1, resource)
+    await _set_attr(repo, entity_id, 0, schema.BUCKET_FIELD_SGEN, repo._now_ms() + 1, resource)
+
+
 class TestAcceptance:
     """Design §10 (ADR-145). C = 1000, clock frozen in one period."""
 
@@ -737,7 +743,7 @@ class TestAcceptance:
         async def collapse_before_the_first_send(items):
             sent.append(len(items))
             if len(sent) == 1:
-                await _set_attr(repo, "split", 0, "shard_count", 1)
+                await _collapse_to_one(repo, "split")
             return await real(items)
 
         slow = RateLimiter(repository=repo, speculative_writes=False)
@@ -1273,7 +1279,7 @@ class TestReissuedCreateOvertakenByADoubling:
             if len(sent) == 1:
                 await _set_attr(repo, "parent", 0, schema.BUCKET_FIELD_RF, T0 + 5)
             elif len(sent) == 2:
-                await _set_attr(repo, "child", 0, "shard_count", 1)
+                await _collapse_to_one(repo, "child")
             return await real(items)
 
         slow = RateLimiter(repository=repo, speculative_writes=False)
