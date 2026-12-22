@@ -1253,6 +1253,33 @@ async def test_a_doubling_that_keeps_its_count_keeps_what_was_learned_meanwhile(
     assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
 
 
+@pytest.mark.parametrize("handed", [4, schema.MAX_SHARD_COUNT], ids=["throttled", "at-the-cap"])
+async def test_a_doubling_handed_a_count_from_before_a_collapse_keeps_the_cache(
+    limiter, clock, monkeypatch, handed
+):
+    """The same, with the collapse learned before the doubling starts: the count
+    it is handed was read off a failed write's image that the collapse
+    overtook. Throttled, or refused at the cap with no write at all, it learned
+    that count again under the collapsed bucket's generation."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    repo._adopt_bucket_generation("e1", RESOURCE, 1, T0 + 10)
+
+    async def throttled(client, **kwargs):
+        raise ClientError(
+            {
+                "Error": {"Code": "ProvisionedThroughputExceededException", "Message": "busy"},
+                "ResponseMetadata": {},
+            },
+            "UpdateItem",
+        )
+
+    monkeypatch.setattr(repo, "_update_item_retrying_conflict", throttled)
+    assert await repo.bump_shard_count("e1", RESOURCE, handed) == 1
+    assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
+
+
 async def test_a_doubling_that_loses_to_a_collapse_learned_meanwhile_takes_its_count(
     limiter, clock, monkeypatch
 ):

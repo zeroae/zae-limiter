@@ -7044,10 +7044,12 @@ class SyncRepository:
             read from the failed write's ALL_OLD image, so the loser draws
             from the new shard range instead of caching its stale count and
             landing back on the exhausted shard (issue #439). The count this
-            process already knows (``current_count``, or a larger one learned
-            since) when the write is throttled or still conflicts after its
-            retries: nothing was doubled, and a warning is logged for a
-            throttle (#885).
+            process already knows when the write is throttled, still
+            conflicts after its retries or is refused at ``MAX_SHARD_COUNT``:
+            the cached one when a bucket generation is known (larger after
+            another doubling, smaller after a collapse), else the larger of
+            it and ``current_count``. Nothing was doubled, and a warning is
+            logged for a throttle (#885).
 
         The siblings are stamped in the bucket generation shard 0 doubled in
         (:meth:`_propagate_shard_count`, #876). A write to shard 0 whose
@@ -7078,6 +7080,8 @@ class SyncRepository:
                     resource,
                     schema.MAX_SHARD_COUNT,
                 )
+            if held[0] is not None:
+                return held[1]
             return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
         new_count = current_count * 2
         client = self._get_client()
@@ -7158,7 +7162,7 @@ class SyncRepository:
                     resource,
                     type(exc).__name__,
                 )
-        if generation is None and self._cached_bucket(entity_id, resource) != held:
+        if generation is None and self._cached_bucket(entity_id, resource)[0] is not None:
             return self._cached_shard_count(entity_id, resource)
         return self._learn_shard_count(
             entity_id, resource, effective_count, meta=meta, sgen=generation
