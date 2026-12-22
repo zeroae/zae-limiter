@@ -266,9 +266,9 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     when the outcome is unknown (no reply, a 408 or a 5xx, or a reply whose
     body fails its checksum): the error is raised on the first attempt. A
     write that only stamps a bucket (a shard count, a disable, a limit's
-    parameters) cannot be applied twice and keeps the SDK's retries. A
-    multi-item `transact_write` is still re-sent, under its
-    `ClientRequestToken`. A custom backend owes the same: re-send a write
+    parameters) writes the same values when sent twice, or is refused, and
+    keeps the SDK's retries. A multi-item `transact_write` is still re-sent,
+    under its `ClientRequestToken`. A custom backend owes the same: re-send a write
     whose outcome it does not know only if the re-send cannot apply it again,
     and otherwise raise. The limiter treats the error as any backend error
     (see [A lost reply is not retried](../guide/unavailability.md#a-lost-reply-is-not-retried)).

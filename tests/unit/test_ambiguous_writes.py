@@ -25,6 +25,8 @@ from zae_limiter.repository import _mark_bucket_write, _resendable, _stop_ambigu
 RATE = Limit.per_minute("rpm", 1000)
 QUOTA = Limit.quota("rpd", 1000, cron="0 0 * * *")
 LIMITS = {"rpm": RATE, "rpd": QUOTA}
+# A refusal DynamoDB gives when a transaction is writing the item.
+_CONFLICT = {"status": 400, "code": "TransactionConflictException"}
 
 
 def _key(repo, shard=0):
@@ -305,6 +307,47 @@ class TestAStampIsStillRetried:
         assert await limiter._repository.raise_shards("e", "r", 1) == 2
 
         assert schema.BUCKET_FIELD_RAISE not in await _bucket(limiter)
+
+    async def test_a_doubling_is_recognised_across_a_conflict_retry(self, limiter, faults):
+        """The SDK's re-send meets a transaction conflict, and our own retry of
+        that is a new call that counts no re-send of its own."""
+        await _warm(limiter, "rpd")
+        repo = limiter._repository
+        client = await repo._get_client()
+        for shard in (0, 1):
+            sibling = {**await _bucket(limiter), **_key(repo, shard), "shard_count": {"N": "2"}}
+            await client.put_item(TableName=repo.table_name, Item=sibling)
+        faults.lose("UpdateItem", match=is_bucket)
+        faults.lose("UpdateItem", match=is_bucket, land=False, **_CONFLICT)
+
+        assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        assert (await _bucket(limiter, shard=1))["shard_count"] == {"N": "4"}
+
+    async def test_a_raise_marker_is_recognised_across_a_conflict_retry(self, limiter, faults):
+        await _warm(limiter, "rpm")
+        faults.lose("UpdateItem", match=is_bucket)
+        faults.lose("UpdateItem", match=is_bucket, land=False, **_CONFLICT)
+
+        assert await limiter._repository.raise_shards("e", "r", 1) == 2
+
+        assert schema.BUCKET_FIELD_RAISE not in await _bucket(limiter)
+
+    async def test_a_conflict_on_the_first_send_is_not_a_re_send(self, limiter, faults):
+        """Nothing landed before the conflict, so a failed condition after it
+        is another client's doubling: no sibling write."""
+        await _warm(limiter, "rpd")
+        repo = limiter._repository
+        client = await repo._get_client()
+        for shard, count in ((0, "4"), (1, "2")):
+            sibling = {**await _bucket(limiter), **_key(repo, shard), "shard_count": {"N": count}}
+            await client.put_item(TableName=repo.table_name, Item=sibling)
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=is_bucket, land=False, **_CONFLICT)
+
+        assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        assert faults.count("UpdateItem", is_bucket) == 2
 
 
 class TestTransactionIsIdempotent:

@@ -4149,19 +4149,28 @@ class SyncRepository:
     ) -> Any:
         """``UpdateItem``, retried with full jitter on a transaction conflict (#724).
 
-        A conflict means the write did not apply, so re-sending it is safe for
-        any write, conditional or not. The last attempt's error, a conflict
+        A send refused with a conflict did not apply, so sending again is safe
+        for any write, conditional or not. The last attempt's error, a conflict
         included, propagates; every other error propagates on the first one.
         ``stamp`` leaves an unknown outcome to the SDK's retries as well
-        (:func:`_resendable`, #731).
+        (:func:`_resendable`, #731). The conflict may then answer the SDK's
+        second send of a stamp whose first one landed, and each attempt here is
+        a new call that counts its sends from zero, so a re-send seen on an
+        earlier attempt is carried onto the error raised (:func:`_was_resent`).
         """
-        for attempt in range(_ITEM_CONFLICT_MAX_RETRIES):
+        resent = False
+        attempt = 0
+        while True:
             try:
                 if stamp:
                     return self._update_stamp(client, **kwargs)
                 return client.update_item(**kwargs)
             except ClientError as e:
-                if not _is_item_transaction_conflict(e):
+                metadata = e.response.get("ResponseMetadata")
+                if resent and metadata is not None:
+                    metadata["RetryAttempts"] = max(1, metadata.get("RetryAttempts", 0))
+                resent = resent or _was_resent(e)
+                if attempt == _ITEM_CONFLICT_MAX_RETRIES or not _is_item_transaction_conflict(e):
                     raise
                 delay = _conflict_backoff_s(attempt)
                 logger.debug(
@@ -4171,9 +4180,7 @@ class SyncRepository:
                     delay,
                 )
                 time.sleep(delay)
-        if stamp:
-            return self._update_stamp(client, **kwargs)
-        return client.update_item(**kwargs)
+                attempt += 1
 
     def _put_item_retrying_conflict(self, client: Any, **kwargs: Any) -> Any:
         """``PutItem``, retried with full jitter on a transaction conflict (#724).
