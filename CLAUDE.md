@@ -1422,6 +1422,16 @@ numbers cannot contradict each other.
 (max over statuses), `allowed`, `exceeded` and `deficit` are **derived** properties, plus
 `status(limit_name)`. A `needed` key naming no resolved limit is ignored.
 
+**`config_source` (#853)** is the `ConfigSource` level the limits were resolved from
+(`"entity"`, `"entity_default"`, `"resource"`, `"system"`), taken from the same
+`_resolve_limits` call as the numbers, so a dashboard's "set for this user" label cannot
+disagree with them. Levels do not merge, so one value covers every status. It is `None` when
+the caller passes `limits=`: the override wins outright (`_resolve_limits` returns
+`"override"` without reading stored config), and no `ConfigSource` value is invented for it.
+Defaults to `None`, so constructing `Availability` stays backward compatible. `ConfigSource` is
+defined in `models.py` (re-exported by `config_cache`, where it was before) because
+`models.py` is vendored into both Lambdas and may not import `config_cache`.
+
 **Two bugs this fixed on main, which is most of its value:**
 - `time_until_available()` issued one `get_bucket()` **per limit** against a single ADR-114
   composite item — a pure N+1.
