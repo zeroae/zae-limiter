@@ -1231,3 +1231,80 @@ async def test_a_live_donor_the_first_read_missed_still_funds_the_shard(
     created = await _item(repo, "e1", 3)
     assert created is not None
     assert created["b_rpd_gc"] == {"N": "4"}
+
+
+class _CacheOnly:
+    """A repository as the commit's generation check sees it: the cache and two reads."""
+
+    _namespace_id = "ns"
+
+    def __init__(self, known, on_read):
+        self._bucket_generations = dict(known)
+        self._on_read = on_read
+
+    async def learn_bucket_generation(self, entity_id, resource):
+        self._on_read(self._bucket_generations, resource)
+
+    async def refresh_bucket_generation(self, entity_id, resource):
+        self._on_read(self._bucket_generations, resource)
+        return 2
+
+
+def _entry(resource, shard, *, read_at=None, planned_on=None):
+    from zae_limiter.lease import LeaseEntry
+    from zae_limiter.models import BucketState
+
+    state = BucketState.from_limit("e1", resource, QUOTA, T0, 2)
+    state.stored_generation = read_at
+    return LeaseEntry(
+        entity_id="e1",
+        resource=resource,
+        limit=QUOTA,
+        state=state,
+        _shard_id=shard,
+        _shard_count=2,
+        _plan_generation=planned_on,
+    )
+
+
+@pytest.mark.parametrize("read", ["learn", "refresh"])
+async def test_a_generation_learned_while_another_bucket_is_read_plans_again(read):
+    """#881: ``a``'s plan was compared before the check awaited a read for ``b``.
+
+    Another task learns a newer generation for ``a`` during that read: the
+    create and its shard-0 guard would be built from it, on a plan made from
+    the older one's images.
+    """
+    from zae_limiter.lease import ShardGuardLostError, _check_sibling_generations
+
+    def another_task_learns_a(known, resource):
+        assert resource == "b"
+        known[("ns", "e1", "a")] = T0 + 100
+        known.setdefault(("ns", "e1", "b"), T0)
+
+    known = {("ns", "e1", "a"): T0}
+    if read == "refresh":
+        # A sibling of another generation than the one known, and shard 0
+        # still says the known one: contention on its own.
+        known[("ns", "e1", "b")] = T0 - 1
+    repo = _CacheOnly(known, another_task_learns_a)
+    a = _entry("a", 1, planned_on=T0)  # a create: nothing read off the item
+    b = _entry("b", 1, read_at=T0)
+    groups = [(("e1", "a", 1), [a]), (("e1", "b", 1), [b])]
+    with pytest.raises(ShardGuardLostError):
+        await _check_sibling_generations(repo, groups, [a, b], T0)
+
+
+async def test_a_plan_on_the_generation_still_known_is_committed():
+    """The same commit with nothing learned meanwhile: the check passes."""
+    from zae_limiter.lease import _check_sibling_generations
+
+    def b_is_learned(known, resource):
+        known[("ns", "e1", "b")] = T0
+
+    repo = _CacheOnly({("ns", "e1", "a"): T0}, b_is_learned)
+    a = _entry("a", 1, planned_on=T0)
+    b = _entry("b", 1, read_at=T0)
+    await _check_sibling_generations(
+        repo, [(("e1", "a", 1), [a]), (("e1", "b", 1), [b])], [a, b], T0
+    )

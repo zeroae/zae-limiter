@@ -3762,7 +3762,7 @@ async def _merged_guard_lost(repo: Any, merged: dict[tuple[str, str], tuple[int,
     lost = False
     for (entity_id, resource), (shard_id, known) in merged.items():
         count = await repo.refresh_bucket_generation(entity_id, resource)
-        generation = repo._bucket_generations.get((repo._namespace_id, entity_id, resource), 0)
+        generation = known_generation(repo, entity_id, resource) or 0
         lost = lost or count <= shard_id or generation != known
     return lost
 
@@ -3841,10 +3841,21 @@ def _adopt_winner_generation(
         entry.state.stored_generation = stored_generation(image)
 
 
+def _tracks_generations(repo: "RepositoryProtocol") -> bool:
+    """Whether ``repo`` keeps bucket generations at all; a custom backend may not."""
+    return isinstance(getattr(repo, "_bucket_generations", None), dict)
+
+
 def known_generation(repo: "RepositoryProtocol", entity_id: str, resource: str) -> int | None:
-    """The bucket generation ``repo`` knows for one bucket (ADR-157); None when it knows none."""
+    """The bucket generation ``repo`` knows for one bucket (ADR-157); None when it knows none.
+
+    The one place the lease reads the repository's generation cache: every
+    check and pin below asks here, so they cannot key it differently.
+    """
+    if not _tracks_generations(repo):
+        return None
     backend: Any = repo
-    known: dict[tuple[str, str, str], int] = getattr(backend, "_bucket_generations", {})
+    known: dict[tuple[str, str, str], int] = backend._bucket_generations
     return known.get((getattr(backend, "_namespace_id", ""), entity_id, resource))
 
 
@@ -3863,8 +3874,7 @@ async def _check_fenced_siblings(
     (a lost shard guard). Until then the fence reads as any live marker does:
     contention, raised by the caller. Nothing is written in either case.
     """
-    known = getattr(repo, "_bucket_generations", None)
-    if not isinstance(known, dict):
+    if not _tracks_generations(repo):
         return
     checking: Any = repo
     fenced = {
@@ -3874,10 +3884,9 @@ async def _check_fenced_siblings(
     }
     moved = False
     for (entity_id, resource), shard_id in fenced.items():
-        key = (checking._namespace_id, entity_id, resource)
-        cached = known.get(key)
+        cached = known_generation(repo, entity_id, resource)
         count = await checking.refresh_bucket_generation(entity_id, resource)
-        moved = moved or count <= shard_id or known.get(key) != cached
+        moved = moved or count <= shard_id or known_generation(repo, entity_id, resource) != cached
     if moved:
         raise _shard_guard_lost(entries, now_ms)
 
@@ -3904,20 +3913,28 @@ async def _check_sibling_generations(
     re-created elsewhere changes every resource at once). Nothing is written
     in either case. A repository without ``_bucket_generations`` checks
     nothing.
+
+    Each read here is an await, during which another task can learn a newer
+    generation for a bucket this loop has already compared (#881: a commit
+    of several buckets). So every plan is compared once more after the last
+    read, with no await before the caller builds its items: a create and its
+    shard-0 guard are then built from the generation the plan was made on,
+    or not at all.
     """
-    known = getattr(repo, "_bucket_generations", None)
-    if not isinstance(known, dict):
+    if not _tracks_generations(repo):
         return
     checking: Any = repo
     moved = stale = False
+    planned: list[tuple[str, str, int]] = []
     for (entity_id, resource, shard_id), group in groups:
-        key = (checking._namespace_id, entity_id, resource)
         planned_on = next(
             (e._plan_generation for e in group if e._plan_generation is not None), None
         )
-        if planned_on is not None and known.get(key) != planned_on:
-            moved = True
-            continue
+        if planned_on is not None:
+            planned.append((entity_id, resource, planned_on))
+            if known_generation(repo, entity_id, resource) != planned_on:
+                moved = True
+                continue
         generation = _group_generation(group)
         if generation is None:
             continue
@@ -3926,16 +3943,21 @@ async def _check_sibling_generations(
                 await checking.refresh_bucket_generation(entity_id, resource)
                 moved = True
             continue
-        if key not in known:
+        if known_generation(repo, entity_id, resource) is None:
             await checking.learn_bucket_generation(entity_id, resource)
-        cached = known.get(key)
+        cached = known_generation(repo, entity_id, resource)
         if cached == generation:
             continue
         count = await checking.refresh_bucket_generation(entity_id, resource)
-        if count <= shard_id or known.get(key) != cached:
+        if count <= shard_id or known_generation(repo, entity_id, resource) != cached:
             moved = True
         else:
             stale = True
+    if any(
+        known_generation(repo, entity_id, resource) != planned_on
+        for entity_id, resource, planned_on in planned
+    ):
+        moved = True
     if moved:
         raise _shard_guard_lost(entries, now_ms)
     if stale:
@@ -3960,10 +3982,8 @@ def _pin_admission_generations(
     ``Put`` and its shard-0 guard are built from one view of the cache.
     A repository without ``_bucket_generations`` pins nothing.
     """
-    known = getattr(repo, "_bucket_generations", None)
-    if not isinstance(known, dict):
+    if not _tracks_generations(repo):
         return
-    pinning: Any = repo
     for ((entity_id, resource, shard_id), group), item in zip(groups, items, strict=True):
         if "Update" not in item:
             continue
@@ -3971,13 +3991,12 @@ def _pin_admission_generations(
         names = update.setdefault("ExpressionAttributeNames", {})
         if "#sg" in names:
             continue  # a retry re-sends an item it pinned already
-        key = (pinning._namespace_id, entity_id, resource)
         generation = _group_generation(group)
         if generation is None:
             if not shard_id:
                 continue  # a lost create of shard 0 with no image: nothing to compare
-            generation = known.get(key, 0)
-        elif shard_id and known.get(key) != generation:
+            generation = known_generation(repo, entity_id, resource) or 0
+        elif shard_id and known_generation(repo, entity_id, resource) != generation:
             raise _contention_rejection(entries, now_ms)
         values = update.setdefault("ExpressionAttributeValues", {})
         pin = generation_pin(generation, names, values)
