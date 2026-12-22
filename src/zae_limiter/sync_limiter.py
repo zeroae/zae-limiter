@@ -885,6 +885,7 @@ class SyncRateLimiter:
                 ``on_unavailable``.
         """
         outside = _handled_errors()
+        degraded = False
         parts = self._acquire_parts(resource, consume, limits, also)
         self._ensure_initialized()
         if use_stored_limits:
@@ -916,10 +917,11 @@ class SyncRateLimiter:
         except Exception as e:
             with _callers_errors_set_aside(outside):
                 self._raise_unless_allowed(e, mode, entity_id, resource)
-            outside.clear()
+            degraded = True
+        outside.clear()
+        if degraded:
             yield SyncLease(repository=self._repository, degraded=True)
             return
-        outside.clear()
         lease._bind_resources(tuple((name for name, _amounts in parts)))
 
         def admit(target: str, amounts: dict[str, int]) -> SyncLease | None:

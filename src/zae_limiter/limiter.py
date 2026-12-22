@@ -996,6 +996,7 @@ class RateLimiter:
         # this acquire) is not the limiter's own error (#891). Read before
         # anything is raised or handled here.
         outside = _handled_errors()
+        degraded = False
 
         # Before any I/O: a bad `also` is the caller's error (ADR-148).
         parts = self._acquire_parts(resource, consume, limits, also)
@@ -1071,15 +1072,19 @@ class RateLimiter:
         except Exception as e:
             with _callers_errors_set_aside(outside):
                 self._raise_unless_allowed(e, mode, entity_id, resource)
-            outside.clear()
-            # Return a no-op lease. `degraded` exempts it from declared-
-            # scope validation (Issue #455): it has no entries by design.
-            yield Lease(repository=self._repository, degraded=True)
-            return
+            degraded = True
 
         # Not kept for the life of the lease, which can outlive the caller's
         # `except` block: the caller's error holds its traceback and frames.
+        # The no-op lease is yielded out here for the same reason: inside the
+        # handler above, the backend's error would stay alive with it, and
+        # the caller's error behind that.
         outside.clear()
+        if degraded:
+            # `degraded` exempts it from declared-scope validation (Issue
+            # #455): it has no entries by design.
+            yield Lease(repository=self._repository, degraded=True)
+            return
 
         # Lease committed - manage the context. The lease-level methods act on
         # the primary resource; the others through `lease.resource()`.

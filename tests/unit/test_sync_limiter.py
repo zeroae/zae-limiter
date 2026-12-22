@@ -10995,8 +10995,10 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
         assert copied is not None
         assert alive() is None
 
-    def test_an_open_lease_does_not_keep_the_callers_error(self, sync_limiter):
+    @pytest.mark.parametrize("kind", ["admitted", "degraded"])
+    def test_an_open_lease_does_not_keep_the_callers_error(self, sync_limiter, kind):
         """A lease entered in an ``except`` block can outlive it."""
+        import contextlib
         import gc
         import weakref
 
@@ -11005,14 +11007,22 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
 
         repo = sync_limiter._repository
         repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
-        entered = sync_limiter.acquire("open", "gpt-4", consume={"rpm": 1})
-        try:
-            raise CallersOwnError("holds a traceback, and every local of its frames")
-        except CallersOwnError as handled:
-            alive = weakref.ref(handled)
-            entered.__enter__()
+        entered = sync_limiter.acquire(
+            "open", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+        )
+        with contextlib.ExitStack() as outage:
+            if kind == "degraded":
+                outage.enter_context(
+                    patch.object(repo, "transact_write", side_effect=self._throttled())
+                )
+            try:
+                raise CallersOwnError("holds a traceback, and every local of its frames")
+            except CallersOwnError as handled:
+                alive = weakref.ref(handled)
+                lease = entered.__enter__()
         gc.collect()
         try:
+            assert lease.degraded is (kind == "degraded")
             assert alive() is None
         finally:
             entered.__exit__(None, None, None)
