@@ -370,9 +370,11 @@ def raise_guard(
     ``through_fence`` also passes a collapse's fence (``:rxh``, ADR-157, #859):
     for a write to shard 0 that admits nothing (a refund, a positive
     adjustment, a parameter sync). The fence stops admissions; the collapse's
-    own write to shard 0 is pinned on everything those writes move, so one
-    landing first makes the collapse plan again. Never for a shard N>0: a
-    fenced one is retired, and its balance is read once and moved.
+    own write to shard 0 is pinned on what those writes move, so one landing
+    first makes the collapse plan again. On a shard N>0 only for a parameter
+    sync, which no request's balance rides on: a refund or a debit for a
+    closed shard goes to shard 0, since the closed one is read once and taken
+    in.
     """
     if through_fence:
         return (
@@ -399,9 +401,9 @@ def raise_deadline(item: dict[str, Any] | None, now_ms: int) -> int | None:
 def collapse_fenced(item: dict[str, Any] | None) -> bool:
     """Whether wire-format ``item`` carries a collapse's fence (ADR-157, #859).
 
-    A fenced shard N>0 is closed for good: no write moves its balance again,
-    the collapse's flip takes that balance into shard 0, and its drain deletes
-    the shard. A fenced shard 0 is closed from a collapse's first write until
+    A fenced shard N>0 is closed for good: no request debits or credits it
+    again, the collapse's flip takes its balance into shard 0, and its drain
+    deletes the shard. A fenced shard 0 is closed from a collapse's first write until
     its flip.
     """
     raw: str | None = (item or {}).get(BUCKET_FIELD_RAISE, {}).get("N")

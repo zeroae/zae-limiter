@@ -743,10 +743,11 @@ zae-limiter entity collapse-shards --all --yes
 | | `--threshold N` (default 32) | With `--all`: the count above which a bucket is collapsed |
 | | `--yes/-y` | Do not ask for confirmation (required with `--all`) |
 
-No client has to be stopped. A dripping limit keeps its total balance exactly, debt included; a
+No client has to be stopped. A dripping limit keeps its total balance, debt included; a
 quota is reset to a fresh period, as `entity reset` does (up to one allowance is granted again).
-While the collapse closes the bucket's shards, every request to it gets a short "contended" 429:
-well under a second for a bucket of a few shards, a few seconds for thousands. A collapse that
+While the collapse closes the bucket's shards, a request on a shard already closed gets a short
+"contended" 429, and every request does once all are closed, until the bucket reopens: well
+under a second for a bucket of a few shards, a few seconds for thousands. A collapse that
 stopped part-way is finished by running it again; the command exits 1 and says so when shards
 remain. Stopped while closing, the bucket keeps answering 429 and refuses `entity reset` /
 `entity top-up`, so run it again promptly; stopped later, the bucket works at its full limit and

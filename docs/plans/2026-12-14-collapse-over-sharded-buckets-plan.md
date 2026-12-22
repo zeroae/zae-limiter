@@ -415,35 +415,44 @@ So the balances move in the flip itself, and for that the bucket is closed first
 
 1. **Close.** Shard 0 takes the fence (`shard_lower.close_root`, a stamp). It refuses every
    admission and, through the shard guard, every shard create, so nothing appears behind the
-   walk. The siblings of shard 0's generation are then fenced 64 a transaction
-   (`shard_lower.fence_batch`), each transaction checking shard 0 is still closed at the count
-   and generation read, until one strongly consistent read of every slot below the count shows
-   all of them fenced. A fenced shard N>0 takes no write that moves a balance, so that read is
-   exact and stays exact. A round that fences something reads again; three rounds without a
-   clean read end the attempt, and three attempts end the call (run it again).
+   walk. The siblings of shard 0's generation, or an earlier one, are then fenced 64 a
+   transaction (`shard_lower.fence_batch`), each transaction checking shard 0 is still closed
+   at the count and generation read, until one strongly consistent read of every slot below
+   the count shows all of them fenced. No request debits or credits a fenced shard N>0, so
+   that read stays what each shard holds (floored to a millitoken a shard). A sibling of an
+   earlier generation is a stray: closed with the rest, so a client still on that generation
+   stops spending on it (review round 3: 1500 against 1000 while it stayed open), but not
+   taken in. A batch that meets only a transaction conflict (a request in flight on one of
+   its shards) is sent again, up to 8 times. A round that fences something reads again; three
+   rounds without a clean read end the attempt, and three attempts end the call (run it
+   again).
 2. **Flip.** One write on shard 0 (`shard_lower.plan_flip`), planned from a fresh read of it
    and the fenced images: `t_flip` is the latest of now and the instant any of them was
    expressed; each dripping limit of shard 0 is re-expressed there at one shard and takes in
    the sum of what the closed shards hold or owe (`fold_amounts`, signed): a balance as a
    credit capped at the capacity, a debt as owed from `max(z, t_flip)`, held to what an item
    can store. The same write sets the count, the new generation, `collapsed_from`,
-   `drain_count`, resets the quotas and removes shard 0's fence. It is pinned on everything it
-   read on shard 0, so a lease's refund or debit landing on the closed shard 0 in between
-   re-plans it from a fresh read (`_flip_closed`, up to 8 times) without walking again.
+   `drain_count`, resets the quotas and removes shard 0's fence. It is pinned on shard 0's
+   count, generation, `xi` and each limit's balance and parameters as read (not the item's
+   hoisted `sched` / `sched_tz`, #895), so a lease's refund or debit landing on the closed
+   shard 0 in between re-plans it from a fresh read (`_flip_closed`, up to 8 times) without
+   walking again.
 3. **Drain.** The closed shards are deleted 16 a transaction behind a check that shard 0 is
    still the collapsed bucket. A shard is one the flip folded when it is fenced and carries the
    generation shard 0 records as `collapsed_from` (`shard_lower.folded_by`): its delete is
    pinned on the fence alone. Any other retired shard was not counted: its balance is dropped
    (its tokens were granted beside a bucket already holding the whole limit), and what it owes
    when the drain reads it is debited from shard 0 in the same transaction as a delete pinned
-   on the image read (`fold_update`, ADR-155's unbounded debit pair).
+   on the image read (`stray_debit`, ADR-155's unbounded debit pair).
 
 Nothing moves after the flip, so no write to shard 0 between the flip and the drain can count a
 balance twice, a run killed after the flip has lost nothing, and a drain whose reply is lost
 (#874) has nothing left to apply. The cost is the window from the close to the flip, in which
 shard 0 and each shard the walk has reached answer the contended 429 (the whole bucket, once
-the walk is done): three reads and three writes for a bucket of up to 65 shards, one more
-transaction per 64 shards beyond that.
+the walk is done). Sequential round trips in it: the close; the fences, one transaction per
+64 shards; the siblings read twice, 100 a `BatchGetItem` (once to find what to fence, once to
+see all of them closed); and shard 0's read and the flip. Six for a bucket of up to 65
+shards, 77 at 2048 (the close, 32 fence transactions, 42 reads, a read and the flip).
 
 Rejected: recording on shard 0 the fill instant the unsharded bucket would hold, which would
 make a late move exact, because every admission on shard 0 would have to maintain it.
@@ -467,8 +476,20 @@ bucket open and its drain record left.
   one transaction to close it and in another to delete it.
 - A refund sent to the closed shard 0 before the flip, or to shard 0 for a shard a raise after
   the collapse created again, is capped at shard 0's own share (under-admission).
-- A parameter change leaves a closed shard alone: the flip reads it under the parameters it
-  was closed with, and shard 0 under its own.
+- A parameter change passes the fence on every shard (review round 3): left alone, a closed
+  shard kept refilling at the rate it was closed with until the flip, 253 admitted against 4
+  a minute after a collapse stopped for a minute. The re-expression moves no balance. One
+  that lands on a closed shard between the walk's last read and the flip is not seen by the
+  flip, which takes that shard in under the parameters it read: at most the capacity, and off
+  by the rate difference times that window.
+- A lease on a pre-v0.18 `tk` item does not follow its shard to shard 0 (#896). A refund it
+  lands on a closed shard after the flip's read is lost (under-admission); a positive
+  adjustment lost the same way over-admits by its amount.
+- Closed shards whose shard 0 is gone (deleted out of band, or swept by its TTL under a
+  stopped collapse) are deleted by the next run with what they held or owed, and the next
+  request creates the bucket full.
+- A shard a process on an older build recreated, which a concurrent run fenced before the
+  flip, is taken in and deleted like any closed shard.
 - A dripping limit a closed shard carries and shard 0 does not is not taken in.
 - A debt the flip takes in is held to the largest fill instant an item can store. Refusing it
   would leave the bucket closed for good.

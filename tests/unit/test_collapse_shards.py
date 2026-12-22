@@ -144,11 +144,32 @@ def _deletes(body: dict[str, Any]) -> bool:
     return any("Delete" in write for write in body["TransactItems"])
 
 
+def _flips_alone(body: dict[str, Any]) -> bool:
+    """The flip of a closed shard 0: a transaction of its own."""
+    writes = body["TransactItems"]
+    return len(writes) == 1 and "Update" in writes[0]
+
+
+async def _stop_before_the_flip(repo, faults: ReplyFaults) -> None:
+    """Run a collapse killed with every shard closed, before its flip is sent."""
+    faults.lose("TransactWriteItems", land=False, match=_flips_alone, **KILLED)
+    with pytest.raises(ClientError, match="ProcessKilled"):
+        await repo.collapse_shards("e1", RESOURCE)
+    faults.clear()
+
+
 async def _stop_after_the_flip(repo, faults: ReplyFaults) -> None:
     """Run a collapse killed once its flip landed, before any shard is deleted."""
     faults.lose("TransactWriteItems", land=False, match=_deletes, **KILLED)
     with pytest.raises(ClientError, match="ProcessKilled"):
         await repo.collapse_shards("e1", RESOURCE)
+
+
+STOPS = pytest.mark.parametrize(
+    "stop",
+    [_stop_before_the_flip, _stop_after_the_flip],
+    ids=["before-the-flip", "after-the-flip"],
+)
 
 
 @contextlib.asynccontextmanager
@@ -204,26 +225,30 @@ class TestTheTicketsTable:
 
             assert await _admitted((fresh, warm), (0, 1)) == 1000
 
+    @STOPS
     async def test_balances_survive_a_collapse_killed_before_its_drain(
         self,
         limiter,
         clock,  # noqa: F811
         faults,
+        stop,
     ) -> None:
         """500 on main: the deleted shard's 499 were never moved."""
         repo = await _two_shards(limiter, clock)
-        await _stop_after_the_flip(repo, faults)
+        await stop(repo, faults)
 
         result = await repo.collapse_shards("e1", RESOURCE)
 
         assert (result.drained, result.remaining) == (1, 0)
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
 
+    @STOPS
     async def test_a_debt_survives_a_collapse_killed_before_its_drain(
         self,
         limiter,
         clock,  # noqa: F811
         faults,
+        stop,
     ) -> None:
         """0.5 on main: the debt went with the deleted shard."""
         repo = await _two_shards(limiter, clock)
@@ -234,7 +259,7 @@ class TestTheTicketsTable:
         clock.now += 60
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500, -299_500]
 
-        await _stop_after_the_flip(repo, faults)
+        await stop(repo, faults)
         await repo.collapse_shards("e1", RESOURCE)
 
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [-299_000, None]
@@ -563,24 +588,6 @@ class TestTheCollapse:
         assert before - 8 <= after <= before + 8
         assert (await _item(repo, "e1", 0))[schema.bucket_attr("rpm", "tc")] == tc
 
-    async def test_refill_since_the_flip_is_not_counted_twice(
-        self,
-        limiter,
-        clock,  # noqa: F811
-        faults,
-    ) -> None:
-        """Shard 0 earns the whole rate from the flip: the closed shards were counted then."""
-        repo = limiter._repository
-        await _emptied(limiter, clock, 8)
-        await _stop_after_the_flip(repo, faults)
-        clock.now += 60_000
-        await _spend_on(limiter, "e1", 0, rpm=1000)  # the whole minute's refill
-
-        result = await repo.collapse_shards("e1", RESOURCE)
-
-        assert (result.from_count, result.drained, result.remaining) == (1, 7, 0)
-        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [0]
-
 
 async def _closed(limiter, clock, faults) -> Any:  # noqa: F811
     """Two shards of ``rpm``, the collapse stopped after its flip: 999, and shard 1 closed."""
@@ -675,57 +682,6 @@ class TestBetweenTheFlipAndTheDrain:
         await repo.collapse_shards("e1", RESOURCE)
 
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [200_000, None]
-
-    async def test_a_closed_shard_another_flip_folded_is_not_trusted(
-        self,
-        limiter,
-        clock,  # noqa: F811
-        faults,
-    ) -> None:
-        """Beside a shard 0 created anew, a closed shard's debt was never counted: it is charged."""
-        repo = await _two_shards(limiter, clock)
-        with pinned_shard(1):
-            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 499}) as lease:
-                await lease.adjust(rpm=300)
-        await _stop_after_the_flip(repo, faults)
-        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [200_000]
-        shard0 = await _item(repo, "e1", 0)
-        replaced = int(shard0[schema.BUCKET_FIELD_COLLAPSED_FROM]["N"])
-        shard0[schema.BUCKET_FIELD_COLLAPSED_FROM] = {"N": str(replaced - 1)}
-        await _put(repo, shard0)
-
-        result = await repo.collapse_shards("e1", RESOURCE)
-
-        assert (result.drained, result.remaining) == (1, 0)
-        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [-100_000, None]
-
-    async def test_a_debt_an_unclosed_shard_still_owes_is_charged_now(
-        self,
-        limiter,
-        clock,  # noqa: F811
-        faults,
-    ) -> None:
-        """A shard with no fence kept spending its refill: it owes what it owes when deleted."""
-        repo = await _two_shards(limiter, clock)
-        with pinned_shard(1):
-            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 499}) as lease:
-                await lease.adjust(rpm=300)
-        await _stop_after_the_flip(repo, faults)
-        clock.now += 120_000
-        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [1_000_000]
-        # A process older than v0.19.0 recreated the shard and kept spending
-        # its refill: it carries no fence and owes 300 now, as it did then.
-        stray = await _item(repo, "e1", 1)
-        del stray[schema.BUCKET_FIELD_RAISE]
-        fi_attr = schema.bucket_attr("rpm", "fi")
-        rate = int(stray[schema.bucket_attr("rpm", "ra")]["N"])
-        stray[fi_attr] = {"N": str(int(stray[fi_attr]["N"]) + 120_000 * rate)}
-        await _put(repo, stray)
-
-        result = await repo.collapse_shards("e1", RESOURCE)
-
-        assert (result.drained, result.remaining) == (1, 0)
-        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [700_000, None]
 
 
 @pytest.fixture
@@ -1055,78 +1011,22 @@ class TestAClosedShard:
             assert await _item(repo, "e1", 1) == closed
             assert await _balances(repo, "e1", "rpm", 1, clock.now) == [797_000]
 
-    async def test_a_limit_change_leaves_a_closed_shard_as_it_was_read(
+    async def test_a_limit_change_reaches_a_closed_shard(
         self,
         limiter,
         clock,  # noqa: F811
         faults,
     ) -> None:
+        """The flip already took its balance in: the new parameters change nothing it counted."""
         repo = await _closed(limiter, clock, faults)
-        closed = await _item(repo, "e1", 1)
 
         await repo.set_limits("e1", [Limit.per_minute("rpm", 2000)], resource=RESOURCE)
 
-        assert await _item(repo, "e1", 1) == closed
-        assert (await _item(repo, "e1", 0))["b_rpm_cp"] == {"N": "2000000"}
+        stored = [(await _item(repo, "e1", shard))["b_rpm_cp"] for shard in (0, 1)]
+        assert stored == [{"N": "2000000"}] * 2
+        assert schema.collapse_fenced(await _item(repo, "e1", 1))
         await repo.collapse_shards("e1", RESOURCE)
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
-
-    async def test_a_limit_change_leaves_a_closed_shard_written_before_fill_instants(
-        self,
-        limiter,
-        clock,  # noqa: F811
-        faults,
-        monkeypatch,
-    ) -> None:
-        """A pre-v0.18 item carries no ``xi`` to refuse the plain write."""
-        import boto3
-
-        from zae_limiter_provisioner import bucket_sync
-
-        repo = await _closed(limiter, clock, faults)
-        closed = await _item(repo, "e1", 1)
-        for name, tokens in (("rpm", 499_000), ("wcu", 1_000_000)):
-            del closed[schema.bucket_attr(name, "fi")]
-            closed[schema.bucket_attr(name, "tk")] = {"N": str(tokens)}
-        del closed["xi"]
-        closed["rf"] = {"N": str(clock.now)}
-        await _put(repo, closed)
-
-        await repo.set_limits("e1", [Limit.per_minute("rpm", 2000)], resource=RESOURCE)
-
-        assert await _item(repo, "e1", 1) == closed
-        # The Lambda's parameter sync shares the write.
-        monkeypatch.setattr(bucket_sync, "read_clock_ms", lambda: clock.now)
-        tripled = {"rpm": {"capacity": 3000, "refill_amount": 3000, "refill_period": 60}}
-        written = bucket_sync.sync_bucket_params(
-            boto3.client("dynamodb", region_name="us-east-1"),
-            repo.table_name,
-            repo._namespace_id,
-            "e1",
-            RESOURCE,
-            tripled,
-            0,
-            None,
-            clock.now,
-        )
-        assert written == 1
-        assert await _item(repo, "e1", 1) == closed
-
-    async def test_a_caller_that_read_the_closed_shard_leaves_it_too(
-        self,
-        limiter,
-        clock,  # noqa: F811
-        faults,
-    ) -> None:
-        """A resource-level change hands the sync the item it just read."""
-        repo = await _closed(limiter, clock, faults)
-        closed = await _item(repo, "e1", 1)
-        plan = repo._build_bucket_param_update([Limit.per_minute("rpm", 2000)], 0, None)
-
-        written = await repo._sync_one_bucket_shard(closed["PK"]["S"], *plan, image=closed)
-
-        assert written is False
-        assert await _item(repo, "e1", 1) == closed
 
     async def test_a_limit_shard_zero_no_longer_holds_is_dropped(
         self,
@@ -1237,7 +1137,7 @@ class TestAStoppedWalk:
         assert (result.from_count, result.drained, result.remaining) == (4, 3, 0)
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [850_000]
 
-    async def test_a_limit_change_passes_a_closed_shard_zero(
+    async def test_a_limit_change_reaches_every_shard_closed_or_open(
         self,
         limiter,
         clock,  # noqa: F811
@@ -1250,12 +1150,30 @@ class TestAStoppedWalk:
         await repo.set_limits("e1", [Limit.per_minute("rpm", 2000)], resource=RESOURCE)
 
         stored = [(await _item(repo, "e1", shard))["b_rpm_cp"]["N"] for shard in range(4)]
-        assert stored == ["2000000", "1000000", "2000000", "2000000"]
+        assert stored == ["2000000"] * 4
         result = await repo.collapse_shards("e1", RESOURCE)
         assert (result.from_count, result.drained, result.remaining) == (4, 3, 0)
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [1_000_000]
 
-    async def test_the_provisioner_passes_a_closed_shard_zero_too(
+    async def test_a_lowered_limit_holds_while_the_collapse_is_stopped(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        faults,
+        one_fence_a_transaction,
+    ) -> None:
+        """253 against 4 a minute when a closed shard kept the rate it was closed at."""
+        repo = limiter._repository
+        await _emptied(limiter, clock, 4)
+        await _stop_mid_walk(repo, faults)
+        await repo.set_limits("e1", [Limit.per_minute("rpm", 4, burst=1000)], resource=RESOURCE)
+        clock.now += 60_000
+
+        await repo.collapse_shards("e1", RESOURCE)
+
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [4_000]
+
+    async def test_the_provisioner_s_limit_change_reaches_them_too(
         self,
         limiter,
         clock,  # noqa: F811
@@ -1263,7 +1181,7 @@ class TestAStoppedWalk:
         one_fence_a_transaction,
         monkeypatch,
     ) -> None:
-        """The Lambda's parameter sync follows the same two rules, and waits for no fence."""
+        """The Lambda's parameter sync passes the fence as the client's does, and waits for none."""
         import boto3
 
         from zae_limiter_provisioner import bucket_sync
@@ -1279,9 +1197,9 @@ class TestAStoppedWalk:
             client, repo.table_name, repo._namespace_id, "e1", RESOURCE, doubled, 0, None, clock.now
         )
 
-        assert written == 3
+        assert written == 4
         stored = [(await _item(repo, "e1", shard))["b_rpm_cp"]["N"] for shard in range(4)]
-        assert stored == ["2000000", "1000000", "2000000", "2000000"]
+        assert stored == ["2000000"] * 4
 
         # A caller that hands over the item it just read (a resource-level change).
         tripled = {"rpm": {"capacity": 3000, "refill_amount": 3000, "refill_period": 60}}
@@ -1294,9 +1212,9 @@ class TestAStoppedWalk:
                     client, repo.table_name, image["PK"]["S"], *plan, image=image
                 )
             )
-        assert synced == [True, False]
+        assert synced == [True, True]
         stored = [(await _item(repo, "e1", shard))["b_rpm_cp"]["N"] for shard in range(4)]
-        assert stored == ["3000000", "1000000", "2000000", "2000000"]
+        assert stored == ["3000000", "3000000", "2000000", "2000000"]
 
     async def test_a_reset_is_refused_until_the_collapse_is_run_again(
         self,
@@ -1351,12 +1269,6 @@ def _closes_shard_zero(body: dict[str, Any]) -> bool:
     return body.get("UpdateExpression") == "SET #rx = :hold"
 
 
-def _flips_alone(body: dict[str, Any]) -> bool:
-    """The flip of a closed shard 0: a transaction of its own."""
-    writes = body["TransactItems"]
-    return len(writes) == 1 and "Update" in writes[0]
-
-
 class TestTheFlipRetries:
     async def test_a_write_landing_after_the_first_read_costs_no_attempt(
         self,
@@ -1385,7 +1297,7 @@ class TestTheFlipRetries:
         (after,) = await _balances(repo, "e1", "rpm", 1, clock.now)
         assert 999_000 - 10 <= after <= 999_000  # the millisecond `xi` was moved by
 
-    async def test_a_flip_that_never_lands_is_unavailable_and_a_rerun_finishes(
+    async def test_a_walk_that_keeps_losing_is_unavailable_and_a_rerun_finishes(
         self,
         limiter,
         clock,  # noqa: F811
@@ -1402,6 +1314,31 @@ class TestTheFlipRetries:
 
         result = await repo.collapse_shards("e1", RESOURCE)
 
+        assert result == ShardCollapseResult("e1", RESOURCE, 2, 1, 0)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
+
+    async def test_a_fence_that_meets_a_conflict_is_sent_again(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        """A request in flight on a shard is not the bucket changing: no attempt is spent."""
+        repo = await _two_shards(limiter, clock)
+        client = await repo._get_client()
+        real = client.transact_write_items
+        conflicts = [1] * 5  # more than the call has attempts
+
+        async def conflicted(**kwargs):
+            if _fences(kwargs) and conflicts:
+                conflicts.pop()
+                raise _cancelled("None", "TransactionConflict")
+            return await real(**kwargs)
+
+        with patch.object(client, "transact_write_items", conflicted):
+            with patch("zae_limiter.repository.asyncio.sleep", _no_sleep):
+                result = await repo.collapse_shards("e1", RESOURCE)
+
+        assert conflicts == []
         assert result == ShardCollapseResult("e1", RESOURCE, 2, 1, 0)
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
 
@@ -1599,6 +1536,32 @@ class TestTheDrain:
         )
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
 
+    async def test_a_drain_that_landed_on_the_last_pass_is_counted(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        """remaining=1 with the shard gone, when nothing read after the last pass."""
+        repo = await _two_shards(limiter, clock)
+        client = await repo._get_client()
+        real = client.transact_write_items
+        drains: list[int] = []
+
+        async def conflicted_then_lost(**kwargs):
+            if not _deletes(kwargs):
+                return await real(**kwargs)
+            drains.append(1)
+            if len(drains) < repository._COLLAPSE_PASSES:
+                raise _cancelled("None", "TransactionConflict")
+            await real(**kwargs)  # it landed, and the client saw a cancellation
+            raise _cancelled("None", "ConditionalCheckFailed")
+
+        with patch.object(client, "transact_write_items", conflicted_then_lost):
+            result = await repo.collapse_shards("e1", RESOURCE)
+
+        assert result == ShardCollapseResult("e1", RESOURCE, 2, 1, 0)
+        await _assert_collapsed(repo, "e1", 2)
+
     async def test_a_shard_zero_deleted_under_the_drain_leaves_the_closed_shards(
         self,
         limiter,
@@ -1636,14 +1599,14 @@ class TestTheDrain:
         client = await repo._get_client()
         root = await _item(repo, "e1", 0)
         await client.delete_item(TableName=repo.table_name, Key=_key(repo, "e1", 0))
-        real = repo._read_retired
+        real = repo._read_slots
 
         async def recreated(entity_id, resource, shards):
             images = await real(entity_id, resource, shards)
             await _put(repo, root)
             return images
 
-        with patch.object(repo, "_read_retired", recreated):
+        with patch.object(repo, "_read_slots", recreated):
             result = await repo.collapse_shards("e1", RESOURCE)
 
         assert result == ShardCollapseResult("e1", RESOURCE, 0, 0, 1)
@@ -1846,6 +1809,56 @@ class TestAStrayShard:
         assert shard_lower.fold_amounts(stray, emptied + 3_600_000) == {}
 
 
+class TestAShardOfAnEarlierGeneration:
+    """A shard left behind under a generation before shard 0's: closed, never counted."""
+
+    async def _left_behind(self, repo) -> None:
+        """Shard 0 moves on a generation; shard 1 stays on the one it was raised under."""
+        shard0 = await _item(repo, "e1", 0)
+        generation = shard_lower.stored_generation(shard0)
+        shard0[schema.BUCKET_FIELD_SGEN] = {"N": str(generation + 1)}
+        await _put(repo, shard0)
+
+    async def test_a_client_still_on_its_generation_stops_spending_on_it(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        faults,
+    ) -> None:
+        """1500 against 1000 when the walk closed only shards of shard 0's generation."""
+        repo = await _two_shards(limiter, clock)
+        async with _another_process(clock) as warm, _another_process(clock) as fresh:
+            for shard in (0, 1):  # the warm process learns the generation both carry
+                with pinned_shard(shard):
+                    async with warm.acquire("e1", RESOURCE, consume={"rpm": 1}):
+                        pass
+            await _spend_on(limiter, "e1", 0, rpm=499)
+            await _spend_on(limiter, "e1", 1, rpm=498)
+            await self._left_behind(repo)
+
+            await _stop_after_the_flip(repo, faults)
+            clock.now += 60_000
+
+            assert await _admitted((fresh, warm), (0, 1)) == 1000
+
+    async def test_what_it_owes_is_charged_and_what_it_holds_is_not_counted(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        repo = await _two_shards(limiter, clock)
+        with pinned_shard(1):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 499}) as lease:
+                await lease.adjust(rpm=300)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, -300_000]
+        await self._left_behind(repo)
+
+        result = await repo.collapse_shards("e1", RESOURCE)
+
+        assert result == ShardCollapseResult("e1", RESOURCE, 2, 1, 0)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [200_000, None]
+
+
 class TestThePlanner:
     def _item(self, **extra: Any) -> dict[str, Any]:
         def n(value: int) -> dict[str, str]:
@@ -1904,7 +1917,7 @@ class TestThePlanner:
         owed = 3 * fill_instant.MAX_AMOUNT_MILLI
         root = self._item(PK={"S": "ns/BUCKET#e#r#0"}, SK={"S": "#STATE"}, shard_count={"N": "1"})
 
-        action = shard_lower.fold_update("t", root, {"rpm": owed}, 2_000)
+        action = shard_lower.stray_debit("t", root, {"rpm": owed}, 2_000)
 
         assert action is not None
         update = action["Update"]
@@ -1918,7 +1931,7 @@ class TestThePlanner:
         legacy = {k: v for k, v in root.items() if k != "xi"}
 
         for item, debts in ((legacy, {"rpm": 5}), (root, {"gone": 5})):
-            action = shard_lower.fold_update("t", item, debts, 2_000)
+            action = shard_lower.stray_debit("t", item, debts, 2_000)
             assert action is not None and list(action) == ["ConditionCheck"]
 
     def test_a_generation_is_newer_than_the_stored_one(self) -> None:

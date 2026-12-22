@@ -5,10 +5,10 @@ admits almost nothing, and nothing lowered a ``shard_count``. The collapse is
 three steps, all of them built here as pure functions on wire-format items:
 
 1. **Close** (:func:`close_root`, :func:`fence_batch`): shard 0 and then every
-   other shard of its generation are stamped with a raise marker that never
-   lapses (``schema.COLLAPSE_FENCE``). No write that moves a balance lands on
-   a fenced shard N>0 again, and nothing creates a shard while shard 0 is
-   closed, so what the closed shards hold can be read once.
+   other shard of its generation, or an earlier one, are stamped with a raise
+   marker that never lapses (``schema.COLLAPSE_FENCE``). No request debits or
+   credits a fenced shard N>0 again, and nothing creates a shard while shard
+   0 is closed, so what the closed shards hold can be read once.
 2. **The flip** (:func:`plan_flip`): one ``Update`` on shard 0 stores
    ``shard_count = 1`` under a *newer bucket generation* (``sgen``), reopens
    it, and **folds in what every closed shard held or owed**, as one balance
@@ -21,7 +21,7 @@ three steps, all of them built here as pure functions on wire-format items:
    create a shard the count no longer covers. The flip records the count it
    replaced (``drain_count``) until the drain is done, so a re-run finds every
    closed shard by key.
-3. **The drain** (:func:`drain_delete`, :func:`fold_update`): the closed
+3. **The drain** (:func:`drain_delete`, :func:`stray_debit`): the closed
    shards hold nothing the bucket still needs and are deleted. A shard the
    flip did not fold (one an older process recreated, or left by another
    generation) loses its balance, which nothing vouches for, and has what it
@@ -376,11 +376,11 @@ def fence_batch(
     """The transaction closing one batch of siblings: ``TransactWriteItems`` actions.
 
     ``root`` is the closed shard 0 as read and ``images`` siblings of its
-    generation that carry no fence yet. The first action checks shard 0 is
-    still closed by :func:`close_root` at the count and generation read
-    (nothing is created while it is); each sibling is then fenced
-    (``SET rx = COLLAPSE_FENCE``), pinned on that generation. The fence is
-    refused while a raise holds the sibling.
+    generation, or an earlier one, that carry no fence yet. The first action
+    checks shard 0 is still closed by :func:`close_root` at the count and
+    generation read (nothing is created while it is); each sibling is then
+    fenced (``SET rx = COLLAPSE_FENCE``), pinned on the generation it was
+    read at. The fence is refused while a raise holds the sibling.
     """
     names: dict[str, str] = {}
     values: dict[str, Any] = {}
@@ -399,7 +399,7 @@ def fence_batch(
     for image in images:
         fence_names = {"#rx": schema.BUCKET_FIELD_RAISE}
         fence_values: dict[str, Any] = {":now": _n(now_ms), ":hold": _n(schema.COLLAPSE_FENCE)}
-        generation = schema.generation_pin(stored_generation(root), fence_names, fence_values)
+        generation = schema.generation_pin(stored_generation(image), fence_names, fence_values)
         actions.append(
             {
                 "Update": {
@@ -474,7 +474,7 @@ def drain_delete(
     fence is the only other pin. One size, whatever limits the shard carries.
 
     Otherwise the delete rides with the debit of what the shard owes
-    (:func:`fold_update`), so it must delete exactly the item that debt was
+    (:func:`stray_debit`), so it must delete exactly the item that debt was
     computed from: pinned on the marker read (a fence, or none: a live raise
     marker cancels it) and on everything :func:`fold_amounts` reads, each
     dripping limit's fill instant (or the ``tk`` a pre-v0.18 item stores, with
@@ -560,7 +560,7 @@ def fold_amounts(image: dict[str, Any], at_ms: int) -> dict[str, int]:
     return folded
 
 
-def fold_update(
+def stray_debit(
     table_name: str,
     root: dict[str, Any],
     debts: dict[str, int],
@@ -568,8 +568,9 @@ def fold_update(
 ) -> dict[str, Any] | None:
     """The action on shard 0 (``root``) of one drain transaction: a ``TransactWriteItems`` action.
 
-    ``debts`` is the millitokens per dripping limit that shards the flip did
-    not fold owe at ``now_ms`` (:func:`fold_amounts`, the negative amounts).
+    ``debts`` is the millitokens per dripping limit, as positive amounts, that
+    shards the flip did not fold owe at ``now_ms`` (what :func:`fold_amounts`
+    reads as negative).
     Each is ADR-154's debit pair with no upper bound, stamped at ``now_ms``
     and chosen from ``root``: ``ADD fi +span`` when shard 0 is below capacity,
     ``SET fi = stamp + span`` when it has sat full, each under the side it was

@@ -39,6 +39,7 @@ from zae_limiter.schema import (
     BUCKET_FIELD_TC,
     BUCKET_FIELD_TK,
     BUCKET_FIELD_VU,
+    BUCKET_FIELD_XI,
     BUCKET_SCHED_NONE,
     CONFIG_FIELD_SCHED_TZ,
     DEFAULT_RESOURCE,
@@ -451,14 +452,12 @@ def _update_one_shard(
     built from instead (1 RCU instead of a refused write's 1 WCU).
     """
     item = image
-    if fill_sync.retired(item):
-        return False  # a collapse closed the shard (ADR-157): nothing to reconcile
     if item is not None:
         now_ms = read_clock_ms()
         deadline = raise_deadline(item, now_ms)
         if deadline is not None and not collapse_fenced(item):
             # A raise holds the shard (ADR-156): wait it out; the image is stale.
-            # A collapse's fence on shard 0 is not waited for (ADR-157).
+            # A collapse's fence is not waited for (ADR-157).
             time.sleep(min(deadline - now_ms, RAISE_MARKER_MS) / 1000)
             item = None
     for _attempt in range(_SYNC_ATTEMPTS):
@@ -468,7 +467,12 @@ def _update_one_shard(
             else None
         )
         if extended is None:
-            request = fill_sync.plain_write(pk, update_expr, expr_names, expr_values)
+            request = {
+                "UpdateExpression": update_expr,
+                "ConditionExpression": "attribute_exists(PK) AND attribute_not_exists(#zsxi)",
+                "ExpressionAttributeNames": {**expr_names, "#zsxi": BUCKET_FIELD_XI},
+                "ExpressionAttributeValues": expr_values,
+            }
         else:
             expression, names, values, condition = extended
             request = {
@@ -493,18 +497,14 @@ def _update_one_shard(
                 # is created with the current params, so nothing to reconcile.
                 logger.debug("Bucket %s vanished before param sync", pk)
                 return False
-            if fill_sync.retired(item):
-                # A collapse closed the shard (ADR-157): its balance moves to
-                # shard 0, which is synced on its own.
-                return False
             now_ms = read_clock_ms()
             deadline = raise_deadline(item, now_ms)
             if deadline is not None and not collapse_fenced(item):
                 # A raise holds the shard (ADR-156): wait for it to land or
                 # lapse. Its image is stale now; the plain write fails on the
                 # `xi` the raise left and returns the item to re-express from.
-                # A collapse's fence on shard 0 never lapses and is not waited
-                # for: the re-expression passes it.
+                # A collapse's fence never lapses and is not waited for: the
+                # re-expression passes it.
                 time.sleep(min(deadline - now_ms, RAISE_MARKER_MS) / 1000)
                 item = None
     raise RuntimeError("a bucket kept changing under its parameter sync")

@@ -509,20 +509,6 @@ class TestCompositeBuilders:
             }
         )
 
-    def test_param_sync_plain_write(self) -> None:
-        """#859: the plan on a shard storing no fill instant, refused on a closed shard N>0."""
-        from zae_limiter import fill_sync
-
-        plan = (
-            "SET #c0 = :c0 REMOVE #s0",
-            {"#c0": f"b_{DOTTED}_cp", "#s0": "b_old.x_tk"},
-            {":c0": {"N": "50000"}},
-        )
-        for shard in (0, 1):
-            request = fill_sync.plain_write(f"ns/BUCKET#e#r#{shard}", *plan)
-            assert_expression_safe(request)
-            assert ("#zsrx" in request["ExpressionAttributeNames"]) == bool(shard)
-
     def test_reexpress_item(self) -> None:
         """#820: re-expressing every fill instant on an item, pinned (form 3)."""
         captured: dict[str, Any] = {}
@@ -1028,9 +1014,9 @@ class TestCompositeBuilders:
         full = dict(root)
         full[f"b_{DOTTED}_fi"] = n(0)
         folds = [
-            shard_lower.fold_update("t", root, {DOTTED: 5_000}, 2_000),
-            shard_lower.fold_update("t", full, {DOTTED: 5_000}, 2_000),
-            shard_lower.fold_update("t", root, {HYPHENATED: 5_000}, 2_000),
+            shard_lower.stray_debit("t", root, {DOTTED: 5_000}, 2_000),
+            shard_lower.stray_debit("t", full, {DOTTED: 5_000}, 2_000),
+            shard_lower.stray_debit("t", root, {HYPHENATED: 5_000}, 2_000),
         ]
         kinds = []
         for fold in folds:

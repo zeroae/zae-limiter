@@ -73,12 +73,13 @@ REPOSITORY = {
     # and creating the new ones with no quota; freezes a legacy quota's gc.
     "raise_shards": (False, True),
     # ADR-157 (#747, #859): the walk closes shard 0 and fences the other shards
-    # (a marker, no balance); the flip resets every quota on shard 0 (tk, gc)
-    # and takes in the closed shards' dripping balances; the drain deletes the
-    # shards, quotas included, charging shard 0 what a shard the flip did not
-    # count owes; the last write removes shard 0's drain bookkeeping. Closed
-    # shards with no shard 0 are deleted.
-    "_flip_from": (False, False),
+    # (a marker, no balance; `_fence` sends each batch); the flip resets every
+    # quota on shard 0 (tk, gc) and takes in the closed shards' dripping
+    # balances; the drain deletes the shards, quotas included, charging shard 0
+    # what a shard the flip did not count owes; the last write removes shard
+    # 0's drain bookkeeping. Closed shards with no shard 0 are deleted.
+    "_close_and_flip": (False, False),
+    "_fence": (False, False),
     "_flip_closed": (True, True),
     "_drain_shards": (True, False),
     "_drop_closed_shards": (True, False),
@@ -294,7 +295,8 @@ RAISE_MARKER = {
     "build_fill_return": True,
     "return_fill_instants": "build_fill_return",
     "raise_shards": "the raise itself: its marker refuses another's",
-    "_flip_from": "the close and each fence refuse a live marker (close_root, fence_batch)",
+    "_close_and_flip": "the close refuses a live marker (close_root)",
+    "_fence": "each fence refuses a live marker (fence_batch)",
     "_flip_closed": "the flip is pinned on the collapse's own fence (plan_flip)",
     "_drain_shards": "each delete is pinned on the fence, or on no live marker (drain_delete)",
     "_drop_closed_shards": "each delete is pinned on the fence it read (drain_delete)",

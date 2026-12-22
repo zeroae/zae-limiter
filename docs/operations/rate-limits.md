@@ -141,16 +141,16 @@ The collapse works on a live system; **no client has to be stopped** (see
 [ADR-157](../adr/157-collapse-over-sharded-buckets.md)). It runs in three steps:
 
 1. **Close.** Shard 0 and then every other shard are closed with a marker, 64 shards per
-   transaction, so no balance moves while they are read.
+   transaction, so no request moves a balance while they are read.
 2. **Flip.** One write stamps shard 0 with `shard_count = 1` under a new *bucket generation*
    and reopens it, holding what every closed shard held or owed beside its own balance.
 3. **Drain.** The closed shards are deleted, up to 16 per transaction.
 
-**From the first write until the flip the bucket is closed:** a request on shard 0, or on a
-shard the close has reached, gets a short "contended" 429 (`retry_after_seconds` of 0.1), and
-from the last shard closed until the flip every request does. That is six round trips for a
-bucket of up to 65 shards, well under a second, and one more per 64 shards beyond that (about
-37 for 2048).
+**From the first write until the flip the bucket is closing:** a request on shard 0, or on a
+shard the close has reached, gets a short "contended" 429 (`retry_after_seconds` of 0.1), a
+shard not yet closed still serves, and from the last shard closed until the flip every
+request gets the 429. That is six round trips for a bucket of up to 65 shards, well under a
+second, and 77 for 2048 (one transaction per 64 shards and two reads per 100), a few seconds.
 The bucket was admitting almost nothing before, which is why it is being collapsed.
 
 After the flip, running clients adopt the single shard on their next request, because the
@@ -164,7 +164,7 @@ limits than one collapse write can pin", unchanged.
 
 | Limit shape | What the collapse does |
 |-------------|------------------------|
-| Dripping (`rpm`, `tpm`, …) | Total balance kept exactly: shard 0 ends up holding the sum of every shard's balance, less what any shard owed |
+| Dripping (`rpm`, `tpm`, …) | Total balance kept, to within a thousandth of a token per shard: shard 0 ends up holding the sum of every shard's balance, less what any shard owed |
 | Calendar quota | Reset to a fresh period (as `entity reset`): **up to one allowance is granted again** for the current period |
 | Session quota | Its window ends; the next request opens a fresh one at its full share |
 | `wcu` | Starts full |
@@ -174,23 +174,28 @@ entity metadata, stored limits and operation records are not touched.
 
 It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a lost reply, a shard
 held by a live shard raise), run the command again to finish it; the command exits 1 and says
-so when shards remain. A stopped collapse never lets the entity exceed its limit and never
-loses a balance. What it costs:
+so when shards remain. Apart from the cases listed below, a stopped collapse does not let the
+entity exceed its limit and loses no balance. What it costs:
 
 - **Stopped before the flip:** shard 0 and the shards already closed keep answering the
-  contended 429, and
-  `entity reset` and `entity top-up` on it fail with "a shard collapse of this bucket has not
-  finished". The marker does not time out, so **run the command again promptly**.
+  contended 429, and `entity reset` and `entity top-up` on it fail with "a shard collapse of
+  this bucket has not finished". A limit change still reaches every shard. The marker does not
+  time out, so **run the command again promptly**.
 - **Stopped after the flip:** the bucket works at its full limit; only the closed shard items
   are left to delete. Raising the bucket's shard count is refused until they are.
 
-Smaller cases, all under-admitting: a lease opened on a bucket item still stored in the
-pre-v0.18 form does not follow its shard to shard 0, so what it returns or adds after the
-collapse is lost; a refund for a closed shard that arrives before the flip is capped at
-shard 0's own share; a shard an old process recreates after the collapse is deleted by the
-next run with its balance dropped (what it owes is charged to shard 0); and if shard 0 itself
-was deleted or expired while a collapse was stopped, the re-run deletes the closed shards
-(the next request creates a fresh bucket).
+Smaller cases. These under-admit: a refund for a closed shard that arrives before the flip
+is capped at shard 0's own share, and a shard an old process recreates after the collapse is
+deleted by the next run with its balance dropped (what it owes is charged to shard 0). These
+can also over-admit, by a bounded amount:
+
+- A lease opened on a bucket item still stored in the pre-v0.18 form does not follow its
+  shard to shard 0. What it returns after the collapse read its shard is lost, and so is
+  what it adds: a positive `adjust()` lost this way is spent again (#896).
+- A limit change that lands on a closed shard in the moment between the collapse's last read
+  of it and the flip is counted under the old parameters, never above the new capacity.
+- If shard 0 itself was deleted or expired while a collapse was stopped, the re-run deletes
+  the closed shards with what they held or owed, and the next request creates a full bucket.
 
 A bucket that is already one shard, or has no bucket, is left alone. Each collapse writes a
 `bucket_shards_collapsed` audit event, and the Python API is
