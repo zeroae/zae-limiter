@@ -273,7 +273,9 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     `on_unavailable` mode; when several marker writes fail, a denial is the
     error raised (#887), also beside one that got no reply, and also a denial
     behind another error (a client wrapper's own, or a reply raised `from`
-    the denial): the denial itself is then raised. The removal is
+    the denial): the denial itself is then raised. A reply of another code
+    that holds a denial only as implicit context is classified by its own
+    code (#891). The removal is
     best effort: a marker that cannot be removed, or one left by a connection
     error, lapses at its deadline. Every
     write that moves a fill instant, `xi` or the shard count must refuse a

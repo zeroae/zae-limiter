@@ -307,6 +307,9 @@ def _marker_denial(error: Exception) -> ClientError | None:
     error is searched whole, a reply only through what it was raised ``from``.
     A reply's implicit context can be an error the caller of ``acquire()``
     was handling (#891), and a throttled marker write there is no denial.
+    So a reply of another code that holds a denial only as its implicit
+    context is classified by its own code: telling that denial from the
+    caller's needs to know where it was raised (#891).
     """
     return _access_denied_in(error, context=not isinstance(error, ClientError))
 
@@ -6746,12 +6749,13 @@ class Repository:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
         By ADR-155's debit pair (:meth:`debit_fill_instants`). It never
-        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` lost conditions,
-        or at once on any other error, it loses the reporting (``tc`` and the
-        overdraw) and, for a request whose ``limits=`` override declares the
-        limit hard, that request's debit (#871). Returns the states of the
-        image the debit landed on and the limits it debited, or None when it
-        did not land.
+        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` attempts, or at
+        once on an error out of the pair, it loses the reporting (``tc`` and
+        the overdraw) and, for a request whose ``limits=`` override declares
+        the limit hard, that request's debit (#871). Returns the states of
+        the image the debit landed on and the limits it debited, or None
+        when it is not known to have landed: given up, or failed, which
+        includes a write whose reply was lost and that may have landed.
         """
         try:
             landed = await self._debit_fill_pair(
@@ -6771,7 +6775,7 @@ class Repository:
             return None
         if landed is None:
             logger.warning(
-                "soft debit given up for resource=%s shard=%d: only its reporting is lost",
+                "soft debit given up for resource=%s shard=%d: its reporting is lost",
                 resource,
                 shard_id,
             )
@@ -7844,15 +7848,19 @@ class Repository:
                 other reason, once this raise's markers were removed (#860).
                 That includes a cancellation with a ``ValidationError`` or
                 ``ItemCollectionSizeLimitExceeded`` reason, and one that gives
-                no reason.
+                no reason. An IAM denial of a marker write on any shard is
+                the one raised, whatever the others failed with (#887): the
+                denial itself, also when it was behind a client wrapper's
+                own error or a reply raised ``from`` it. A reply of another
+                code holding a denial only as implicit context is classified
+                by its own code (#891).
             Exception: A marker write got no reply at all (a connection
-                failure, not a ``ClientError``): raised as it is once the
-                markers the other shards took were removed; its own marker,
-                if it landed, lapses at its deadline. An IAM denial on any
-                shard is raised instead (#887), itself, also one that was
-                behind another error. The same failure on
-                the transaction, or an error out of the planner, propagates
-                with the markers still set (#889).
+                failure, not a ``ClientError``) and none was denied: raised
+                as it is once the markers the other shards took were
+                removed; its own marker, if it landed, lapses at its
+                deadline. The same failure on the transaction, or an error
+                out of the planner, propagates with the markers still set
+                (#889).
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
