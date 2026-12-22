@@ -4064,12 +4064,14 @@ class RateLimiter:
             # takes its share by a **move** off the current-period sibling
             # covering its slot, or a fresh grant when none covers it. The
             # donor debit rides in this acquire's own transaction (I5). Costs
-            # 1 GSI3 KEYS_ONLY query + 1 BatchGetItem, paid only here — once
-            # per shard creation or seed, for a resource that actually
-            # carries a quota, and never on the speculative fast path. The
-            # count is the largest of the cached one and the item's own
-            # (`seed_shard_count` already folds in the item's); the planner
-            # raises it further to any sibling's.
+            # 1 GSI3 KEYS_ONLY query + 1 BatchGetItem, plus a strongly
+            # consistent read of every slot below the count before a fresh
+            # grant (#878), paid only here — once per shard creation or seed,
+            # for a resource that actually carries a quota, and never on the
+            # speculative fast path. The count is the largest of the cached
+            # one and the item's own (`seed_shard_count` already folds in the
+            # item's); the planner raises it further to any sibling's, and
+            # makes no plan above the count shard 0 stores (#877).
             quota_needing = (
                 [limit for limit in missing if limit.is_quota]
                 if any_existing
