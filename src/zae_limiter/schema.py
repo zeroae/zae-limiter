@@ -402,9 +402,10 @@ def collapse_fenced(item: dict[str, Any] | None) -> bool:
     """Whether wire-format ``item`` carries a collapse's fence (ADR-157, #859).
 
     A fenced shard N>0 is closed for good: no request debits or credits it
-    again, the collapse's flip takes its balance into shard 0, and its drain
-    deletes the shard. A fenced shard 0 is closed from a collapse's first write until
-    its flip.
+    again, the collapse's flip takes its balance into shard 0 (one of an
+    earlier generation is not counted: its balance is dropped), and its drain
+    deletes the shard. A fenced shard 0 is closed from a collapse's first
+    write until its flip.
     """
     raw: str | None = (item or {}).get(BUCKET_FIELD_RAISE, {}).get("N")
     return raw == str(COLLAPSE_FENCE)

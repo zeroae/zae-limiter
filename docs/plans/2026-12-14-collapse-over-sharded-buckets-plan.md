@@ -480,11 +480,23 @@ bucket open and its drain record left.
   shard kept refilling at the rate it was closed with until the flip, 253 admitted against 4
   a minute after a collapse stopped for a minute. The re-expression moves no balance. One
   that lands on a closed shard between the walk's last read and the flip is not seen by the
-  flip, which takes that shard in under the parameters it read: at most the capacity, and off
-  by the rate difference times that window.
+  flip, which takes that shard in as it read it: the sum is still capped at the capacity
+  shard 0 then holds, so it is off by at most what that change would have trimmed from the
+  shard or refilled it by. On a closed shard still stored as `tk` the plain write applies the
+  new rate back to the shard's `rf`, as it does on any such item (#905; review round 4: 502
+  spendable against 4).
 - A lease on a pre-v0.18 `tk` item does not follow its shard to shard 0 (#896). A refund it
   lands on a closed shard after the flip's read is lost (under-admission); a positive
-  adjustment lost the same way over-admits by its amount.
+  adjustment lost the same way, or made for a shard already deleted, over-admits by its
+  amount.
+- The walk closes the slots below the count. A stray of an earlier generation at or above it
+  (listed only by the index) stays open until the drain deletes it, admitting beside the
+  bucket as it did before the collapse (review round 4: 1250 against 1000 either way).
+- A lease on a stray the walk closed (an earlier generation) settles by the drain's rule: a
+  debit is charged to shard 0, which over-charges when the stray still held a balance, and a
+  refund is dropped, since the flip never counted what it would return to (review round 4:
+  the debit was skipped, 500 left where 200 should be; the refund gave shard 0 300 it never
+  lent).
 - Closed shards whose shard 0 is gone (deleted out of band, or swept by its TTL under a
   stopped collapse) are deleted by the next run with what they held or owed, and the next
   request creates the bucket full.
@@ -540,11 +552,6 @@ bucket open and its drain record left.
   a request that is planning a quota shard on it.
 - Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
   the API/CLI parity rule.
-- A lease opened on an item written before v0.18 (a dripping `tk`) is not redirected (#896):
-  a credit or debit it lands on a closed shard after the flip's read is deleted with the
-  shard, and its positive adjustment for a deleted shard is not charged.
-- Closed shards whose shard 0 is gone (deleted or swept under a stopped collapse) are deleted
-  on a re-run: there is no bucket left to hold what they held or owed.
 
 ### 9.5 Alternatives ADR-157 no longer lists
 

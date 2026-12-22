@@ -143,7 +143,8 @@ The collapse works on a live system; **no client has to be stopped** (see
 1. **Close.** Shard 0 and then every other shard are closed with a marker, 64 shards per
    transaction, so no request moves a balance while they are read.
 2. **Flip.** One write stamps shard 0 with `shard_count = 1` under a new *bucket generation*
-   and reopens it, holding what every closed shard held or owed beside its own balance.
+   and reopens it, holding, beside its own balance, what each closed shard of its generation
+   held or owed.
 3. **Drain.** The closed shards are deleted, up to 16 per transaction.
 
 **From the first write until the flip the bucket is closing:** a request on shard 0, or on a
@@ -185,9 +186,10 @@ entity exceed its limit and loses no balance. What it costs:
   are left to delete. Raising the bucket's shard count is refused until they are.
 
 Smaller cases. These under-admit: a refund for a closed shard that arrives before the flip
-is capped at shard 0's own share, and a shard an old process recreates after the collapse is
-deleted by the next run with its balance dropped (what it owes is charged to shard 0). These
-can also over-admit, by a bounded amount:
+is capped at shard 0's own share; a shard an old process recreates after the collapse, or one
+left from an earlier bucket generation, is deleted with its balance dropped (what it owes is
+charged to shard 0); and a refund for a lease on such a shard is dropped once the collapse
+has closed it. These can also over-admit, by a bounded amount:
 
 - A lease opened on a bucket item still stored in the pre-v0.18 form does not follow its
   shard to shard 0. What it returns after the collapse read its shard is lost, and so is
@@ -196,6 +198,11 @@ can also over-admit, by a bounded amount:
   of it and the flip is counted under the old parameters, never above the new capacity.
 - If shard 0 itself was deleted or expired while a collapse was stopped, the re-run deletes
   the closed shards with what they held or owed, and the next request creates a full bucket.
+- A shard left from an earlier bucket generation at a slot at or above the stored count is
+  not closed with the rest. A client still using it keeps doing so, as it did before the
+  collapse, until the drain deletes it.
+- A limit change that reaches a closed shard still stored in the pre-v0.18 form applies the
+  new refill rate back to that shard's last refill, as it does on any such item (#905).
 
 A bucket that is already one shard, or has no bucket, is left alone. Each collapse writes a
 `bucket_shards_collapsed` audit event, and the Python API is

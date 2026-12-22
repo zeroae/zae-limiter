@@ -5679,7 +5679,10 @@ class SyncRepository:
             if soft:
                 landed = self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
                 if landed is not None:
-                    after_soft, soft_debited = landed
+                    soft_states, soft_debited = landed
+                    here = _stamped_sgen(new_item)
+                    if all(state.stored_generation == here for state in soft_states):
+                        after_soft = soft_states
             result = self._image_result(
                 new_item, after_soft, shard_id, success=True, bypassed=bypassed
             )
@@ -5771,7 +5774,8 @@ class SyncRepository:
         A debit for a shard N>0 that a collapse has closed or deleted is
         written to shard 0 instead (:meth:`_collapse_root`, ADR-157, #859):
         the collapse's flip takes the shard's balance in there, so the debt is
-        kept. ``generation``
+        kept; for a closed stray the flip does not count, shard 0 is charged
+        as the drain would charge it. ``generation``
         (v0.19.0) is the bucket generation the debt was made in, which tells a
         collapsed shard from one that was swept or replaced; without it the
         generation of the first image is used, and a shard already gone with
@@ -5826,7 +5830,9 @@ class SyncRepository:
                 and generation is not None
                 and (schema.collapse_fenced(current) or (current is None and fresh))
             ):
-                current = self._collapse_root(entity_id, resource, generation, gone=current is None)
+                current = self._collapse_root(
+                    entity_id, resource, generation, gone=current is None, owed=True
+                )
                 shard_id, fresh = (0, True)
                 fill_key = (self._namespace_id, entity_id, resource, 0)
                 followed = True
@@ -6316,7 +6322,8 @@ class SyncRepository:
         still holds the debit. A return to a shard N>0 that the collapse has
         closed or deleted, or that a raise after the collapse created again,
         goes to shard 0 instead (:meth:`_collapse_root`, #859): the flip takes
-        the shard's balance, the debit in it, in there.
+        the shard's balance, the debit in it, in there. One for a closed stray
+        the flip does not count is dropped with the stray's balance.
         Returns whether it landed. Any other error is raised.
         """
         if not returns:
@@ -6352,10 +6359,14 @@ class SyncRepository:
                 image = self._read_bucket_item(entity_id, resource, shard_id)
             if shard_id != 0 and generation is not None:
                 if image is None or schema.collapse_fenced(image):
-                    image = self._collapse_root(entity_id, resource, generation, gone=image is None)
+                    image = self._collapse_root(
+                        entity_id, resource, generation, gone=image is None, owed=False
+                    )
                     shard_id = 0
                 elif _stamped_sgen(image) != generation:
-                    root = self._collapse_root(entity_id, resource, generation, gone=True)
+                    root = self._collapse_root(
+                        entity_id, resource, generation, gone=True, owed=False
+                    )
                     if root is not None:
                         image, shard_id = (root, 0)
             if image and generation is not None and (_stamped_sgen(image) != generation):
@@ -6372,7 +6383,7 @@ class SyncRepository:
         return False
 
     def _collapse_root(
-        self, entity_id: str, resource: str, generation: int, *, gone: bool
+        self, entity_id: str, resource: str, generation: int, *, gone: bool, owed: bool
     ) -> dict[str, Any] | None:
         """Shard 0's item, when a write to a shard N>0 of ``generation`` belongs there.
 
@@ -6384,16 +6395,23 @@ class SyncRepository:
         recording the collapse of ``generation`` qualifies (a shard swept or
         deleted otherwise has nothing to follow); for a closed one, also a
         shard 0 still at ``generation``, whose collapse has not flipped yet.
+
+        A closed shard of a generation before shard 0's own is a stray the
+        flip does not count: its balance is dropped with it, and the drain
+        charges shard 0 only what it owes. So a debit for one (``owed``) is
+        charged to shard 0, and a refund has nowhere to go.
         None when the write has nowhere to go.
         """
         root = self._read_bucket_item(entity_id, resource, 0)
         if root is None:
             return None
-        if _follows_collapse(root, 0, generation):
-            return root
-        if not gone and _stamped_sgen(root) == generation:
-            return root
-        return None
+        if gone:
+            return root if _follows_collapse(root, 0, generation) else None
+        at = _stamped_sgen(root)
+        if at <= generation:
+            return root if at == generation else None
+        counted = _follows_collapse(root, 0, generation) and (not schema.collapse_fenced(root))
+        return root if counted or owed else None
 
     def _returns_against(
         self, image: dict[str, Any] | None, returns: dict[str, tuple[int, BucketState]]
@@ -12261,8 +12279,9 @@ class SyncRepository:
                     tried |= ready.keys()
         if busy:
             there = self._read_slots(entity_id, resource, sorted(busy))
-            drained += len(busy - there.keys())
-            busy &= there.keys()
+            still = {shard for shard, image in there.items() if shard_lower.retired_by(image, sgen)}
+            drained += len(busy - still)
+            busy = still
         if pending and (not busy):
             self._finish_drain(client, root, sgen)
         self._log_audit_event(
@@ -12434,8 +12453,9 @@ class SyncRepository:
         consistent read shows all of them fenced. That read is what the flip
         folds: no request debits or credits a fenced shard. A sibling of an
         earlier generation is a stray: closed with the rest, never folded, and
-        removed by the drain. One of a later generation is not this bucket's
-        and is left alone.
+        removed by the drain. One of a later generation is not this bucket's:
+        the walk neither closes nor counts it. Only slots below the count are
+        walked; a stray at or above it is left to the drain.
 
         The flip must fit one expression, which is checked before the first
         write: found out after it, the bucket would stay closed for good.

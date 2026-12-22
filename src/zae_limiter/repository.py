@@ -6747,7 +6747,14 @@ class Repository:
             if soft:
                 landed = await self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
                 if landed is not None:
-                    after_soft, soft_debited = landed
+                    soft_states, soft_debited = landed
+                    # A debit that followed a collapse to shard 0 (ADR-157)
+                    # landed on another item, under a newer generation. The
+                    # result keeps this shard's image, the one a refund of the
+                    # request is pinned on and follows the collapse from.
+                    here = _stamped_sgen(new_item)
+                    if all(state.stored_generation == here for state in soft_states):
+                        after_soft = soft_states
             result = self._image_result(
                 new_item, after_soft, shard_id, success=True, bypassed=bypassed
             )
@@ -6841,7 +6848,8 @@ class Repository:
         A debit for a shard N>0 that a collapse has closed or deleted is
         written to shard 0 instead (:meth:`_collapse_root`, ADR-157, #859):
         the collapse's flip takes the shard's balance in there, so the debt is
-        kept. ``generation``
+        kept; for a closed stray the flip does not count, shard 0 is charged
+        as the drain would charge it. ``generation``
         (v0.19.0) is the bucket generation the debt was made in, which tells a
         collapsed shard from one that was swept or replaced; without it the
         generation of the first image is used, and a shard already gone with
@@ -6903,7 +6911,7 @@ class Repository:
                 # A collapse closed or deleted the shard (ADR-157): the flip
                 # takes its balance into shard 0, and the debit is written there.
                 current = await self._collapse_root(
-                    entity_id, resource, generation, gone=current is None
+                    entity_id, resource, generation, gone=current is None, owed=True
                 )
                 shard_id, fresh = 0, True
                 fill_key = (self._namespace_id, entity_id, resource, 0)
@@ -7426,7 +7434,8 @@ class Repository:
         still holds the debit. A return to a shard N>0 that the collapse has
         closed or deleted, or that a raise after the collapse created again,
         goes to shard 0 instead (:meth:`_collapse_root`, #859): the flip takes
-        the shard's balance, the debit in it, in there.
+        the shard's balance, the debit in it, in there. One for a closed stray
+        the flip does not count is dropped with the stray's balance.
         Returns whether it landed. Any other error is raised.
         """
         if not returns:
@@ -7468,14 +7477,16 @@ class Repository:
                     # A collapse closed or deleted the shard (ADR-157): the
                     # flip takes its balance into shard 0, where the return goes.
                     image = await self._collapse_root(
-                        entity_id, resource, generation, gone=image is None
+                        entity_id, resource, generation, gone=image is None, owed=False
                     )
                     shard_id = 0
                 elif _stamped_sgen(image) != generation:
                     # Another bucket's shard is at the key. When the debit's
                     # bucket was collapsed and raised again since, the debit
                     # went to shard 0 with the shard's balance.
-                    root = await self._collapse_root(entity_id, resource, generation, gone=True)
+                    root = await self._collapse_root(
+                        entity_id, resource, generation, gone=True, owed=False
+                    )
                     if root is not None:
                         image, shard_id = root, 0
             if image and generation is not None and _stamped_sgen(image) != generation:
@@ -7492,7 +7503,7 @@ class Repository:
         return False
 
     async def _collapse_root(
-        self, entity_id: str, resource: str, generation: int, *, gone: bool
+        self, entity_id: str, resource: str, generation: int, *, gone: bool, owed: bool
     ) -> dict[str, Any] | None:
         """Shard 0's item, when a write to a shard N>0 of ``generation`` belongs there.
 
@@ -7504,16 +7515,26 @@ class Repository:
         recording the collapse of ``generation`` qualifies (a shard swept or
         deleted otherwise has nothing to follow); for a closed one, also a
         shard 0 still at ``generation``, whose collapse has not flipped yet.
+
+        A closed shard of a generation before shard 0's own is a stray the
+        flip does not count: its balance is dropped with it, and the drain
+        charges shard 0 only what it owes. So a debit for one (``owed``) is
+        charged to shard 0, and a refund has nowhere to go.
         None when the write has nowhere to go.
         """
         root = await self._read_bucket_item(entity_id, resource, 0)
         if root is None:
             return None
-        if _follows_collapse(root, 0, generation):
-            return root
-        if not gone and _stamped_sgen(root) == generation:
-            return root
-        return None
+        if gone:
+            return root if _follows_collapse(root, 0, generation) else None
+        at = _stamped_sgen(root)
+        if at <= generation:
+            return root if at == generation else None
+        # Shard 0 has moved on. Its flip counted the closed shard only when it
+        # replaced that very generation; a shard 0 closed again is a later
+        # collapse, whose walk closed the shard as a stray.
+        counted = _follows_collapse(root, 0, generation) and not schema.collapse_fenced(root)
+        return root if counted or owed else None
 
     def _returns_against(
         self,
@@ -14539,10 +14560,12 @@ class Repository:
         if busy:
             # The last pass's transactions too: one that landed and was not
             # seen to (its reply lost, or another run got there) left its
-            # shards gone, and they are not still to drain.
+            # shards gone, or replaced by the current generation's own, and
+            # they are not still to drain.
             there = await self._read_slots(entity_id, resource, sorted(busy))
-            drained += len(busy - there.keys())
-            busy &= there.keys()
+            still = {shard for shard, image in there.items() if shard_lower.retired_by(image, sgen)}
+            drained += len(busy - still)
+            busy = still
         if pending and not busy:
             await self._finish_drain(client, root, sgen)
         await self._log_audit_event(
@@ -14719,8 +14742,9 @@ class Repository:
         consistent read shows all of them fenced. That read is what the flip
         folds: no request debits or credits a fenced shard. A sibling of an
         earlier generation is a stray: closed with the rest, never folded, and
-        removed by the drain. One of a later generation is not this bucket's
-        and is left alone.
+        removed by the drain. One of a later generation is not this bucket's:
+        the walk neither closes nor counts it. Only slots below the count are
+        walked; a stray at or above it is left to the drain.
 
         The flip must fit one expression, which is checked before the first
         write: found out after it, the bucket would stay closed for good.
