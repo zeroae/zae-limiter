@@ -3501,10 +3501,14 @@ class SyncRateLimiter:
             )
         if violations:
             try:
-                settle_rejected_siblings(self._repository, entries, now_ms)
+                settle_rejected_siblings(
+                    self._repository, entries, {v.entity_id for v in violations}, now_ms
+                )
             except RateLimitExceeded:
                 raise
             except Exception as exc:
+                if _access_denied_in(exc) is not None:
+                    raise
                 logger.warning(
                     "A rejected pass's shards on resource %r could not be checked: %r",
                     resource,

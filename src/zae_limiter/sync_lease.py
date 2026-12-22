@@ -3336,9 +3336,9 @@ def _check_sibling_generations(
 
 
 def settle_rejected_siblings(
-    repo: "SyncRepositoryProtocol", entries: list[LeaseEntry], now_ms: int
+    repo: "SyncRepositoryProtocol", entries: list[LeaseEntry], rejected: set[str], now_ms: int
 ) -> None:
-    """Settle a rejected pass's siblings against shard 0 before it answers (#863).
+    """Settle a rejected pass's short siblings against shard 0 before it answers (#863).
 
     A rejection is quoted from the balance the pass read, and a rejected pass
     never reaches the commit, where :func:`_check_sibling_generations` runs.
@@ -3347,11 +3347,29 @@ def settle_rejected_siblings(
     lost shard guard (the caller plans again) or the contended 429. Reads
     only for a sibling that disagrees with the generation known, or when none
     is known.
+
+    Only the buckets of the entities in ``rejected`` (those with an exceeded
+    status) are asked: a shard that did not reject the request changes
+    nothing about the answer. And one bucket that is short on a shard of its
+    own generation settles it: a real "no" outranks a shard that is not this
+    bucket's (#724), so a child out of its own allowance is not told to retry
+    in 0.1 s for as long as its parent has a stray shard.
     """
     groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
     for entry in entries:
-        groups.setdefault((entry.entity_id, entry.resource, entry._shard_id), []).append(entry)
-    _check_sibling_generations(repo, list(groups.items()), entries, now_ms)
+        if entry.entity_id in rejected:
+            groups.setdefault((entry.entity_id, entry.resource, entry._shard_id), []).append(entry)
+    lost: RateLimitExceeded | None = None
+    for group in groups.items():
+        try:
+            _check_sibling_generations(repo, [group], entries, now_ms)
+        except RateLimitExceeded as exc:
+            if lost is None or isinstance(exc, ShardGuardLostError):
+                lost = exc
+        else:
+            return
+    if lost is not None:
+        raise lost
 
 
 def read_off_another_generation(repo: "SyncRepositoryProtocol", entry: LeaseEntry) -> bool:

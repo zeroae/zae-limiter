@@ -4538,10 +4538,16 @@ class RateLimiter:
                 # A short sibling of another generation than shard 0's quotes
                 # a balance that is not this bucket's (#863): contended, or
                 # planned again, as its commit would have been.
-                await settle_rejected_siblings(self._repository, entries, now_ms)
+                await settle_rejected_siblings(
+                    self._repository, entries, {v.entity_id for v in violations}, now_ms
+                )
             except RateLimitExceeded:
                 raise
             except Exception as exc:
+                if _access_denied_in(exc) is not None:
+                    # A missing permission does not heal: acquire() refuses
+                    # it under every mode (#751).
+                    raise
                 # The rejection stands: a backend error here would let
                 # on_unavailable=ALLOW admit a request that was rejected.
                 # Never the entity id: it is routinely an API key.

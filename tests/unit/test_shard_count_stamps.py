@@ -9,13 +9,17 @@ bucket that replaced it, and a sibling of another generation than shard 0's is
 left as it is.
 """
 
+from unittest.mock import patch
+
 import pytest
+from botocore.exceptions import ClientError
 
 from tests.fixtures.capacity import CapacityCounter, _counting_client
 from tests.fixtures.sharding import pinned_shard
 from tests.unit.test_fill_instant_fast_path import Clock
 from tests.unit.test_shard_raise import QUOTA, RESOURCE, T0, _item, _spend_on
 from zae_limiter import Limit, RateLimitExceeded
+from zae_limiter.exceptions import PermissionDenied
 
 PER_DAY = Limit.per_day("rpm", 1000)
 
@@ -199,6 +203,59 @@ async def test_a_short_sibling_of_another_generation_is_contended_and_not_writte
     assert exc.value.contended
     assert exc.value.retry_after_seconds < 1
     assert await _row(repo, 1) == before
+
+
+async def test_a_denied_check_of_a_rejected_pass_is_raised(limiter, short_sibling, monkeypatch):
+    """A missing permission does not heal (#751): the check's read of shard 0
+    was caught with every other error, and the pass answered an ordinary 429."""
+    repo = short_sibling
+    await _put(repo, 1, sgen=T0 + 1)
+
+    async def denied(entity_id, resource):
+        raise ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "no GetItem"}}, "GetItem"
+        )
+
+    monkeypatch.setattr(repo, "_read_shard_0_stamp", denied)
+    with pytest.raises(PermissionDenied):
+        await _spend_on(limiter, "e1", 1, rpm=1)
+
+
+@pytest.mark.parametrize("other", [T0, T0 + 1], ids=["its-own", "another"])
+async def test_a_real_rejection_outranks_a_parent_shard_of_another_generation(
+    limiter, clock, other
+):
+    """A child out of its own allowance is rejected for the day, whatever its
+    parent's shard is: checking every shard the pass read answered "busy,
+    retry in 0.1 s" for as long as the parent's stray shard existed."""
+    repo = limiter._repository
+    await limiter.create_entity("parent")
+    await limiter.create_entity("child", parent_id="parent", cascade=True)
+    await repo.set_limits("parent", [PER_DAY], resource=RESOURCE)
+    await repo.set_limits("child", [Limit.per_day("rpm", 5)], resource=RESOURCE)
+    await _spend_on(limiter, "parent", 0, rpm=1)
+    assert await repo.raise_shards("parent", RESOURCE, 1) == 2
+    await _spend_on(limiter, "parent", 1, rpm=1)
+    async with limiter.acquire("child", RESOURCE, {"rpm": 5}):
+        pass
+    row = await _item(repo, "parent", 1)
+    row["sgen"] = {"N": str(other)}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=row)
+    limiter._speculative_writes = False
+    drawn = repo.select_shard
+
+    def parent_on_shard_1(entity_id, resource, *args, **kwargs):
+        shard, count = drawn(entity_id, resource, *args, **kwargs)
+        return (1, count) if entity_id == "parent" else (shard, count)
+
+    with patch.object(repo, "select_shard", parent_on_shard_1):
+        with pytest.raises(RateLimitExceeded) as exc:
+            async with limiter.acquire("child", RESOURCE, {"rpm": 1}):
+                pass
+    assert not exc.value.contended
+    assert exc.value.retry_after_seconds > 60
+    assert [status.entity_id for status in exc.value.violations] == ["child"]
 
 
 @pytest.mark.parametrize("other", [T0, T0 + 1], ids=["its-own", "another"])
