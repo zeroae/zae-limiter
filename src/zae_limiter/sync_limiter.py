@@ -1383,9 +1383,20 @@ class SyncRateLimiter:
             SpeculativeFailureReason.WCU_EXHAUSTED,
             SpeculativeFailureReason.BOTH_EXHAUSTED,
         ):
-            parent_shard, parent_shard_count = self._shard_after_wcu_exhaustion(
-                parent_id, resource, parent_result, now_ms
-            )
+            try:
+                parent_shard, parent_shard_count = self._shard_after_wcu_exhaustion(
+                    parent_id, resource, parent_result, now_ms
+                )
+            except Exception:
+                self._compensate_child(
+                    entity_id,
+                    resource,
+                    consume,
+                    result.shard_id,
+                    result.buckets,
+                    bypassed=result.bypassed,
+                )
+                raise
             if parent_shard != parent_result.shard_id:
                 self._compensate_child(
                     entity_id,

@@ -260,10 +260,16 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     deadline) on every shard, then one transaction re-expressing each shard at
     the new count and creating the shard it splits off holding its balance above
     the new share (`zae_limiter.shard_raise.plan_raise` builds it from the items
-    read). It returns the count now cached. Every write that moves a fill
-    instant, `xi` or the shard count must refuse a live marker
-    (`schema.raise_guard`). It is optional: on a backend without it the limiter
-    calls `bump_shard_count`, as for a quota-only bucket.
+    read). It returns the count now cached: the old count when the
+    transaction lost a race (a lost condition or a conflict), or when a
+    marker write or the transaction was throttled. Any other failure, such
+    as a cancellation with a `ValidationError` reason or with no reason, is
+    raised once the markers are removed (#860), and the limiter treats it as
+    a backend error. The removal is best effort: a marker that cannot be
+    removed, or one left by a connection error, lapses at its deadline. Every
+    write that moves a fill instant, `xi` or the shard count must refuse a
+    live marker (`schema.raise_guard`). It is optional: on a backend without
+    it the limiter calls `bump_shard_count`, as for a quota-only bucket.
 
 !!! note "New in v0.19.0: writes check the bucket generation (ADR-157, #858)"
     A bucket item carries the generation `sgen` it belongs to (an item with

@@ -1758,9 +1758,22 @@ class RateLimiter:
             SpeculativeFailureReason.WCU_EXHAUSTED,
             SpeculativeFailureReason.BOTH_EXHAUSTED,
         ):
-            parent_shard, parent_shard_count = await self._shard_after_wcu_exhaustion(
-                parent_id, resource, parent_result, now_ms
-            )
+            try:
+                parent_shard, parent_shard_count = await self._shard_after_wcu_exhaustion(
+                    parent_id, resource, parent_result, now_ms
+                )
+            except Exception:
+                # The raise or doubling failed with the child already debited
+                # (#865): give its tokens back before the error propagates.
+                await self._compensate_child(
+                    entity_id,
+                    resource,
+                    consume,
+                    result.shard_id,
+                    result.buckets,
+                    bypassed=result.bypassed,
+                )
+                raise
             if parent_shard != parent_result.shard_id:
                 # The doubling drew from range(old_count, new_count), so this
                 # shard does not exist yet: a parent-only attempt could only
