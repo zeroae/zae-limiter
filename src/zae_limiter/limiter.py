@@ -84,7 +84,7 @@ from .models import (
     validate_resource,
 )
 from .repository import Repository, _access_denied_in, _error_chain
-from .repository_protocol import SpeculativeFailureReason
+from .repository_protocol import QuotaPlanLostError, SpeculativeFailureReason
 from .schedule import (
     effective_params,
     next_boundary,
@@ -4083,18 +4083,21 @@ class RateLimiter:
                     else (plan_count, {}, [])
                 )
             except Exception as exc:
-                if not _is_transaction_conflict(exc):
+                lost = exc if isinstance(exc, QuotaPlanLostError) else None
+                if lost is None and not _is_transaction_conflict(exc):
                     raise
                 # The grant-size freeze on a lagging sibling kept conflicting
-                # (#729): the table is busy, nothing was debited. A short 429,
-                # never `on_unavailable`, which under ALLOW admits unlimited.
-                # A real violation already found (the child's, when this is
-                # the parent) outranks "busy": its wait is the true one, and a
-                # 0.1 s retry would only re-pay this planning at 10 Hz. Stop
-                # here and let the ordinary rejection below report it.
+                # (#729), or the bucket kept changing generation while the
+                # plan read it (#880): the table is busy, nothing was debited.
+                # A short 429, never `on_unavailable`, which under ALLOW
+                # admits unlimited. A real violation already found (the
+                # child's, when this is the parent) outranks "busy": its wait
+                # is the true one, and a 0.1 s retry would only re-pay this
+                # planning at 10 Hz. Stop here and let the ordinary rejection
+                # below report it.
                 if any(status.exceeded for status in statuses):
                     break
-                raise self._planning_contention(
+                contention = self._planning_contention(
                     eid,
                     resource,
                     entity_limits[eid],
@@ -4103,7 +4106,14 @@ class RateLimiter:
                     now_ms,
                     statuses,
                     plan_count,
-                ) from exc
+                )
+                if lost is not None and not lost.contended:
+                    # Planned at a count above the one shard 0 stores (#877:
+                    # a collapse this process had not seen). The cache now
+                    # holds shard 0's answer: a lost shard guard, so the pass
+                    # is planned again on a shard drawn from it.
+                    raise ShardGuardLostError(contention.statuses, contended=True) from exc
+                raise contention from exc
             if disable_moves:
                 # Only a slot whose donor held tokens to move: one whose donor
                 # was already empty gets 0 because the quota is spent, and its

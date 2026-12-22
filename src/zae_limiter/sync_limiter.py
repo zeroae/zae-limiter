@@ -92,7 +92,7 @@ from .sync_lease import (
     write_credit,
 )
 from .sync_repository import SyncRepository, _access_denied_in, _error_chain
-from .sync_repository_protocol import SpeculativeFailureReason
+from .sync_repository_protocol import QuotaPlanLostError, SpeculativeFailureReason
 
 _UNSET: Any = object()
 logger = logging.getLogger(__name__)
@@ -3242,11 +3242,12 @@ class SyncRateLimiter:
                     else (plan_count, {}, [])
                 )
             except Exception as exc:
-                if not _is_transaction_conflict(exc):
+                lost = exc if isinstance(exc, QuotaPlanLostError) else None
+                if lost is None and (not _is_transaction_conflict(exc)):
                     raise
                 if any(status.exceeded for status in statuses):
                     break
-                raise self._planning_contention(
+                contention = self._planning_contention(
                     eid,
                     resource,
                     entity_limits[eid],
@@ -3255,7 +3256,10 @@ class SyncRateLimiter:
                     now_ms,
                     statuses,
                     plan_count,
-                ) from exc
+                )
+                if lost is not None and (not lost.contended):
+                    raise ShardGuardLostError(contention.statuses, contended=True) from exc
+                raise contention from exc
             if disable_moves:
                 zeroed |= {
                     (eid, name)

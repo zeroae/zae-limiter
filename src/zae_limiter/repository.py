@@ -12,7 +12,7 @@ from binascii import crc32
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from aiobotocore.session import AioSession, get_session
@@ -88,7 +88,12 @@ from .repository_protocol import (
 from .repository_protocol import (
     PRESERVE_DISABLED as _PRESERVE_DISABLED,
 )
-from .repository_protocol import FillInstantWrite, SpeculativeFailureReason, SpeculativeResult
+from .repository_protocol import (
+    FillInstantWrite,
+    QuotaPlanLostError,
+    SpeculativeFailureReason,
+    SpeculativeResult,
+)
 
 if TYPE_CHECKING:
     from .repository_builder import RepositoryBuilder
@@ -514,6 +519,13 @@ _RETURN_ATTEMPTS = 4
 _SPLIT_RETURN_ATTEMPTS = 8
 _SPLIT_RETURN_SHARDS = 100
 
+# How many times a quota shard is planned (ADR-145) before the acquire is told
+# the bucket is busy: a plan is made again when the bucket's generation moved
+# while its shards were read strongly consistently, or while its count raise
+# was written (#880). One change converges on the second plan; a bucket
+# replaced during every plan must not be chased without end.
+_QUOTA_PLAN_ATTEMPTS = 3
+
 # A collapse (ADR-157): how many times its close and walk, or a drain
 # transaction's action on shard 0, may lose a condition and be planned again
 # from a fresh read; how many rounds the walk reads the shards for one it has
@@ -765,6 +777,25 @@ def _credit_period_terms(
                 values[f":bq{code}{i}"] = {"N": str(number)}
                 terms.append(f"{alias} = :bq{code}{i}")
     return terms
+
+
+@dataclass(frozen=True)
+class _QuotaShardPlan:
+    """What one view of a bucket's shards gives a quota shard (ADR-145)."""
+
+    count: int
+    grants: dict[str, QuotaGrant]
+    debits: list[QuotaDonorDebit]
+    # The siblings planned from, by shard: the recipient and every sibling
+    # N>0 of another generation left out.
+    stored: dict[int, dict[str, Any]]
+    counts: dict[int, int]
+    sizes: dict[int, list[tuple[str, int]]]
+
+    @property
+    def fresh(self) -> bool:
+        """Whether any quota is granted a fresh share: allowance nobody moved."""
+        return any(grant.donor_shard is None for grant in self.grants.values())
 
 
 class Repository:
@@ -12212,94 +12243,210 @@ class Repository:
     ) -> tuple[int, dict[str, QuotaGrant], list[QuotaDonorDebit]]:
         """Plan the grant of every quota in ``limits`` for shard ``shard_id`` (ADR-145).
 
-        Reads the siblings once — one GSI3 KEYS_ONLY query + one
-        ``BatchGetItem``, the #587 reclaim's cost — and decides per quota, with
-        the pure ``models.plan_quota_grant``: a **move** off the current-period
-        sibling covering this slot, or a fresh grant when none covers it.
+        Decides per quota, with the pure ``models.plan_quota_grant``: a
+        **move** off the current-period sibling covering this slot, or a fresh
+        grant when none covers it. The count is the largest of ``shard_count``
+        and every sibling's stored count, and each quota's share is its
+        schedule-effective capacity at ``now_ms`` over that count. Writes
+        nothing but the count raise below: the returned debits ride in the
+        acquire's own transaction (I5), built by
+        :meth:`build_quota_donor_debits`.
 
-        The count is the largest of ``shard_count`` and every sibling's stored
-        count, and each quota's share is its schedule-effective capacity at
-        ``now_ms`` over that count. Before a fresh grant, a sibling still below
-        that count has it raised (design §8 R5) — a write only when a lag is
-        seen — and a legacy (no ``gc``) quota on it has its grant size frozen
-        at the count read, which is also the ``grant_count`` every planned
-        debit expects, so the move and the freeze agree. Writes nothing else:
-        the returned debits ride in the acquire's own transaction (I5), built
-        by :meth:`build_quota_donor_debits`.
+        **A move is planned from any view; a fresh grant only from a settled
+        one.** The siblings are first read as the index lists them, eventually
+        consistent (one GSI3 KEYS_ONLY query + one ``BatchGetItem``). A move
+        planned from that view is safe whatever it missed: the donor's debit
+        is pinned on the grant, balance, period and generation read, and it
+        only moves tokens. A fresh grant creates allowance, and a view that
+        missed a live donor (a shard the index has not listed yet, an image a
+        replica has not got, or one from before a reset) would grant a share
+        twice (#878). So before any fresh grant, and whenever the images and
+        the generation this process knows do not all agree, the bucket is
+        read again **strongly consistent, by key**: every shard the index
+        listed and every slot below the count, shard 0 included (1 RCU per
+        slot, absent ones too), and the plan is made from that read alone.
 
-        A sibling N>0 of another bucket generation than shard 0's is left out
-        of the plan (ADR-157, #858): it neither covers a slot nor donates.
-        When the images read and the generation this process knows do not all
-        agree, no image is trusted: every shard the index listed, and shard 0,
-        is read again strongly consistent (1 RCU per 4 KB of each, only then),
-        and shard 0's answer becomes the generation this process knows, unless
-        it learned another while that read was in flight. The generation known
-        when this returns is the one the siblings were kept or left out by.
+        **Shard 0 owns the count and the generation** (ADR-157). Its settled
+        answer goes into the cache by :meth:`_settle_bucket_generation`. A
+        sibling N>0 of another generation than the one then known is left out
+        of the plan: it neither covers a slot nor donates (#858). A plan whose
+        count is above the one shard 0 stores is not made:
+        ``QuotaPlanLostError``, and the caller plans again from the cache,
+        which now holds shard 0's answer (#877: a process holding the count
+        from before a collapse). Before a fresh grant, a sibling N>0 still
+        below the count has it raised (design §8 R5), with a legacy (no
+        ``gc``) quota's grant size frozen at the count read. Shard 0 is never
+        raised here.
+
+        **The generation known when this returns is the one the plan was made
+        on.** When it moved while the settled read or the count raise was in
+        flight (another task learned a collapse, or a bucket re-created),
+        that read describes a bucket this process no longer believes in, so
+        the plan is made again, up to ``_QUOTA_PLAN_ATTEMPTS`` times, then
+        ``QuotaPlanLostError(contended=True)`` (#880).
 
         Returns:
             ``(count, {quota_name: QuotaGrant}, debits)``. Grants and debits
             are empty when ``limits`` holds no quota or ``shard_count <= 1``
             (no sibling to read); a quota absent from the grants takes its full
             share.
+
+        Raises:
+            QuotaPlanLostError: The plan cannot be made on the bucket as it
+                stands; nothing was debited.
         """
         quotas = [limit for limit in limits if limit.is_quota]
         if not quotas or shard_count <= 1:
             return shard_count, {}, []
-        # A sibling N>0 of another generation than shard 0's is an orphan, or a
-        # bucket that replaced a sibling: it holds another bucket's tokens
-        # (ADR-157, #858). The read below is eventually consistent, so an
-        # image of another generation may also be a live shard's, served late
-        # (or this process may know a generation shard 0 no longer carries: a
-        # bucket re-created at a lower one). Images and cache that do not all
-        # agree settle nothing, so each key is asked again, strongly
-        # consistent, and only what still disagrees with shard 0 is dropped.
-        generation_key = (self._namespace_id, entity_id, resource)
+        for _attempt in range(_QUOTA_PLAN_ATTEMPTS):
+            plan = await self._plan_quota_shard_once(
+                entity_id, resource, quotas, shard_id, shard_count, now_ms
+            )
+            if plan is not None:
+                return plan
+        raise QuotaPlanLostError(contended=True)
+
+    async def _plan_quota_shard_once(
+        self,
+        entity_id: str,
+        resource: str,
+        quotas: Sequence[Limit],
+        shard_id: int,
+        shard_count: int,
+        now_ms: int,
+    ) -> tuple[int, dict[str, QuotaGrant], list[QuotaDonorDebit]] | None:
+        """One attempt of :meth:`plan_quota_shard`; None when it must be made again."""
+        key = (self._namespace_id, entity_id, resource)
+        head_pk = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
         pks = await self._discover_entity_bucket_pks(entity_id, resource)
         items = await self._bucket_items(entity_id, pks)
-        known = self._bucket_generations.get(generation_key)
+        known = self._bucket_generations.get(key)
         generations = {_stamped_sgen(item) for item in items}
         if known is not None:
             generations.add(known)
-        if len(generations) > 1:
-            # Every shard the index listed, also one the first read did not
-            # return, and shard 0: 1 RCU per 4 KB of each.
-            head = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
-            items = await self._bucket_items(entity_id, sorted({*pks, head}), consistent_read=True)
+        # Images and cache that do not all agree settle nothing: an image of
+        # another generation may be an orphan's, a live shard's served late,
+        # or this process's own stale belief.
+        if len(generations) == 1:
+            head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+            if head is not None:
+                # Learned from like every image of shard 0: the count only
+                # grows, so a replica serving an older image narrows nothing.
+                self._learn_shard_count(
+                    entity_id, resource, self._stored_shard_count(head), sgen=_stamped_sgen(head)
+                )
+            plan = self._plan_quota_grants(
+                items, quotas, shard_id, shard_count, self._bucket_generations.get(key), now_ms
+            )
+            if not plan.fresh and (head is None or plan.count <= self._stored_shard_count(head)):
+                return plan.count, plan.grants, plan.debits
+        asked = self._bucket_generations.get(key)
+        items = await self._settled_quota_shards(entity_id, resource, pks, shard_count)
+        if self._bucket_generations.get(key) != asked:
+            # Another task learned a generation while the read was in flight
+            # (#880): the answer may describe the bucket before a collapse or
+            # a re-creation. Planned from, with the newer generation recorded
+            # as the plan's, it granted a share beside a live donor.
+            return None
+        head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+        if head is not None:
+            self._settle_bucket_generation(
+                entity_id, resource, asked, (self._stored_shard_count(head), _stamped_sgen(head))
+            )
+        # No shard 0 (swept): the generation known stands.
+        generation = self._bucket_generations.get(key)
+        plan = self._plan_quota_grants(items, quotas, shard_id, shard_count, generation, now_ms)
+        if head is not None and plan.count > self._stored_shard_count(head):
+            # The caller's count, or a sibling's, is above the one shard 0
+            # stores (#877): a count from before a collapse. Raising shard 0
+            # to it undid the collapse and granted a share nobody was owed.
+            raise QuotaPlanLostError()
+        if plan.fresh:
+            # Shard 0 holds the count already, or does not exist.
+            lagging = sorted(
+                sid for sid, count in plan.counts.items() if sid and count < plan.count
+            )
+            planned = {limit.name for limit in quotas}
+            sizes = {sid: list(plan.sizes.get(sid, [])) for sid in lagging}
+            for sid in lagging:
+                # Every legacy quota the sibling carries is frozen, not only
+                # the planned ones: an unfrozen one would read as granted at
+                # the raised count, and a later plan would mint a slot it
+                # still holds tokens for (design §9).
+                sizes[sid].extend(self._legacy_quota_sizes(sid, plan.stored[sid], planned, now_ms))
+            if lagging:
+                await self._freeze_and_raise_shard_counts(
+                    entity_id, resource, [(sid, sizes[sid]) for sid in lagging], plan.count
+                )
+                if self._bucket_generations.get(key) != generation:
+                    # Another generation was learned while the raise was being
+                    # written: the plan is made again, on that one.
+                    return None
+        return plan.count, plan.grants, plan.debits
+
+    async def _settled_quota_shards(
+        self, entity_id: str, resource: str, pks: Sequence[str], shard_count: int
+    ) -> list[dict[str, Any]]:
+        """Every shard a quota plan could draw on, strongly consistent, by key.
+
+        The shards the index listed, and every slot below the larger of the
+        caller's count and the one shard 0 stores (the highest stored count
+        when shard 0 does not exist): the index is eventually consistent, so
+        a live donor may not be listed yet (#878). 1 RCU per 4 KB of each
+        item, and 1 RCU per slot that does not exist.
+        """
+        head_pk = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
+        wanted = {
+            *pks,
+            *[
+                schema.pk_bucket(self._namespace_id, entity_id, resource, slot)
+                for slot in range(shard_count)
+            ],
+        }
+        asked: set[str] = set()
+        items: list[dict[str, Any]] = []
+        while wanted - asked:
+            batch = sorted(wanted - asked)
+            asked.update(batch)
+            items.extend(await self._bucket_items(entity_id, batch, consistent_read=True))
+            head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+            # Shard 0 owns the count (ADR-157): an orphan storing a higher one
+            # must not widen the read.
+            top = (
+                self._stored_shard_count(head)
+                if head is not None
+                else max((self._stored_shard_count(item) for item in items), default=1)
+            )
+            wanted.update(
+                schema.pk_bucket(self._namespace_id, entity_id, resource, slot)
+                for slot in range(top)
+            )
+        return items
+
+    def _plan_quota_grants(
+        self,
+        items: Sequence[dict[str, Any]],
+        quotas: Sequence[Limit],
+        shard_id: int,
+        shard_count: int,
+        generation: int | None,
+        now_ms: int,
+    ) -> "_QuotaShardPlan":
+        """The grants ``items`` give shard ``shard_id`` (ADR-145); pure, nothing is read.
+
+        ``generation`` is the bucket generation known, or None when none is:
+        a sibling N>0 carrying another is left out (ADR-157, #858). Shard 0
+        says which generation the bucket is in, so it is never left out.
+        """
         stored: dict[int, dict[str, Any]] = {}
-        shard_0: dict[str, Any] | None = None
         for item in items:
             sibling_id = schema.parse_bucket_pk(item["PK"]["S"])[3]
-            if sibling_id == 0:
-                shard_0 = item
-            if sibling_id != shard_id:
+            if sibling_id == shard_id:
+                continue
+            if sibling_id == 0 or generation is None or _stamped_sgen(item) == generation:
                 stored[sibling_id] = item
-        if shard_0 is not None:
-            # Shard 0 says which generation the bucket is in, the recipient's
-            # own image included. One older than the generation this process
-            # knew can only be the settled read's, and then what it knew is
-            # wrong: unless it learned another while that read was in flight,
-            # when the answer is the one that is out of date (a collapse).
-            # Any other image is learned from like every image of shard 0, so
-            # a shard 0 that lags its siblings' count does not narrow the draw
-            # (#439).
-            stamped = _stamped_sgen(shard_0)
-            stamped_count = self._stored_shard_count(shard_0)
-            unmoved = self._bucket_generations.get(generation_key) == known
-            if known is not None and stamped < known and unmoved:
-                self._adopt_bucket_generation(entity_id, resource, stamped_count, stamped)
-            else:
-                self._learn_shard_count(entity_id, resource, stamped_count, sgen=stamped)
-        # No shard 0 (swept, or not listed yet): the generation known stands.
-        generation = self._bucket_generations.get(generation_key)
-        if generation is not None:
-            stored = {
-                sid: item
-                for sid, item in stored.items()
-                if sid == 0 or _stamped_sgen(item) == generation
-            }
         counts = {sid: self._stored_shard_count(item) for sid, item in stored.items()}
         count = max([shard_count, *counts.values()])
-
         grants: dict[str, QuotaGrant] = {}
         debits: list[QuotaDonorDebit] = []
         # The grant size each sibling is read at, per quota it carries — the
@@ -12341,33 +12488,7 @@ class Repository:
                         now_ms,
                     )
                 )
-
-        if any(grant.donor_shard is None for grant in grants.values()):
-            lagging = sorted(sid for sid, stored_count in counts.items() if stored_count < count)
-            planned = {limit.name for limit in quotas}
-            for sid in lagging:
-                # Every legacy quota the sibling carries is frozen, not only
-                # the planned ones: an unfrozen one would read as granted at
-                # the raised count, and a later plan would mint a slot it
-                # still holds tokens for (design §9).
-                sizes.setdefault(sid, []).extend(
-                    self._legacy_quota_sizes(sid, stored[sid], planned, now_ms)
-                )
-            if lagging:
-                await self._freeze_and_raise_shard_counts(
-                    entity_id,
-                    resource,
-                    [(sid, sizes.get(sid, [])) for sid in lagging],
-                    count,
-                )
-                if self._bucket_generations.get(generation_key) != generation:
-                    # Another generation was learned while the raise was being
-                    # written: the plan is made again, on that one, so the
-                    # generation known when this returns is the plan's.
-                    return await self.plan_quota_shard(
-                        entity_id, resource, limits, shard_id, shard_count, now_ms
-                    )
-        return count, grants, debits
+        return _QuotaShardPlan(count, grants, debits, stored, counts, sizes)
 
     async def _freeze_and_raise_shard_counts(
         self,

@@ -68,6 +68,31 @@ class SpeculativeFailureReason(Enum):
     UNDECIDED = "undecided"
 
 
+class QuotaPlanLostError(Exception):
+    """A quota shard could not be planned on the bucket as it stands (internal, ADR-157).
+
+    Raised by ``plan_quota_shard`` before anything is debited. Not exported:
+    the limiter turns it into a rejection that only under-admits.
+
+    ``contended`` False: the plan was asked at a count above the one shard 0
+    stores, read strongly consistently (a collapse the caller had not seen).
+    Shard 0 owns the count, so the plan is never made and shard 0 is never
+    raised (#877); the cache holds shard 0's answer and the acquire plans
+    again from it, as for a lost shard guard.
+
+    ``contended`` True: the bucket's generation kept changing while its
+    shards were being read (#880). The caller answers the contended 429.
+    """
+
+    def __init__(self, *, contended: bool = False) -> None:
+        super().__init__(
+            "quota plan lost: the bucket kept changing"
+            if contended
+            else "quota plan lost: shard 0 stores a lower count"
+        )
+        self.contended = contended
+
+
 @dataclass(frozen=True)
 class FillInstantWrite:
     """One dripping limit's fill instant on the slow path's rf-locked write (#818).

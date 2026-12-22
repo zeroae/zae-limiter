@@ -29,6 +29,7 @@ from zae_limiter.models import (
     QuotaDonorDebit,
     QuotaGrant,
 )
+from zae_limiter.repository_protocol import QuotaPlanLostError
 
 QUOTA_CRON = "0 0 * * *"
 
@@ -284,6 +285,7 @@ class TestPlanQuotaShard:
     async def test_split_plans_a_move_from_the_parent(self, limiter):
         now = freeze(limiter._repository)
         await seed_shard0(limiter, "e1", self.QUOTA, now, RESOURCE)  # 1000 held, count 1
+        assert await limiter._repository.bump_shard_count("e1", RESOURCE, 1) == 2
         count, grants, debits = await limiter._repository.plan_quota_shard(
             "e1", RESOURCE, [self.QUOTA], shard_id=1, shard_count=2, now_ms=now
         )
@@ -341,24 +343,24 @@ class TestPlanQuotaShard:
         assert (await _item(repo, "e1", 1))["shard_count"] == {"N": "4"}
         assert (await _item(repo, "e1", 0))["shard_count"] == {"N": "4"}
 
-    async def test_a_lagging_shard_zero_is_propagated_too(self, limiter):
-        """``_propagate_shard_count`` alone starts at shard 1; the planner names 0."""
+    async def test_a_lagging_shard_zero_is_never_raised(self, limiter):
+        """#877: shard 0 says which count a bucket is at, so a plan above the
+        count it stores is a lost shard guard and writes nothing. The planner
+        used to raise shard 0 to its own count, which undid a collapse."""
         repo = limiter._repository
         freeze(repo)
         await _write_shard(repo, "e1", self.QUOTA, 0, 500_000, grant_count=2, shard_count=2)
         await _write_shard(repo, "e1", self.QUOTA, 1, 250_000, grant_count=4, shard_count=4)
 
-        _count, grants, _debits = await repo.plan_quota_shard(
-            "e1", RESOURCE, [self.QUOTA], 3, 4, repo._now_ms()
-        )
-        # Slot 3: shard 0 at gc 2 covers {0, 2}; shard 1 at gc 4 covers {1}.
-        assert grants["rpd"].donor_shard is None
-        assert (await _item(repo, "e1", 0))["shard_count"] == {"N": "4"}
+        with pytest.raises(QuotaPlanLostError) as lost:
+            await repo.plan_quota_shard("e1", RESOURCE, [self.QUOTA], 3, 4, repo._now_ms())
+        assert not lost.value.contended
+        assert (await _item(repo, "e1", 0))["shard_count"] == {"N": "2"}
 
     async def test_a_move_does_not_propagate(self, limiter):
         repo = limiter._repository
         freeze(repo)
-        await _write_shard(repo, "e1", self.QUOTA, 0, 1_000_000, grant_count=1, shard_count=1)
+        await _write_shard(repo, "e1", self.QUOTA, 0, 1_000_000, grant_count=1, shard_count=2)
         with patch.object(repo, "_freeze_and_raise_shard_counts") as propagate:
             await repo.plan_quota_shard("e1", RESOURCE, [self.QUOTA], 1, 2, repo._now_ms())
         propagate.assert_not_called()
@@ -366,36 +368,36 @@ class TestPlanQuotaShard:
     async def test_raising_a_legacy_sibling_freezes_its_grant_size(self, limiter):
         """Review fix: raising a no-gc sibling's count must not shrink its coverage.
 
-        Legacy shard 0 at count 2 holding 500 covers {0, 2}. Planning shard 3
-        raises it to 4; it must keep covering slot 2, so shard 2 is a move off
+        Legacy shard 1 at count 2 holding 500 covers {1, 3}. Planning shard 2
+        raises it to 4; it must keep covering slot 3, so shard 3 is a move off
         it rather than a second 250 minted beside the 500 it still holds.
         """
         repo = limiter._repository
         freeze(repo)
-        await _write_shard(repo, "e1", self.QUOTA, 0, 500_000, shard_count=2)
-        await _write_shard(repo, "e1", self.QUOTA, 1, 250_000, grant_count=4, shard_count=4)
+        await _write_shard(repo, "e1", self.QUOTA, 0, 250_000, grant_count=4, shard_count=4)
+        await _write_shard(repo, "e1", self.QUOTA, 1, 500_000, shard_count=2)
 
         _count, grants, _debits = await repo.plan_quota_shard(
-            "e1", RESOURCE, [self.QUOTA], 3, 4, repo._now_ms()
-        )
-        assert grants["rpd"].donor_shard is None
-        shard0 = await _item(repo, "e1", 0)
-        assert shard0["shard_count"] == {"N": "4"}
-        assert shard0[self.GC] == {"N": "2"}
-
-        _count, grants, debits = await repo.plan_quota_shard(
             "e1", RESOURCE, [self.QUOTA], 2, 4, repo._now_ms()
         )
-        assert grants["rpd"] == QuotaGrant(donor_shard=0, tokens_milli=250_000, donor_grant_count=2)
+        assert grants["rpd"].donor_shard is None
+        shard1 = await _item(repo, "e1", 1)
+        assert shard1["shard_count"] == {"N": "4"}
+        assert shard1[self.GC] == {"N": "2"}
+
+        _count, grants, debits = await repo.plan_quota_shard(
+            "e1", RESOURCE, [self.QUOTA], 3, 4, repo._now_ms()
+        )
+        assert grants["rpd"] == QuotaGrant(donor_shard=1, tokens_milli=250_000, donor_grant_count=2)
         await repo.transact_write(repo.build_quota_donor_debits("e1", RESOURCE, debits))
-        assert await shard_balances(repo, "e1", "rpd", 1) == [250_000]
+        assert await shard_balances(repo, "e1", "rpd", 2) == [250_000, 250_000]
 
     async def test_raising_a_sibling_freezes_every_legacy_quota_it_carries(self, limiter):
         """Final review minor: the freeze covers every legacy quota on the
-        sibling, not only the ones being planned. Shard 0 (count 2, no gc)
+        sibling, not only the ones being planned. Shard 1 (count 2, no gc)
         carries ``rpd`` (500) and ``rpw`` (600 of 700, more than one share at
-        2, so R7 reads a count-1 grant); planning ``rpd`` alone for slot 3
-        raises shard 0 to 4 and freezes both. A dripping limit beside them is
+        2, so R7 reads a count-1 grant); planning ``rpd`` alone for slot 2
+        raises shard 1 to 4 and freezes both. A dripping limit beside them is
         never frozen."""
         repo = limiter._repository
         now = freeze(repo)
@@ -407,20 +409,20 @@ class TestPlanQuotaShard:
             state.tokens_milli = tokens
             state.grant_count = None
             states.append(state)
+        await _write_shard(repo, "e1", self.QUOTA, 0, 250_000, grant_count=4, shard_count=4)
         await repo.transact_write(
-            [repo.build_composite_create("e1", RESOURCE, states, now, shard_id=0, shard_count=2)]
+            [repo.build_composite_create("e1", RESOURCE, states, now, shard_id=1, shard_count=2)]
         )
-        await _write_shard(repo, "e1", self.QUOTA, 1, 250_000, grant_count=4, shard_count=4)
 
         _count, grants, _debits = await repo.plan_quota_shard(
-            "e1", RESOURCE, [self.QUOTA], 3, 4, now
+            "e1", RESOURCE, [self.QUOTA], 2, 4, now
         )
         assert grants["rpd"].donor_shard is None
-        shard0 = await _item(repo, "e1", 0)
-        assert shard0["shard_count"] == {"N": "4"}
-        assert shard0[self.GC] == {"N": "2"}
-        assert shard0[schema.bucket_attr("rpw", schema.BUCKET_FIELD_GC)] == {"N": "1"}
-        assert schema.bucket_attr("rpm", schema.BUCKET_FIELD_GC) not in shard0
+        shard1 = await _item(repo, "e1", 1)
+        assert shard1["shard_count"] == {"N": "4"}
+        assert shard1[self.GC] == {"N": "2"}
+        assert shard1[schema.bucket_attr("rpw", schema.BUCKET_FIELD_GC)] == {"N": "1"}
+        assert schema.bucket_attr("rpm", schema.BUCKET_FIELD_GC) not in shard1
 
     def test_legacy_quota_sizes_reads_the_stored_shape(self):
         from zae_limiter.repository import Repository
@@ -460,30 +462,31 @@ class TestPlanQuotaShard:
         assert Repository._legacy_quota_sizes(1, item, {"rpw", "ses"}, 0) == []
 
     async def test_a_move_off_a_legacy_donor_survives_a_fresh_grant_beside_it(self, limiter):
-        """Review fix: quota A moves off legacy shard 0 while quota B is fresh.
+        """Review fix: quota A moves off legacy shard 1 while quota B is fresh.
 
-        B's fresh grant raises shard 0's count before the debit is written; the
+        B's fresh grant raises shard 1's count before the debit is written; the
         debit must still pass, because the freeze stamps A's gc at the count
         the debit expects.
         """
         repo = limiter._repository
         freeze(repo)
         quota_b = Limit.quota("rpw", 700, cron="0 0 * * 1")
-        await _write_shard(repo, "e1", self.QUOTA, 0, 1_000_000, shard_count=1)
+        await _write_shard(repo, "e1", self.QUOTA, 0, 250_000, grant_count=4, shard_count=4)
+        await _write_shard(repo, "e1", self.QUOTA, 1, 500_000, shard_count=2)
 
         count, grants, debits = await repo.plan_quota_shard(
-            "e1", RESOURCE, [self.QUOTA, quota_b], 1, 2, repo._now_ms()
+            "e1", RESOURCE, [self.QUOTA, quota_b], 3, 4, repo._now_ms()
         )
-        assert count == 2
-        assert grants["rpd"].donor_shard == 0
-        assert grants["rpw"] == QuotaGrant(donor_shard=None, tokens_milli=350_000)
-        shard0 = await _item(repo, "e1", 0)
-        assert shard0["shard_count"] == {"N": "2"}
-        assert shard0[self.GC] == {"N": "1"}
-        assert schema.bucket_attr("rpw", schema.BUCKET_FIELD_GC) not in shard0
+        assert count == 4
+        assert grants["rpd"].donor_shard == 1
+        assert grants["rpw"] == QuotaGrant(donor_shard=None, tokens_milli=175_000)
+        shard1 = await _item(repo, "e1", 1)
+        assert shard1["shard_count"] == {"N": "4"}
+        assert shard1[self.GC] == {"N": "2"}
+        assert schema.bucket_attr("rpw", schema.BUCKET_FIELD_GC) not in shard1
 
         await repo.transact_write(repo.build_quota_donor_debits("e1", RESOURCE, debits))
-        assert await shard_balances(repo, "e1", "rpd", 1) == [500_000]
+        assert await shard_balances(repo, "e1", "rpd", 2) == [250_000, 250_000]
 
     async def test_a_sibling_already_raised_is_left_alone(self, limiter):
         repo = limiter._repository
@@ -513,26 +516,28 @@ class TestPlanQuotaShard:
         """A stored ``gc < 1`` must not become a modulus of zero."""
         repo = limiter._repository
         freeze(repo)
-        await _write_shard(repo, "e1", self.QUOTA, 0, 1_000_000, grant_count=0, shard_count=1)
+        await _write_shard(repo, "e1", self.QUOTA, 0, 250_000, grant_count=4, shard_count=4)
+        await _write_shard(repo, "e1", self.QUOTA, 1, 500_000, grant_count=0, shard_count=2)
         _count, grants, debits = await repo.plan_quota_shard(
-            "e1", RESOURCE, [self.QUOTA], 1, 2, repo._now_ms()
+            "e1", RESOURCE, [self.QUOTA], 3, 4, repo._now_ms()
         )
-        assert grants["rpd"] == QuotaGrant(donor_shard=0, tokens_milli=500_000, donor_grant_count=1)
-        assert [d.grant_count for d in debits] == [1]
+        assert grants["rpd"] == QuotaGrant(donor_shard=1, tokens_milli=250_000, donor_grant_count=2)
+        assert [d.grant_count for d in debits] == [2]
 
     async def test_a_session_donor_is_guarded_on_its_window_marker(self, limiter):
         repo = limiter._repository
         now = freeze(repo)
         session = Limit.quota("session", 1000, reset_after=timedelta(hours=5))
         await _write_shard(
-            repo, "e1", session, 0, 1_000_000, shard_count=1, window_start_ms=now - 1000
+            repo, "e1", session, 0, 1_000_000, shard_count=2, window_start_ms=now - 1000
         )
         _count, grants, debits = await repo.plan_quota_shard("e1", RESOURCE, [session], 1, 2, now)
         assert grants["session"].donor_shard == 0
-        # Written without `gc` (legacy shape), so the debit matches its stored count.
+        # Written without `gc` (legacy shape), so the debit matches its stored
+        # count; holding more than a share at 2, it reads as granted at 1 (R7).
         assert debits == [
             QuotaDonorDebit(
-                0, "session", 500_000, 1, None, now - 1000, legacy_shard_count=1, generation=0
+                0, "session", 500_000, 1, None, now - 1000, legacy_shard_count=2, generation=0
             )
         ]
 
@@ -568,40 +573,43 @@ class TestPlanQuotaShard:
 
     async def test_raising_a_legacy_sibling_freezes_its_inferred_grant_size(self, limiter):
         """R7 + R6: a fresh grant for another quota raises the lagging legacy
-        shard 0 to count 4; the raise stamps the grant size the planner
+        shard 1 to count 4; the raise stamps the grant size the planner
         inferred (1), not the stored count (2), and the move planned off it in
         the same pass still lands on the `gc = :gc` branch."""
         repo = limiter._repository
         freeze(repo)
         weekly = Limit.quota("rpw", 1000, cron="0 0 * * 1")
-        await _write_shard(repo, "e1", self.QUOTA, 0, 700_000, shard_count=2)
+        await _write_shard(repo, "e1", Limit.per_minute("rpm", 10), 0, 10_000, shard_count=4)
+        await _write_shard(repo, "e1", self.QUOTA, 1, 700_000, shard_count=2)
         _count, grants, debits = await repo.plan_quota_shard(
             "e1", RESOURCE, [self.QUOTA, weekly], 3, 4, repo._now_ms()
         )
-        assert grants["rpd"].donor_shard == 0 and grants["rpw"].donor_shard is None
-        item = await _item(repo, "e1", 0)
+        assert grants["rpd"].donor_shard == 1 and grants["rpw"].donor_shard is None
+        item = await _item(repo, "e1", 1)
         assert (item["shard_count"]["N"], item[self.GC]["N"]) == ("4", "1")
         await repo.transact_write(repo.build_quota_donor_debits("e1", RESOURCE, debits))
-        assert await shard_balances(repo, "e1", "rpd", 1) == [450_000]
+        assert (await _item(repo, "e1", 1))["b_rpd_tk"] == {"N": "450000"}
 
     async def test_legacy_donor_without_gc_can_donate(self, limiter):
         """Review focus 4: a v0.14 item (no gc) reads as gc = shard_count."""
         repo = limiter._repository
         freeze(repo)
-        await _write_shard(repo, "e1", self.QUOTA, 0, 1_000_000, shard_count=1)
-        assert self.GC not in await _item(repo, "e1", 0)
+        await _write_shard(repo, "e1", self.QUOTA, 0, 250_000, grant_count=4, shard_count=4)
+        await _write_shard(repo, "e1", self.QUOTA, 1, 500_000, shard_count=2)
+        assert self.GC not in await _item(repo, "e1", 1)
 
-        _count, _grants, debits = await repo.plan_quota_shard(
-            "e1", RESOURCE, [self.QUOTA], 1, 2, repo._now_ms()
+        _count, grants, debits = await repo.plan_quota_shard(
+            "e1", RESOURCE, [self.QUOTA], 3, 4, repo._now_ms()
         )
+        assert grants["rpd"].donor_shard == 1
         await repo.transact_write(repo.build_quota_donor_debits("e1", RESOURCE, debits))
-        assert await shard_balances(repo, "e1", "rpd", 1) == [500_000]
+        assert await shard_balances(repo, "e1", "rpd", 2) == [250_000, 250_000]
 
     async def test_a_donor_regranted_since_the_read_is_not_debited(self, limiter):
         """R3: the donor's grant count moved, so the planned debit must fail."""
         repo = limiter._repository
         freeze(repo)
-        await _write_shard(repo, "e1", self.QUOTA, 0, 1_000_000, grant_count=1, shard_count=1)
+        await _write_shard(repo, "e1", self.QUOTA, 0, 1_000_000, grant_count=1, shard_count=2)
         _count, _grants, debits = await repo.plan_quota_shard(
             "e1", RESOURCE, [self.QUOTA], 1, 2, repo._now_ms()
         )
