@@ -1409,7 +1409,7 @@ async def test_a_generation_learned_while_another_bucket_is_read_plans_again(rea
         await _check_sibling_generations(repo, groups, [a, b], T0)
 
 
-async def test_a_plan_on_the_generation_still_known_is_committed():
+async def test_a_plan_on_the_generation_still_known_passes_the_check():
     """The same commit with nothing learned meanwhile: the check passes."""
     from zae_limiter.lease import _check_sibling_generations
 
