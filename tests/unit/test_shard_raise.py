@@ -782,21 +782,6 @@ class TestTheClientRaiseGivesUp:
         assert await repo.raise_shards("e1", RESOURCE, 1) == 1
         assert await _item(repo, "e1", 1) is None
 
-    async def test_any_other_marker_error_propagates(self, limiter, clock) -> None:
-        from botocore.exceptions import ClientError
-
-        repo = limiter._repository
-        await repo.set_limits("e1", [RPM], resource=RESOURCE)
-        await _spend_on(limiter, "e1", 0, rpm=1)
-        error = ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
-
-        async def broken(client, **kwargs):
-            raise error
-
-        repo._update_item_retrying_conflict = broken
-        with pytest.raises(ClientError):
-            await repo.raise_shards("e1", RESOURCE, 1)
-
     async def test_an_empty_plan_removes_the_markers(self, limiter, clock) -> None:
         repo = limiter._repository
         await repo.set_limits("e1", [QUOTA], resource=RESOURCE)  # quota only: not raised here
@@ -916,10 +901,11 @@ async def _fail_the_marker_write(repo, monkeypatch, shard: int, error) -> list[d
     client = await repo._get_client()
     real = client.update_item
     target = _key(repo, "e1", shard)
+    marker = shard_raise.marker_write(0, 0)["UpdateExpression"]
     refused: list[dict[str, Any]] = []
 
     async def fail(**kwargs):
-        if kwargs["Key"] == target and kwargs.get("UpdateExpression") == "SET #rx = :rxd":
+        if kwargs["Key"] == target and kwargs.get("UpdateExpression") == marker:
             refused.append(kwargs)
             raise error
         return await real(**kwargs)
@@ -1069,12 +1055,17 @@ class TestACancelledRaiseIsNotAlwaysALostRace:
         _assert_one_throttle_warning(caplog)
         await _assert_left_at_two_shards(repo)
 
+    @pytest.mark.parametrize("beside_a_throttle", [False, True], ids=["alone", "beside-a-throttle"])
     async def test_a_failed_marker_write_raises_once_the_other_markers_are_removed(
-        self, two_shards, monkeypatch
+        self, two_shards, monkeypatch, beside_a_throttle
     ) -> None:
+        """A throttle is kept only when every marker write that failed was one."""
         from botocore.exceptions import ClientError
 
         repo = two_shards
+        if beside_a_throttle:
+            throttle = _call_error("ThrottlingException", "UpdateItem")
+            await _fail_the_marker_write(repo, monkeypatch, 0, throttle)
         broken = _call_error("InternalServerError", "UpdateItem")
         await _fail_the_marker_write(repo, monkeypatch, 1, broken)
         with pytest.raises(ClientError, match="InternalServerError"):
@@ -1136,6 +1127,7 @@ class TestAFailedParentRaiseRefundsTheChild:
                 pass
 
         assert len(refused) == 1  # the parent's raise, after the child's write had landed
+        assert "BUCKET#org#" in str(refused[0]["TransactItems"])
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [998_000]
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [998_000]
 
