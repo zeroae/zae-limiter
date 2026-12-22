@@ -3688,6 +3688,12 @@ class Repository:
             The shard count now cached.
         """
         count, generation = await self._read_shard_0_stamp(entity_id, resource) or (1, 0)
+        return self._adopt_bucket_generation(entity_id, resource, count, generation)
+
+    def _adopt_bucket_generation(
+        self, entity_id: str, resource: str, count: int, generation: int
+    ) -> int:
+        """Make a count and generation read strongly consistent off shard 0 the cached truth."""
         self._bucket_generations[(self._namespace_id, entity_id, resource)] = generation
         entry = self._entity_cache.get((self._namespace_id, entity_id))
         if entry is not None:
@@ -11266,6 +11272,26 @@ class Repository:
             )
         return items
 
+    async def _settled_bucket_items(
+        self, entity_id: str, resource: str, items: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """The same shard items, and shard 0, read again strongly consistent (ADR-157, #858).
+
+        For a read whose images do not agree on the bucket's generation: each
+        key is asked for the item it holds now, so an image a replica served
+        late is replaced by the live one and only a real orphan still
+        disagrees with shard 0. Cost: 1 RCU per key, shard 0's included.
+        """
+        pks = {item["PK"]["S"] for item in items}
+        pks.add(schema.pk_bucket(self._namespace_id, entity_id, resource, 0))
+        keys = [{"PK": {"S": pk}, "SK": {"S": schema.sk_state()}} for pk in sorted(pks)]
+        return await self._batch_get_all(
+            keys,
+            consistent_read=True,
+            context=f"quota shards for entity {entity_id!r}",
+            entity_id=entity_id,
+        )
+
     async def plan_quota_shard(
         self,
         entity_id: str,
@@ -11294,9 +11320,10 @@ class Repository:
 
         A sibling N>0 of another bucket generation than shard 0's is left out
         of the plan (ADR-157, #858): it neither covers a slot nor donates.
-        Shard 0's image, when read, teaches the generation first; when it
-        disagrees with the one this process knew, shard 0 is read again,
-        strongly consistent (+1 RCU, only then).
+        When the images read and the generation this process knows do not all
+        agree, no image is trusted: every shard read, and shard 0, is read
+        again strongly consistent (1 RCU each, only then), and shard 0's answer
+        becomes the generation this process knows.
 
         Returns:
             ``(count, {quota_name: QuotaGrant}, debits)``. Grants and debits
@@ -11307,34 +11334,42 @@ class Repository:
         quotas = [limit for limit in limits if limit.is_quota]
         if not quotas or shard_count <= 1:
             return shard_count, {}, []
+        # A sibling N>0 of another generation than shard 0's is an orphan, or a
+        # bucket that replaced a sibling: it holds another bucket's tokens
+        # (ADR-157, #858). The read below is eventually consistent, so an
+        # image of another generation may also be a live shard's, served late
+        # (or this process may know a generation shard 0 no longer carries: a
+        # bucket re-created at a lower one). Images and cache that do not all
+        # agree settle nothing, so each key is asked again, strongly
+        # consistent, and only what still disagrees with shard 0 is dropped.
+        generation_key = (self._namespace_id, entity_id, resource)
+        items = await self._entity_bucket_items(entity_id, resource)
+        views = {_stamped_sgen(item) for item in items}
+        if generation_key in self._bucket_generations:
+            views.add(self._bucket_generations[generation_key])
+        if len(views) > 1:
+            items = await self._settled_bucket_items(entity_id, resource, items)
         stored: dict[int, dict[str, Any]] = {}
         shard_0: dict[str, Any] | None = None
-        for item in await self._entity_bucket_items(entity_id, resource):
+        for item in items:
             sibling_id = schema.parse_bucket_pk(item["PK"]["S"])[3]
             if sibling_id == 0:
                 shard_0 = item
             if sibling_id != shard_id:
                 stored[sibling_id] = item
-        # A sibling N>0 of another generation than shard 0's is an orphan, or a
-        # bucket that replaced a sibling: it holds another bucket's tokens
-        # (ADR-157, #858). Shard 0 says which generation that is, so its image,
-        # the recipient's own included, is learned from first like any image
-        # of shard 0. When this process still knows another generation than
-        # the one read (a bucket re-created at a lower one, or an image older
-        # than a collapse), shard 0 is asked, strongly consistent (1 RCU), and
-        # the plan and the commit's sibling check agree on its answer. Shard 0
-        # itself is never dropped: a donor's debit is pinned on the generation
-        # read here.
-        generation_key = (self._namespace_id, entity_id, resource)
         if shard_0 is not None:
-            self._learn_shard_count(
-                entity_id,
-                resource,
-                self._stored_shard_count(shard_0),
-                sgen=_stamped_sgen(shard_0),
-            )
-            if self._bucket_generations.get(generation_key) != _stamped_sgen(shard_0):
-                await self.refresh_bucket_generation(entity_id, resource)
+            # Shard 0 says which generation the bucket is in, the recipient's
+            # own image included. One older than the generation known can only
+            # be the settled read's: what this process knew is wrong. Any
+            # other is learned from like every image of shard 0, so a shard 0
+            # that lags its siblings' count does not narrow the draw (#439).
+            stamped = _stamped_sgen(shard_0)
+            stamped_count = self._stored_shard_count(shard_0)
+            if stamped < self._bucket_generations.get(generation_key, stamped):
+                self._adopt_bucket_generation(entity_id, resource, stamped_count, stamped)
+            else:
+                self._learn_shard_count(entity_id, resource, stamped_count, sgen=stamped)
+        # No shard 0 (swept, or not listed yet): the generation known stands.
         generation = self._bucket_generations.get(generation_key)
         if generation is not None:
             stored = {

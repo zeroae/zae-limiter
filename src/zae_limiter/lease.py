@@ -633,6 +633,9 @@ class SeedNotAppliedError(RateLimitExceeded):
     request was not short of anything, it lost two writes in a row to other
     writers, so a second loss stands as "retry shortly" — never a rejection on
     a soft limit's own balance (ADR-151 decision 1).
+
+    Also raised for a create that lost its race twice (#858): no debit failed,
+    so the item that won is planned against from a fresh read.
     """
 
     def __init__(self, statuses: list[LimitStatus]) -> None:
@@ -2128,14 +2131,16 @@ class Lease:
                             # retry (#858): its balance is another bucket's,
                             # and nothing was debited.
                             raise _contention_rejection(self.entries, now_ms) from retry_exc
-                        # A create that lost its race again failed no debit:
-                        # the winner's image, complete as it is, says nothing
-                        # was short, so the acquire re-plans like one whose
-                        # seed did not land.
-                        if (
-                            lost_put
-                            or _still_unseeded(retry_unseeded, images, bool(retry_maybe_missing))
-                        ) and not _genuinely_short(retry_groups, images, now_ms):
+                        # A create that lost its race again failed no debit,
+                        # and its winner's image is the only one there is: a
+                        # rejection built from it would report every other
+                        # item from memory, as exceeded. The acquire re-plans
+                        # like one whose seed did not land; a real shortfall
+                        # is then rejected from a fresh read.
+                        if lost_put or (
+                            _still_unseeded(retry_unseeded, images, bool(retry_maybe_missing))
+                            and not _genuinely_short(retry_groups, images, now_ms)
+                        ):
                             raise SeedNotAppliedError(
                                 _contention_rejection(self.entries, now_ms).statuses
                             ) from retry_exc
@@ -3707,11 +3712,13 @@ async def _check_sibling_generations(
 
     Only shard 0 says which generation a bucket is in. A sibling (shard N>0)
     read before this process asked shard 0 at all costs one strongly
-    consistent read of it, and one read at another generation than shard 0's
-    costs one more: shard 0 no longer counting the shard is a lost shard
-    guard (the caller re-plans), and one that still disagrees is contention.
-    Nothing is written in either case. A repository without
-    ``_bucket_generations`` checks nothing.
+    consistent read of it, and one read at another generation than the one
+    this process knows costs one more. When that read shows shard 0 no longer
+    counts the shard, or carries another generation than this pass was
+    planned on (a quota plan filters its siblings on it), it is a lost shard
+    guard: the caller re-plans. A sibling that disagrees with a shard 0 that
+    did not move is contention. Nothing is written in either case. A
+    repository without ``_bucket_generations`` checks nothing.
     """
     known = getattr(repo, "_bucket_generations", None)
     if not isinstance(known, dict):
@@ -3724,13 +3731,13 @@ async def _check_sibling_generations(
             continue
         if key not in known:
             await checking.learn_bucket_generation(entity_id, resource)
-        if known.get(key) == generation:
+        planned = known.get(key)
+        if planned == generation:
             continue
         count = await checking.refresh_bucket_generation(entity_id, resource)
-        if count <= shard_id:
+        if count <= shard_id or known.get(key) != planned:
             raise _shard_guard_lost(entries, now_ms)
-        if known.get(key) != generation:
-            raise _contention_rejection(entries, now_ms)
+        raise _contention_rejection(entries, now_ms)
 
 
 def _pin_admission_generations(

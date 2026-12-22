@@ -56,9 +56,13 @@ client knows is not written and teaches the client nothing: the client reads sha
 sends the request to that shard if the two now agree, or to shard 0 if the bucket is down to
 one shard, and otherwise answers the contended 429. When that sibling was only a probe for
 another shard, the answer the first shard gave stands. A sibling of another generation
-neither covers a slot nor donates in an ADR-145 quota plan: the plan takes the generation
-from shard 0 as it read it, and reads shard 0 again, strongly consistent, when that is not
-the generation the client knew. The one sibling a generation is
+neither covers a slot nor donates in an ADR-145 quota plan. The plan's read of the shards is
+eventually consistent, so an image of another generation may be a live shard's, served late:
+when the images and the generation the client knows do not all agree, the plan reads each of
+those shards, and shard 0, again, strongly consistent, takes the generation from that answer
+of shard 0, and leaves out only a sibling that still disagrees. A commit whose own read of
+shard 0 then shows another generation than the one it was planned on is planned again. The
+one sibling a generation is
 learned from is the highest one found when shard 0 does not exist (the check before shard 0
 is created beside others): there is no shard 0 to ask, and the shard about to be created
 must join the siblings' generation. An item with no `sgen`, written before v0.19.0, counts as
@@ -108,8 +112,13 @@ generation 0.
   (under-admission of one refund).
 - A process that has not yet learned a bucket's generation pays one strongly consistent read
   of shard 0 (1 RCU, once per process and bucket) before its first write to a sibling.
-  A quota plan that reads shard 0 at another generation than the one known pays the same
-  read once more.
+  A quota plan whose images and known generation do not all agree reads each shard it
+  listed, and shard 0, once more, strongly consistent (1 RCU each, only then).
+- A quota plan made from images that are all stale and all agree (every replica behind a
+  delete and re-create) is caught only when it writes: a create by its shard-0 guard, a donor
+  by its pin, a seed by the commit's own read of shard 0 when the client knew another
+  generation. A client that knows no generation and lists no shard 0 can still seed from
+  such a plan: the exposure any eventually consistent sibling read already had.
 - Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
   the API/CLI parity rule.
 

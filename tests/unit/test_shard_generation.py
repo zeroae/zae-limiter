@@ -10,7 +10,7 @@ import pytest
 from tests.fixtures.balances import balance_milli
 from tests.fixtures.sharding import pinned_shard
 from tests.unit.test_fill_instant_fast_path import Clock
-from tests.unit.test_shard_raise import QUOTA, RESOURCE, RPM, T0, TPM, _item, _spend_on
+from tests.unit.test_shard_raise import QUOTA, RESOURCE, RPM, T0, TPM, _item, _key, _spend_on
 from zae_limiter import Limit, RateLimitExceeded
 
 
@@ -34,15 +34,57 @@ async def _replace(repo, shard: int, generation: int | None) -> dict:
     return row
 
 
-@pytest.fixture
-async def split(limiter, clock):
-    """``e1`` on two shards of one generation, both seen by this process."""
+async def _two_shards(limiter):
     repo = limiter._repository
     await repo.set_limits("e1", [RPM], resource=RESOURCE)
     await _spend_on(limiter, "e1", 0, rpm=1)
     assert await repo.raise_shards("e1", RESOURCE, 1) == 2
     await _spend_on(limiter, "e1", 1, rpm=1)
     return repo
+
+
+@pytest.fixture
+async def split(limiter, clock):
+    """``e1`` on two shards of one generation, both seen by this process."""
+    return await _two_shards(limiter)
+
+
+async def _four_shards_with_a_quota(limiter):
+    """``e1`` on four shards, on the slow path. The quota arrived at two shards,
+
+    so each was granted half of it and shard 1's grant covers slot 3.
+    """
+    repo = await _two_shards(limiter)
+    await repo.set_limits("e1", [RPM, QUOTA], resource=RESOURCE)
+    limiter._speculative_writes = False
+    for shard in (0, 1):
+        await _spend_on(limiter, "e1", shard, rpd=1)
+    assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+    return repo
+
+
+async def _quota_held(repo) -> int:
+    rows = [await _item(repo, "e1", shard) for shard in range(4)]
+    return sum(int(row["b_rpd_tk"]["N"]) for row in rows if row and "b_rpd_tk" in row)
+
+
+async def _forget_deleted(repo) -> None:
+    """Delete ``e1`` and what this process knew of it: another host does the rest."""
+    await repo.delete_entity("e1")
+    repo._entity_cache.pop((repo._namespace_id, "e1"), None)
+    repo._bucket_generations.pop((repo._namespace_id, "e1", RESOURCE), None)
+
+
+def _stale_read(monkeypatch, repo, alter) -> None:
+    """Pass the planner's next eventually consistent read of the shards through ``alter``."""
+    read = repo._entity_bucket_items
+    pending = [alter]
+
+    async def stale(*args):
+        rows = await read(*args)
+        return pending.pop()(rows) if pending else rows
+
+    monkeypatch.setattr(repo, "_entity_bucket_items", stale)
 
 
 async def test_a_rollback_does_not_credit_the_bucket_that_replaced_its_own(limiter, clock):
@@ -234,16 +276,16 @@ async def test_a_soft_debit_does_not_follow_a_replaced_bucket(limiter, split):
     assert await _item(repo, "e1", 1) == replacement
 
 
-@pytest.mark.parametrize("cold", [False, True], ids=["known-generation", "unknown-generation"])
-async def test_a_sibling_holding_tokens_checks_the_generation_too(limiter, split, cold):
+@pytest.mark.parametrize("unknown", [False, True], ids=["known-generation", "unknown-generation"])
+async def test_a_sibling_holding_tokens_checks_the_generation_too(limiter, split, unknown):
     """An item written before v0.18 stores ``tk``: today's write carries the same pin.
 
     A process that knows no generation asks shard 0 first, so an unstamped
     orphan is not written as generation 0.
     """
     repo = split
-    row = await _replace(repo, 1, None if cold else T0 + 1)
-    if cold:
+    row = await _replace(repo, 1, None if unknown else T0 + 1)
+    if unknown:
         repo._bucket_generations.clear()
     row.pop("xi")
     for name in ("rpm", "wcu"):
@@ -314,27 +356,91 @@ async def test_a_quota_move_never_debits_a_sibling_of_another_generation(limiter
     assert seeded["b_rpd_tc"] == {"N": "1000"}
 
 
-async def test_a_quota_seed_is_funded_by_the_siblings_of_shard_0s_generation(limiter, split):
+async def test_a_quota_seed_is_funded_by_the_siblings_of_shard_0s_generation(limiter, clock):
     """Shard 0 says which siblings are the bucket's, whatever this process had cached."""
-    repo = split
-    # The quota arrives on a bucket of two shards, so each is granted half of
-    # it and shard 1's grant covers slot 3 once the bucket is raised to four.
-    await repo.set_limits("e1", [RPM, QUOTA], resource=RESOURCE)
-    limiter._speculative_writes = False
-    for shard in (0, 1):
-        await _spend_on(limiter, "e1", shard, rpd=1)
-    assert await repo.raise_shards("e1", RESOURCE, 2) == 4
-
-    async def held() -> int:
-        rows = [await _item(repo, "e1", shard) for shard in range(4)]
-        return sum(int(row["b_rpd_tk"]["N"]) for row in rows if row and "b_rpd_tk" in row)
-
-    before = await held()
+    repo = await _four_shards_with_a_quota(limiter)
+    before = await _quota_held(repo)
     # This process knows a higher generation than shard 0 carries: the bucket
     # was re-created by a host whose clock lags, or by a pre-v0.19 writer.
     repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] = T0 + 100
     await _spend_on(limiter, "e1", 3, rpd=1)
-    assert await held() == before - 1000
+    assert await _quota_held(repo) == before - 1000
+
+
+async def test_a_stale_image_of_a_live_donor_still_funds_the_seed(limiter, clock, monkeypatch):
+    """A replica still serving the predecessor's shard 1: the live one covers the slot."""
+    repo = limiter._repository
+    clock.now = T0 + 100
+    await _four_shards_with_a_quota(limiter)
+    stale = await _item(repo, "e1", 1)
+    assert stale is not None
+    await _forget_deleted(repo)
+    clock.now = T0 + 50  # re-created by a host whose clock lags
+    await _four_shards_with_a_quota(limiter)
+    before = await _quota_held(repo)
+    repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] = T0 + 100
+    _stale_read(
+        monkeypatch,
+        repo,
+        lambda rows: [stale if row["PK"] == stale["PK"] else row for row in rows],
+    )
+    await _spend_on(limiter, "e1", 3, rpd=1)
+    assert await _quota_held(repo) == before - 1000
+
+
+async def test_a_plan_made_on_a_predecessors_images_is_made_again(limiter, clock, monkeypatch):
+    """Every image stale and agreeing: the commit's read of shard 0 moves the generation."""
+    repo = limiter._repository
+    clock.now = T0 + 100
+    await _two_shards(limiter)
+    stale = [await _item(repo, "e1", shard) for shard in (0, 1)]
+    await _forget_deleted(repo)
+    clock.now = T0 + 50
+    await _four_shards_with_a_quota(limiter)
+    before = await _quota_held(repo)
+    repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] = T0 + 100
+    _stale_read(monkeypatch, repo, lambda rows: stale)
+    await _spend_on(limiter, "e1", 3, rpd=1)
+    assert await _quota_held(repo) == before - 1000
+
+
+async def test_a_stale_image_of_shard_0_does_not_narrow_the_cached_count(
+    limiter, clock, monkeypatch
+):
+    """Shard 0 lags its siblings' count (#439) and a replica serves an older image of it."""
+    repo = await _four_shards_with_a_quota(limiter)
+    head = await _item(repo, "e1", 0)
+    assert head is not None
+    head["shard_count"] = {"N": "2"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=head)
+    _stale_read(
+        monkeypatch,
+        repo,
+        lambda rows: [
+            dict(row, sgen={"N": str(T0 - 1)}) if row["PK"] == head["PK"] else row for row in rows
+        ],
+    )
+    count, grants, debits = await repo.plan_quota_shard("e1", RESOURCE, [QUOTA], 3, 4, clock.now)
+    assert (count, grants["rpd"].donor_shard, len(debits)) == (4, 1, 1)
+    assert repo._entity_cache[(repo._namespace_id, "e1")][2][RESOURCE] == 4
+
+
+async def test_a_stale_image_of_a_swept_shard_0_keeps_the_siblings_generation(
+    limiter, clock, monkeypatch
+):
+    """Shard 0 is gone and a replica still serves it: it is re-created beside its siblings."""
+    repo = await _four_shards_with_a_quota(limiter)
+    head = await _item(repo, "e1", 0)
+    sibling = await _item(repo, "e1", 1)
+    assert head is not None and sibling is not None
+    client = await repo._get_client()
+    await client.delete_item(TableName=repo.table_name, Key=_key(repo, "e1", 0))
+    _stale_read(monkeypatch, repo, lambda rows: [dict(head, sgen={"N": str(T0 - 1)}), *rows])
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    recreated = await _item(repo, "e1", 0)
+    assert recreated is not None
+    assert recreated["sgen"] == sibling["sgen"]
 
 
 async def test_a_quota_move_never_debits_the_bucket_that_replaced_its_donor(
@@ -393,6 +499,30 @@ async def test_a_create_that_lost_its_race_is_refunded_on_the_winners_generation
     assert await _item(repo, "e1", 0) == replacement
 
 
+def _race_each_send(monkeypatch, limiter, clock, resources) -> list[str]:
+    """Before each of the next sends, another request lands on the next of ``resources``.
+
+    Returns the resources not raced yet.
+    """
+    repo = limiter._repository
+    send = repo.transact_write
+    left = list(resources)
+    racing = False
+
+    async def race(items):
+        nonlocal racing
+        if left and not racing:
+            racing = True
+            clock.now += 1
+            async with limiter.acquire("e1", left.pop(0), consume={"rpd": 1}):
+                pass
+            racing = False
+        return await send(items)
+
+    monkeypatch.setattr(repo, "transact_write", race)
+    return left
+
+
 async def test_a_second_lost_create_re_plans_instead_of_rejecting(limiter, clock, monkeypatch):
     """A create that loses its race failed no debit: the winner's image is not a shortfall."""
     repo = limiter._repository
@@ -400,29 +530,32 @@ async def test_a_second_lost_create_re_plans_instead_of_rejecting(limiter, clock
     limiter._speculative_writes = False
     async with limiter.acquire("e1", "a", consume={"rpd": 1}):
         pass
-    send = repo.transact_write
-    # Before each of the outer acquire's first three sends another request
-    # lands: `a` loses its rf lock, then `b` and `c` are created in turn.
-    races = iter(["a", "b", "c"])
-    racing = False
-
-    async def race(items):
-        nonlocal racing
-        other = None if racing else next(races, None)
-        if other is not None:
-            racing = True
-            clock.now += 1
-            async with limiter.acquire("e1", other, consume={"rpd": 1}):
-                pass
-            racing = False
-        return await send(items)
-
-    monkeypatch.setattr(repo, "transact_write", race)
+    # `a` loses its rf lock, then `b` and `c` are created in turn.
+    left = _race_each_send(monkeypatch, limiter, clock, ["a", "b", "c"])
     async with limiter.acquire(
         "e1", "a", consume={"rpd": 2}, also={"b": {"rpd": 2}, "c": {"rpd": 2}}
     ) as lease:
         assert not lease.degraded
-    assert next(races, None) is None
+    assert not left
+
+
+async def test_a_lost_create_beside_a_real_shortfall_names_only_the_short_resource(
+    limiter, clock, monkeypatch
+):
+    """The winner's image shows ``c`` short; ``a`` and ``b`` have none and are not exceeded."""
+    repo = limiter._repository
+    await repo.set_system_defaults([QUOTA])
+    limiter._speculative_writes = False
+    async with limiter.acquire("e1", "a", consume={"rpd": 1}):
+        pass
+    _race_each_send(monkeypatch, limiter, clock, ["a", "b", "c"])
+    with pytest.raises(RateLimitExceeded) as exc:
+        async with limiter.acquire(
+            "e1", "a", consume={"rpd": 2}, also={"b": {"rpd": 2}, "c": {"rpd": 500}}
+        ):
+            pass
+    assert not exc.value.contended
+    assert [status.resource for status in exc.value.violations] == ["c"]
 
 
 async def test_a_bypassed_write_on_a_replaced_bucket_is_contended(limiter, clock, monkeypatch):
@@ -479,7 +612,10 @@ async def test_a_created_sibling_and_its_guard_share_one_generation(limiter, clo
     del repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)]
     learn = repo.learn_bucket_generation
 
+    asked = []
+
     async def overtaken(entity_id, resource):
+        asked.append(resource)
         await learn(entity_id, resource)
         if resource == RESOURCE:
             repo._bucket_generations[(repo._namespace_id, "e1", "other")] = T0 + 7
@@ -513,3 +649,156 @@ async def test_a_created_sibling_and_its_guard_share_one_generation(limiter, clo
             creates += 1
             assert guards == stamped
     assert creates
+    assert RESOURCE in asked
+
+
+async def test_a_sibling_is_written_once_shard_0_agrees_with_it(limiter, split):
+    """A generation this process holds that shard 0 does not carry costs one read, not a 429."""
+    repo = split
+    key = (repo._namespace_id, "e1", RESOURCE)
+    repo._bucket_generations[key] = T0 + 100
+    await _spend_on(limiter, "e1", 1, rpm=1)
+    assert repo._bucket_generations[key] == T0
+    item = await _item(repo, "e1", 1)
+    assert item is not None
+    assert item["b_rpm_tc"] == {"N": "2000"}
+
+
+async def test_the_slow_path_follows_shard_0_down_to_one_shard(limiter, split_mixed):
+    """A collapse elsewhere, met by a process holding the old count and no generation."""
+    repo = split_mixed
+    row = await _replace(repo, 0, T0 + 1)
+    row["shard_count"] = {"N": "1"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=row)
+    orphan = await _item(repo, "e1", 1)
+    repo._bucket_generations.clear()
+    await _spend_on(limiter, "e1", 1, rpd=1)
+    assert await _item(repo, "e1", 1) == orphan
+    item = await _item(repo, "e1", 0)
+    assert item is not None
+    assert item["b_rpd_tc"] == {"N": "2000"}
+
+
+@pytest.mark.parametrize("shard", [0, 1], ids=["shard-0", "sibling"])
+async def test_a_lost_create_with_no_image_takes_the_generation_known(
+    limiter, clock, monkeypatch, shard
+):
+    """A backend that returns no image: a sibling is pinned on what this process knows."""
+    repo = limiter._repository
+    await repo.set_system_defaults([QUOTA])
+    limiter._speculative_writes = False
+    if shard:
+        await _spend_on(limiter, "e1", 0, rpd=1)
+        assert await repo.bump_shard_count("e1", RESOURCE, 1) == 2
+        # Past the reset edge no sibling covers the slot: a fresh grant, no donor.
+        clock.now += 86_400_000
+    send = repo.transact_write
+    raced, racing = False, False
+    retries = []
+
+    async def race(items):
+        nonlocal raced, racing
+        if racing:
+            return await send(items)
+        if raced:
+            retries.append(items[0])
+            return await send(items)
+        raced = racing = True
+        await _spend_on(limiter, "e1", shard, rpd=1)
+        racing = False
+        try:
+            return await send(items)
+        except Exception as exc:
+            for reason in exc.response["CancellationReasons"]:
+                reason.pop("Item", None)
+            raise
+
+    monkeypatch.setattr(repo, "transact_write", race)
+    await _spend_on(limiter, "e1", shard, rpd=1)
+    known = repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)]
+    pinned = retries[0]["Update"]["ExpressionAttributeValues"].get(":sg")
+    assert pinned == ({"N": str(known)} if shard else None)
+    item = await _item(repo, "e1", shard)
+    assert item is not None
+    assert item["b_rpd_tc"] == {"N": "2000"}
+
+
+async def test_a_retry_is_not_sent_once_a_newer_generation_is_known(
+    limiter, split_mixed, monkeypatch
+):
+    """Another task learned a newer generation while the first write was out."""
+    repo = split_mixed
+    key = (repo._namespace_id, "e1", RESOURCE)
+    send = repo.transact_write
+    sent = []
+
+    async def race(items):
+        if not sent:
+            sent.append(await _replace(repo, 1, T0 + 1))
+            repo._bucket_generations[key] = T0 + 1
+        else:
+            sent.append(items)
+        return await send(items)
+
+    monkeypatch.setattr(repo, "transact_write", race)
+    with pytest.raises(RateLimitExceeded) as exc:
+        await _spend_on(limiter, "e1", 1, rpd=1)
+    assert exc.value.contended
+    assert len(sent) == 1
+    assert await _item(repo, "e1", 1) == sent[0]
+
+
+async def test_a_bypassed_retry_on_a_replaced_bucket_is_contended(limiter, clock, monkeypatch):
+    """The retry's bypassed item lost its generation pin, not its bypass."""
+    repo = limiter._repository
+    await repo.set_system_defaults([QUOTA])
+    await repo.bypass_entity("e1", RESOURCE)
+    limiter._speculative_writes = False
+    async with limiter.acquire("e1", "other", consume={"rpd": 1}, also={RESOURCE: {"rpd": 1}}):
+        pass
+    # `other` loses its rf lock on the first send; the bypassed bucket is
+    # replaced before the retry.
+    left = _race_each_send(monkeypatch, limiter, clock, ["other"])
+    retry = repo.transact_write
+    replacement = None
+
+    async def race(items):
+        nonlocal replacement
+        if not left and replacement is None and len(items) > 1:
+            replacement = await _replace(repo, 0, T0 + 1)
+        return await retry(items)
+
+    monkeypatch.setattr(repo, "transact_write", race)
+    with pytest.raises(RateLimitExceeded) as exc:
+        async with limiter.acquire("e1", "other", consume={"rpd": 1}, also={RESOURCE: {"rpd": 1}}):
+            pass
+    assert exc.value.contended
+    assert replacement is not None
+    assert await _item(repo, "e1", 0) == replacement
+
+
+async def test_a_mixed_adjustment_on_a_legacy_item_still_debits_the_bucket_at_the_key(
+    limiter, clock
+):
+    """An item written before v0.18: its credits go with their bucket, the debit is owed."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [RPM, TPM, QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpm=1, tpm=1, rpd=1)
+    row = await _item(repo, "e1", 0)
+    assert row is not None
+    row.pop("xi")
+    for name in ("rpm", "tpm", "wcu"):
+        row.pop(f"b_{name}_fi")
+        row[f"b_{name}_tk"] = {"N": "100000"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=row)
+    repo._fill_images.clear()
+    async with limiter.acquire("e1", RESOURCE, consume={"rpm": 2, "tpm": 2, "rpd": 2}) as lease:
+        await lease.adjust(rpm=-1, rpd=-1, tpm=3)
+        replacement = await _replace(repo, 0, T0 + 1)
+    item = await _item(repo, "e1", 0)
+    assert item is not None
+    assert item["b_rpm_tk"] == replacement["b_rpm_tk"]
+    assert item["b_rpd_tk"] == replacement["b_rpd_tk"]
+    assert int(item["b_tpm_tk"]["N"]) == int(replacement["b_tpm_tk"]["N"]) - 3000
