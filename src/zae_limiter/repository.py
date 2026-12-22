@@ -12458,11 +12458,14 @@ class Repository:
                 return plan.count, plan.grants, plan.debits
         held = self._cached_bucket(entity_id, resource)
         items = await self._settled_quota_shards(entity_id, resource, pks, shard_count)
-        if self._bucket_generations.get(key) != held[0]:
-            # Another task learned a generation while the read was in flight
-            # (#880): the answer may describe the bucket before a collapse or
-            # a re-creation. Planned from, with the newer generation recorded
-            # as the plan's, it granted a share beside a live donor.
+        if self._cached_bucket(entity_id, resource) != held:
+            # Another task learned a generation or a count while the read was
+            # in flight (#880): the answer may describe the bucket before a
+            # collapse, a re-creation or a raise. Planned from, with the newer
+            # generation recorded as the plan's, it granted a share beside a
+            # live donor; and with only the count moved the answer below
+            # would be discarded, leaving a process that knew no generation
+            # to plan across every generation it read (an orphan donated).
             return None
         head = next((item for item in items if item["PK"]["S"] == head_pk), None)
         if head is not None:

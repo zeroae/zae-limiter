@@ -10447,7 +10447,7 @@ class SyncRepository:
                 return (plan.count, plan.grants, plan.debits)
         held = self._cached_bucket(entity_id, resource)
         items = self._settled_quota_shards(entity_id, resource, pks, shard_count)
-        if self._bucket_generations.get(key) != held[0]:
+        if self._cached_bucket(entity_id, resource) != held:
             return None
         head = next((item for item in items if item["PK"]["S"] == head_pk), None)
         if head is not None:

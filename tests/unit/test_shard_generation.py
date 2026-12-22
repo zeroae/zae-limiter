@@ -1273,6 +1273,35 @@ async def test_a_move_is_not_planned_before_shard_0_named_the_generation(
     assert repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] == T0
 
 
+async def test_a_count_learned_during_the_settled_read_makes_the_plan_again(
+    limiter, clock, monkeypatch
+):
+    """The same orphan, and a count learned with no generation while the settled
+    read is in flight: shard 0's answer was then discarded, the process still
+    knew no generation, and the plan took the orphan as a donor."""
+    repo = await _four_shards_with_a_quota(limiter)
+    orphan = await _replace(repo, 1, T0 + 50)
+    repo._bucket_generations.clear()
+    listed = repo._discover_entity_bucket_pks
+
+    async def only_the_orphan(entity_id, resource):
+        return [pk for pk in await listed(entity_id, resource) if pk == orphan["PK"]["S"]]
+
+    monkeypatch.setattr(repo, "_discover_entity_bucket_pks", only_the_orphan)
+    settled = repo._settled_quota_shards
+
+    async def a_count_is_learned_meanwhile(*args, **kwargs):
+        monkeypatch.setattr(repo, "_settled_quota_shards", settled)
+        rows = await settled(*args, **kwargs)
+        repo._learn_shard_count("e1", RESOURCE, 8)
+        return rows
+
+    monkeypatch.setattr(repo, "_settled_quota_shards", a_count_is_learned_meanwhile)
+    await _spend_on(limiter, "e1", 3, rpd=1)
+    assert await _item(repo, "e1", 1) == orphan
+    assert repo._cached_bucket("e1", RESOURCE) == (T0, 4)
+
+
 @pytest.mark.parametrize("fast", [False, True], ids=["slow-path", "fast-path"])
 async def test_a_plan_on_a_count_from_before_a_collapse_never_raises_shard_0(limiter, clock, fast):
     """#877: a process still holding four shards draws a drained one after the reset edge."""
