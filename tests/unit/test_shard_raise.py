@@ -1433,6 +1433,69 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
                 pass
 
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_wrapped_denial_survives_a_caller_that_is_handling_an_error(
+        self, limiter, two_shards, clock, monkeypatch, mode
+    ) -> None:
+        """The denial itself is raised, not the wrapper that only holds it as context.
+
+        A wrapper raised without ``from`` keeps the denial in ``__context__``,
+        and raising it again while another error is being handled replaces
+        that: the request then went to the slow path as if nothing was denied.
+        """
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        wrapped = RuntimeError("an instrumented client's own error")
+        wrapped.__context__ = _denied("UpdateItem")
+        await _fail_the_marker_write(repo, monkeypatch, 1, wrapped)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            try:
+                raise KeyError("nothing to do with the limiter")
+            except KeyError:
+                async with limiter.acquire(
+                    "e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode
+                ):
+                    pass
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("outer", ["InternalServerError", "ThrottlingException"])
+    async def test_a_reply_raised_from_a_denial_is_a_denial(
+        self, limiter, two_shards, clock, monkeypatch, mode, outer
+    ) -> None:
+        """What a reply was raised ``from`` counts, beside a write with no reply too."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        reply = _call_error(outer, "UpdateItem")
+        reply.__cause__ = _denied("UpdateItem")
+        unreachable = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 0, unreachable)
+        await _fail_the_marker_write(repo, monkeypatch, 1, reply)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
+
+    async def test_a_throttled_reply_is_no_denial_for_its_implicit_context(
+        self, two_shards, monkeypatch, caplog
+    ) -> None:
+        """A reply's ``__context__`` can be an error its caller was handling (#891).
+
+        Read as the write's own denial, a throttled marker write there would
+        refuse a request the bucket can still decide.
+        """
+        repo = two_shards
+        throttle = _call_error("ThrottlingException", "UpdateItem")
+        throttle.__context__ = _denied("GetItem")  # the caller's, not this write's
+        await _fail_the_marker_write(repo, monkeypatch, 1, throttle)
+
+        with caplog.at_level("WARNING", logger="zae_limiter.repository"):
+            assert await repo.raise_shards("e1", RESOURCE, 2) == 2
+        _assert_one_throttle_warning(caplog)
+        await _assert_left_at_two_shards(repo)
+
     async def test_a_marker_write_with_no_reply_removes_the_markers_taken(
         self, two_shards, monkeypatch
     ) -> None:

@@ -237,12 +237,13 @@ def _cancellation_reasons(error: ClientError) -> set[str]:
 _ACCESS_DENIED = "AccessDeniedException"
 
 
-def _error_chain(error: BaseException) -> Iterator[BaseException]:
+def _error_chain(error: BaseException, *, context: bool = True) -> Iterator[BaseException]:
     """``error`` and every error behind it, each once.
 
     Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
     another while a third was being handled keeps that third in
-    ``__context__`` only. Each link once, so a cycle ends.
+    ``__context__`` only. Each link once, so a cycle ends. With
+    ``context=False`` only what each error was raised ``from`` is followed.
     """
     seen: set[int] = set()
     pending: list[BaseException] = [error]
@@ -252,10 +253,11 @@ def _error_chain(error: BaseException) -> Iterator[BaseException]:
             continue
         seen.add(id(link))
         yield link
-        pending.extend(e for e in (link.__cause__, link.__context__) if e is not None)
+        behind = (link.__cause__, link.__context__) if context else (link.__cause__,)
+        pending.extend(e for e in behind if e is not None)
 
 
-def _access_denied_in(exc: BaseException) -> ClientError | None:
+def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientError | None:
     """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
 
     The denial may arrive wrapped: a ``RateLimiterUnavailable`` raised from
@@ -263,7 +265,7 @@ def _access_denied_in(exc: BaseException) -> ClientError | None:
     single-item write and a denied item inside ``TransactWriteItems`` the same
     way, as this code, never as ``TransactionCanceledException``.
     """
-    for link in _error_chain(exc):
+    for link in _error_chain(exc, context=context):
         if (
             isinstance(link, ClientError)
             and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
@@ -298,19 +300,29 @@ def _is_throttled(error: ClientError) -> bool:
     return bool(reasons & _THROTTLE_REASONS) and reasons <= _THROTTLE_REASONS | _LOST_RACE_REASONS
 
 
+def _marker_denial(error: Exception) -> ClientError | None:
+    """The IAM denial behind a failed marker write, if any (#751, #887).
+
+    DynamoDB's own reply, or one behind another error: a client wrapper's own
+    error is searched whole, a reply only through what it was raised ``from``.
+    A reply's implicit context can be an error the caller of ``acquire()``
+    was handling (#891), and a throttled marker write there is no denial.
+    """
+    return _access_denied_in(error, context=not isinstance(error, ClientError))
+
+
 def _marker_failure_rank(error: Exception) -> int:
     """Which failed marker write stands for all of a raise's: the lowest rank.
 
-    An IAM denial first, since ``acquire()`` refuses one under every mode
-    (#751, #887): DynamoDB's own reply, or one behind an error that is not a
-    reply (a client wrapper's). Then a write that got no reply, then an error
-    reply that is not a throttle. A throttle stands only when every failed
-    marker write was one.
+    An IAM denial first (`_marker_denial`), since ``acquire()`` refuses one
+    under every mode. Then a write that got no reply, then an error reply
+    that is not a throttle. A throttle stands only when every failed marker
+    write was one.
     """
-    if not isinstance(error, ClientError):
-        return 0 if _access_denied_in(error) is not None else 1
-    if error.response.get("Error", {}).get("Code") == _ACCESS_DENIED:
+    if _marker_denial(error) is not None:
         return 0
+    if not isinstance(error, ClientError):
+        return 1
     return 3 if _is_throttled(error) else 2
 
 
@@ -7833,8 +7845,9 @@ class Repository:
             Exception: A marker write got no reply at all (a connection
                 failure, not a ``ClientError``): raised as it is once the
                 markers the other shards took were removed; its own marker,
-                if it landed, lapses at its deadline. An IAM denial on
-                another shard is raised instead (#887). The same failure on
+                if it landed, lapses at its deadline. An IAM denial on any
+                shard is raised instead (#887), itself, also one that was
+                behind another error. The same failure on
                 the transaction, or an error out of the planner, propagates
                 with the markers still set (#889).
         """
@@ -7950,6 +7963,10 @@ class Repository:
         if failed:
             # One error stands for them all (`_marker_failure_rank`).
             standing = min(failed, key=_marker_failure_rank)
+            # The denial itself, not an error that only holds it as context:
+            # raised again while another error is handled, that context is
+            # replaced and the denial lost.
+            standing = _marker_denial(standing) or standing
             if isinstance(standing, ClientError):
                 return await give_up(standing)
             await release(stamped)  # no reply: nothing to classify
