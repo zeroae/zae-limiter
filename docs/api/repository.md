@@ -302,14 +302,17 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     The lease's commit pins nothing on a backend without the generation cache
     (`_bucket_generations`).
 
-!!! note "New in v0.19.0: `SpeculativeResult.soft_debit_lost` (#890)"
+!!! note "New in v0.19.0: `SpeculativeResult.soft_debits_lost` (#890)"
     A backend that debits a soft limit by a separate write after admission
-    (ADR-154) sets `soft_debit_lost=True` on a successful result whose debit
-    did not land. The limiter then leaves that limit out of a refund: for a
-    cascade request carrying a `limits=` override it returns the child's soft
-    debit with the rest, and one that was never made must not be returned.
-    The default, `False`, is right for a backend that debits every limit in
-    the admission write.
+    (ADR-154) names, in `soft_debits_lost` on a successful result, each soft
+    limit whose debit it does not know to have landed: the write gave up or
+    failed (also when its reply was lost, so the debit may in fact have
+    landed), or it skipped a limit the item no longer held. The limiter
+    leaves those limits out of the refund of a cascade child whose parent's
+    write failed, balance and `tc` both: for a request carrying a `limits=`
+    override that refund returns the child's soft debits with the rest, and
+    one that was never made must not be returned. The default, an empty set,
+    is right for a backend that debits every limit in the admission write.
 
 !!! warning "Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)"
     Debits, refunds and adjustments add to or subtract from a balance, so a

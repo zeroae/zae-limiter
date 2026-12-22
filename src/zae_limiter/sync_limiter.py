@@ -1313,14 +1313,21 @@ class SyncRateLimiter:
 
         def refund_child() -> None:
             """Return what the child's fast-path write debited."""
-            self._compensate_child(
+            debited = {
+                name: amount
+                for name, amount in consume.items()
+                if name not in result.soft_debits_lost
+            }
+            if not debited:
+                return
+            self._compensate_speculative(
                 entity_id,
                 resource,
-                consume,
+                debited,
                 result.shard_id,
                 result.buckets,
                 bypassed=result.bypassed,
-                return_soft=overridden and (not result.soft_debit_lost),
+                return_soft=overridden,
             )
 
         if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
@@ -1480,27 +1487,6 @@ class SyncRateLimiter:
             return True
         key = (self._repository.namespace_id, entity_id, resource, shard_id)
         return bool(images.is_wcu_hot(key, wcu_state.total_consumed_milli))
-
-    def _compensate_child(
-        self,
-        entity_id: str,
-        resource: str,
-        consume: dict[str, int],
-        shard_id: int,
-        buckets: "list[BucketState] | None" = None,
-        bypassed: bool = False,
-        return_soft: bool = False,
-    ) -> None:
-        """Compensate a speculatively consumed child by adding tokens back."""
-        self._compensate_speculative(
-            entity_id,
-            resource,
-            consume,
-            shard_id,
-            buckets,
-            bypassed=bypassed,
-            return_soft=return_soft,
-        )
 
     def _shortfall(
         self,

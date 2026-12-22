@@ -5648,13 +5648,15 @@ class SyncRepository:
             self._learn_bypass(bypass_key, new_item, now_ms)
             for name, write in writes.items():
                 self._fill_images.observe(fill_key, name, write.side is fill_instant.Side.NOT_FULL)
-            after_soft: list[BucketState] | None = None
+            after_soft, soft_debited = (new_states, frozenset[str]())
             if soft:
-                after_soft = self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
+                landed = self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
+                if landed is not None:
+                    after_soft, soft_debited = landed
             result = self._image_result(
-                new_item, after_soft or new_states, shard_id, success=True, bypassed=bypassed
+                new_item, after_soft, shard_id, success=True, bypassed=bypassed
             )
-            result.soft_debit_lost = bool(soft) and after_soft is None
+            result.soft_debits_lost = frozenset(soft) - soft_debited
             return result
 
     def _debit_soft_fill(
@@ -5664,17 +5666,24 @@ class SyncRepository:
         shard_id: int,
         soft: dict[str, int],
         item: dict[str, Any],
-    ) -> list[BucketState] | None:
+    ) -> tuple[list[BucketState], frozenset[str]] | None:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
-        By :meth:`debit_fill_instants`. It never rejects; given up after
-        :data:`_SOFT_DEBIT_ATTEMPTS` failed writes, it loses only the
-        reporting (``tc`` and the overdraw). Returns the states of the image
-        the debit landed on, or None when it did not land.
+        By ADR-155's debit pair (:meth:`debit_fill_instants`). It never
+        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` failed writes, it
+        loses only the reporting (``tc`` and the overdraw). Returns the states
+        of the image the debit landed on and the limits it debited, or None
+        when it did not land.
         """
         try:
-            landed = self.debit_fill_instants(
-                entity_id, resource, shard_id, soft, item=item, attempts=_SOFT_DEBIT_ATTEMPTS
+            landed = self._debit_fill_pair(
+                entity_id,
+                resource,
+                shard_id,
+                soft,
+                item=item,
+                attempts=_SOFT_DEBIT_ATTEMPTS,
+                counter=True,
             )
         except Exception:
             logger.warning(
@@ -5729,6 +5738,29 @@ class SyncRepository:
         planned from (#858). A best-effort debit (``attempts`` with ``item``)
         whose bucket was replaced by one of another generation is given up:
         it belongs to the bucket that admitted the request.
+        """
+        landed = self._debit_fill_pair(
+            entity_id, resource, shard_id, debits, item=item, attempts=attempts, counter=counter
+        )
+        return None if landed is None else landed[0]
+
+    def _debit_fill_pair(
+        self,
+        entity_id: str,
+        resource: str,
+        shard_id: int,
+        debits: dict[str, int],
+        *,
+        item: dict[str, Any] | None,
+        attempts: int | None,
+        counter: bool,
+    ) -> tuple[list[BucketState], frozenset[str]] | None:
+        """:meth:`debit_fill_instants`, saying also which limits it debited.
+
+        The second value names the limits the write that landed debited:
+        ``debits`` less those skipped because the item no longer held them. The
+        image cannot say it, since a limit skipped on one attempt can be back
+        on the item by the one that lands.
         """
         client = self._get_client()
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
@@ -5820,7 +5852,7 @@ class SyncRepository:
             new_item = response["Attributes"]
             self._fill_images.store(fill_key, new_item)
             self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
-            return self._deserialize_composite_bucket(new_item)
+            return (self._deserialize_composite_bucket(new_item), frozenset(debits))
         if fresh:
             debits = self._skip_gone_fill_debits(
                 current, self._held_fill_instants(current), debits, resource, shard_id

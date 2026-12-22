@@ -14962,7 +14962,7 @@ class TestSelfTrimmingRefunds:
         assert not spend.success
 
     async def test_a_cascade_compensation_trims_the_child_too(self, two):
-        """`_compensate_child` hands the child's image through to the same credit."""
+        """A child's refund is the same self-trimming credit, from its debit's image."""
         l1, _, now = two
         r1 = l1._repository
         async with l1.acquire("solo", "budget", {"q": 2}):
@@ -14982,7 +14982,7 @@ class TestSelfTrimmingRefunds:
             ExpressionAttributeValues={":full": {"N": "10000"}},
         )
 
-        await l1._compensate_child("solo", "budget", {"q": 5}, 0, result.buckets)
+        await l1._compensate_speculative("solo", "budget", {"q": 5}, 0, result.buckets)
 
         item = await self._raw(r1, "solo")
         assert item[tk]["N"] == "15000"

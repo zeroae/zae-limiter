@@ -927,6 +927,31 @@ async def _fail_the_marker_write(repo, monkeypatch, shard: int, error) -> list[d
     return refused
 
 
+async def _before_soft_debits(repo, monkeypatch, entity_id: str, *steps) -> None:
+    """Run ``steps[n]`` just ahead of the n-th soft debit write to ``entity_id``'s shard 0.
+
+    A soft limit is debited after admission by a fill-instant write of its
+    own: the one that carries a stamp and none of the admission's guards.
+    Writes past the last step are sent as they are.
+    """
+    client = await repo._get_client()
+    real = client.update_item
+    target = _key(repo, entity_id, 0)
+    pending = list(steps)
+
+    async def update_item(**kwargs):
+        soft_debit = (
+            kwargs["Key"] == target
+            and ":zs0" in kwargs.get("ExpressionAttributeValues", {})
+            and "#disabled" not in kwargs.get("ExpressionAttributeNames", {})
+        )
+        if soft_debit and pending:
+            await pending.pop(0)()
+        return await real(**kwargs)
+
+    monkeypatch.setattr(client, "update_item", update_item)
+
+
 async def _assert_left_at_two_shards(repo) -> None:
     """The raise wrote nothing and removed its own markers."""
     for shard in range(2):
@@ -1629,17 +1654,18 @@ class TestAnOverrideReachesTheCascadeParent:
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
 
-    async def _a_soft_child_under_a_hard_parent(self, limiter) -> Repository:
-        """Config makes ``rpm`` soft on ``e1``; ``limits=[RPM]`` then declares it hard."""
+    async def _a_soft_child_under_a_hard_parent(self, limiter, *limits: Limit) -> Repository:
+        """Config makes ``limits`` soft on ``e1``; an override then declares them hard."""
         from dataclasses import replace
 
+        limits = limits or (RPM,)
         repo = limiter._repository
         await repo.create_entity("org")
         await repo.create_entity("e1", parent_id="org", cascade=True)
-        await repo.set_limits("org", [RPM], resource=RESOURCE)
-        await repo.set_limits("e1", [replace(RPM, soft=True)], resource=RESOURCE)
+        await repo.set_limits("org", list(limits), resource=RESOURCE)
+        await repo.set_limits("e1", [replace(x, soft=True) for x in limits], resource=RESOURCE)
         for _ in range(3):  # both buckets exist, the child's stamped soft; then the fast path
-            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):
+            async with limiter.acquire("e1", RESOURCE, consume={x.name: 1 for x in limits}):
                 pass
         return repo
 
@@ -1677,24 +1703,86 @@ class TestAnOverrideReachesTheCascadeParent:
     async def test_a_soft_debit_that_never_landed_is_not_returned(
         self, limiter, clock, monkeypatch, caplog
     ) -> None:
-        """Returning a debit that gave up would mint the request's tokens."""
+        """Nothing of it goes back: returned, it would mint the request's tokens.
+
+        Nor its ``tc``, which the debit never counted, nor a ``tk`` credit,
+        which wrote a balance beside the fill instant and ``vu = 0``.
+        """
         repo = await self._a_soft_child_under_a_hard_parent(limiter)
         async with limiter.acquire("org", RESOURCE, consume={"rpm": 500}):
             pass
-        real = repo.debit_fill_instants
+        before = await _item(repo, "e1", 0)
 
-        async def give_up(entity_id, *args, **kwargs):
-            if entity_id == "e1":
-                return None  # the debit after admission ran out of attempts
-            return await real(entity_id, *args, **kwargs)
+        async def no_reply() -> None:
+            raise _call_error("InternalServerError", "UpdateItem")
 
-        monkeypatch.setattr(repo, "debit_fill_instants", give_up)
+        await _before_soft_debits(repo, monkeypatch, "e1", no_reply)
         with pytest.raises(RateLimitExceeded):
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}, limits=[RPM]):
                 pass
 
-        assert "soft debit given up" in caplog.text
+        assert "soft debit failed" in caplog.text
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
+        after = await _item(repo, "e1", 0)
+        assert after is not None and before is not None
+        for attr in (
+            bucket_attr("rpm", BUCKET_FIELD_TC),
+            bucket_attr("rpm", schema.BUCKET_FIELD_TK),
+            schema.BUCKET_FIELD_VU,
+        ):
+            assert after.get(attr) == before.get(attr), attr
+
+    async def test_a_soft_debit_that_landed_in_part_returns_only_that_part(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """The debit skips a limit the item no longer holds (#839) and debits the rest.
+
+        The item got ``rpm`` back before the write that debited ``tpm`` alone,
+        so that write's image holds both: the image cannot say which limits
+        were debited. Returned for both, ``rpm`` went from 997 to 1000.
+        """
+        repo = await self._a_soft_child_under_a_hard_parent(limiter, RPM, TPM)
+        async with limiter.acquire("org", RESOURCE, consume={"rpm": 500}):
+            pass
+        client = await repo._get_client()
+        before = await _item(repo, "e1", 0)
+        assert before is not None
+        rpm_fi = bucket_attr("rpm", BUCKET_FIELD_FI)
+
+        async def lose_rpm() -> None:  # another writer removes the limit...
+            await client.update_item(
+                TableName=repo.table_name,
+                Key=_key(repo, "e1", 0),
+                UpdateExpression="REMOVE #f",
+                ExpressionAttributeNames={"#f": rpm_fi},
+            )
+
+        async def restore_rpm() -> None:  # ...and it is back before `tpm` is debited alone
+            await client.update_item(
+                TableName=repo.table_name,
+                Key=_key(repo, "e1", 0),
+                UpdateExpression="SET #f = :f",
+                ExpressionAttributeNames={"#f": rpm_fi},
+                ExpressionAttributeValues={":f": before[rpm_fi]},
+            )
+
+        await _before_soft_debits(repo, monkeypatch, "e1", lose_rpm, restore_rpm)
+        with pytest.raises(RateLimitExceeded):
+            async with limiter.acquire(
+                "e1", RESOURCE, consume={"rpm": 600, "tpm": 40}, limits=[RPM, TPM]
+            ):
+                pass
+
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
+        assert await _balances(repo, "e1", "tpm", 1, clock.now) == [99_997_000]
+        after = await _item(repo, "e1", 0)
+        assert after is not None
+        for name in ("rpm", "tpm"):
+            assert (
+                after[bucket_attr(name, BUCKET_FIELD_TC)]
+                == before[bucket_attr(name, BUCKET_FIELD_TC)]
+            ), name
+            assert bucket_attr(name, schema.BUCKET_FIELD_TK) not in after, name
 
 
 class TestTheAggregatorRaise:
