@@ -1590,11 +1590,8 @@ class TestAnOverrideReachesTheCascadeParent:
     no stored config at all.
     """
 
-    @pytest.mark.parametrize("code", ["ThrottlingError", "ValidationError"])
-    @pytest.mark.parametrize("stored", [True, False])
-    async def test_the_parent_is_debited_for_the_overrides_limit(
-        self, limiter, clock, monkeypatch, code, stored
-    ) -> None:
+    async def _a_hot_parent_under_an_override(self, limiter, clock, stored: bool) -> Repository:
+        """``e1`` cascades to a hot ``org``; only ``limits=[RPM]`` declares ``rpm``."""
         repo = limiter._repository
         await repo.create_entity("org")
         await repo.create_entity("e1", parent_id="org", cascade=True)
@@ -1607,6 +1604,14 @@ class TestAnOverrideReachesTheCascadeParent:
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}, limits=[RPM]):
                 pass
         await _drain_wcu(repo, "org", clock.now)  # the parent is hot: its write tries to raise
+        return repo
+
+    @pytest.mark.parametrize("code", ["ThrottlingError", "ValidationError"])
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_the_parent_is_debited_for_the_overrides_limit(
+        self, limiter, clock, monkeypatch, code, stored
+    ) -> None:
+        repo = await self._a_hot_parent_under_an_override(limiter, clock, stored)
         refused = await _fail_the_transaction(repo, monkeypatch, _cancelled(code, "None", "None"))
 
         async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, limits=[RPM]) as lease:
@@ -1621,18 +1626,7 @@ class TestAnOverrideReachesTheCascadeParent:
         self, limiter, clock, monkeypatch, stored
     ) -> None:
         """The redo of a lost slow-path commit is the fast path again (ADR-155)."""
-        repo = limiter._repository
-        await repo.create_entity("org")
-        await repo.create_entity("e1", parent_id="org", cascade=True)
-        if stored:  # config that never names the override's limit
-            await repo.set_limits("org", [TPM], resource=RESOURCE)
-            await repo.set_limits("e1", [TPM], resource=RESOURCE)
-            async with limiter.acquire("e1", RESOURCE, consume={"tpm": 1}):
-                pass
-        for _ in range(3):
-            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}, limits=[RPM]):
-                pass
-        await _drain_wcu(repo, "org", clock.now)
+        repo = await self._a_hot_parent_under_an_override(limiter, clock, stored)
         client = await repo._get_client()
         real = client.transact_write_items
         commits: list[dict[str, Any]] = []

@@ -547,6 +547,7 @@ Speculative flow (subsequent acquire — parallel, issue #318):
 Parent failure handling (shared by sequential and parallel paths):
    +- No ALL_OLD / missing limit -> Compensate child, fall back
    +- Refill won't help -> Compensate child, RateLimitExceeded
+   +- Refill would help, limits= override -> Compensate child, full slow path
    +- Refill would help -> Parent-only slow path (read + write parent)
       +- SUCCESS -> DONE (child speculative + parent slow path)
       +- FAIL -> Compensate child, fall back to full slow path
@@ -560,7 +561,10 @@ fails, child compensation is deferred. If refill would help the parent, a parent
 path is attempted: read parent buckets (0.5 RCU), refill + try_consume, write via single-item
 UpdateItem (1 WCU). This avoids the cost of compensating the child (1 WCU), re-reading it
 (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). The child is
-only compensated when the parent-only path also fails.
+only compensated when the parent-only path also fails. A request carrying
+`acquire(limits=...)` never takes the parent-only path (#886): that path plans the parent
+from its stored config, not from the override, so the child is compensated and the full
+slow path plans both from the override.
 
 **Entity metadata cache (issue #318, GHSA-76rv):** `Repository._entity_cache` stores
 `{(namespace_id, entity_id): (cascade, parent_id, shard_counts)}` where `shard_counts` is

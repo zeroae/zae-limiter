@@ -840,6 +840,7 @@ acquire(entity_id, resource, consume)   [cache hit: cascade=True, parent_id know
    |  +- No ALL_OLD (missing) -> Compensate child, SLOW PATH
    |  +- Missing limit -> Compensate child, SLOW PATH
    |  +- Refill won't help -> Compensate child, RateLimitExceeded
+   |  +- Refill would help, limits= override -> Compensate child, SLOW PATH
    |  +- Refill would help -> Parent-only slow path (keep child)
    |     +- Parent acquire succeeds -> DONE (2 RT, 0.5 RCU, 3 WCU)
    |     +- Parent acquire fails -> Compensate child, SLOW PATH
@@ -848,7 +849,7 @@ acquire(entity_id, resource, consume)   [cache hit: cascade=True, parent_id know
 
 The `ReturnValuesOnConditionCheckFailure=ALL_OLD` response provides the current bucket state on failure, allowing the limiter to determine whether refill would help without an additional read.
 
-**Deferred cascade compensation:** When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails.
+**Deferred cascade compensation:** When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails. A request carrying `acquire(limits=...)` is the exception (#886): the parent-only path plans the parent from its stored config, so such a request compensates the child and takes the full slow path, about 4 WCU more plus the child's read.
 
 **Entity metadata cache (issue #318):** `Repository._entity_cache` stores `{entity_id: (cascade, parent_id)}` as immutable metadata with no TTL. After the first acquire populates the cache (from `ALL_NEW` on speculative success or from the entity META record on slow path), subsequent cascade acquires fire child and parent speculative writes concurrently via `asyncio.gather` inside `speculative_consume()`. This reduces cascade latency from 2 sequential round trips to 1 parallel round trip while maintaining the same WCU cost. In sync mode, `asyncio.gather` is transformed to `self._run_in_executor(lambda: a, lambda: b)` using a lazy `ThreadPoolExecutor(max_workers=2)` for true parallel execution.
 
