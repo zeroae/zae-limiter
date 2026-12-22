@@ -1237,8 +1237,10 @@ class TestLimitAddedToExistingBucketCapacity:
     def test_a_session_quota_on_a_sharded_entity_reads_once_more(
         self, sync_limiter, capacity_counter
     ):
-        """Two shards: the seed adds the sibling read (1 Query + 1 BatchGetItem)
-        and shard 0's strongly consistent window read (1 GetItem), once."""
+        """Two shards: the seed adds the sibling read (1 Query + 1 BatchGetItem),
+        shard 0's strongly consistent window read (1 GetItem) and, no sibling
+        covering its slot, the strongly consistent read of every slot a fresh
+        grant is planned from (1 BatchGetItem, 1 RCU a slot, #878), once."""
         session = Limit.quota("session", 10, reset_after=timedelta(hours=5))
         repo = sync_limiter._repository
         repo._now_ms = lambda: self.T0
@@ -1267,8 +1269,9 @@ class TestLimitAddedToExistingBucketCapacity:
                 pass
         counts = self._counts(capacity_counter)
         assert counts["get_item"] == 1, "shard 0's window, strongly consistent"
-        assert counts["query"] == 1 and counts["batch_get_item"] == [3, 2, 2], (
-            "the sibling read a quota seed takes on a sharded entity"
+        assert counts["query"] == 1 and counts["batch_get_item"] == [3, 2, 2, 2], (
+            "the sibling read a quota seed takes on a sharded entity, and the"
+            " settled read of both slots before its fresh grant"
         )
         # The failed speculative write (refused on `xi`: its image lacks the
         # limit, which sends the request to the slow path at once rather than
