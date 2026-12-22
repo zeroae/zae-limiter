@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797743635025,
+  "lastUpdate": 1797905657406,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -42008,6 +42008,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.015189420859839427",
             "extra": "mean: 1.1062426667999943 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6007c37b4bc1246f244846828246094650e2a7a7",
+          "message": "🐛 fix(repository): stop hiding shard raise failures as lost races (#875)\n\nCloses #860\nCloses #865\n\n## Summary\n\nA shard raise that DynamoDB cancelled for a reason that is not a race (a\nvalidation error, an item collection over its size limit, a throttle)\nwas logged at debug as \"another writer got there first\". A raise that\ncould never succeed therefore failed silently on every attempt, and the\nhot shard was never split. A raise now tells the three cases apart, for\nits marker writes as well as its transaction, and a cascading child gets\nits tokens back when its parent's raise fails.\n\n```text\nraise_shards gives up (a marker write or the transaction failed)\n  remove its own markers (best effort)\n  lost condition, conflict     keep the count, debug log   (as before)\n  throttled, nothing worse     keep the count, warning     (was: debug log, or an error out of acquire())\n  anything else                raise                       (was: keep the count, debug log)\n```\n\nA throttle keeps the count because the raise runs inside `acquire()`:\npropagated, `on_unavailable=\"allow\"` admitted the request with no limit\nand `\"block\"` refused a bucket that still works.\n\n## Evidence\n\n- **Before** (`main`): a raise cancelled with a `ValidationError` reason\nreturns the old count with nothing above debug in the log; a throttled\nmarker write surfaces from `acquire()` as `RateLimiterUnavailable …\nThrottlingException … UpdateItem`; a cascade child whose parent's raise\nfails is left at 958 of 1000 tokens for a request that was never\nadmitted.\n**After:** the cancellation raises with the markers removed; four\nrequests through a throttled raise admit 801 of 1000 and reject the rest\nunder both modes, none degraded; the child is back at 998.\n- `tests/unit/test_shard_raise.py`: 80 passed. Unit suite: 8454 passed,\ngevent set: 45 passed. Patch coverage 100%, mypy and ruff clean.\n- Each new test was red first. The `acquire()`-level cases and the mixed\nmarker failure also go red with the rule they pin removed.\n- Not run locally: the integration, e2e and AWS suites (moto never\nreturns these errors, so the tests inject them at the client).\n\n## Ticket\n\n#860\n\n- [x] `ConditionalCheckFailed` and `TransactionConflict` still return\nthe known count\n- [x] A cancellation with a `ValidationError` reason, or with no reason,\nraises\n- [x] A cancellation with a `ValidationError` reason beside a\n`ConditionalCheckFailed` or `ThrottlingError` reason raises, and so does\none with an unknown reason code\n- [x] A throttled raise keeps the old count, logs a warning without the\nentity id, and does not admit a request that would otherwise be rejected\n- [x] A throttle reported on the call (`ThrottlingException`,\n`ProvisionedThroughputExceededException`, `RequestLimitExceeded`) has\nthe same outcome as a throttle cancellation reason\n- [x] The raise markers are removed in every case above\n- [x] A throttled marker write is handled as a throttled transaction is,\nand a marker write DynamoDB refuses for any other reason raises once the\nmarkers already set are removed\n\n#865\n\n- [x] A raise or doubling of the parent's shard count that throws\nrefunds the child's speculative debit before the error propagates,\nunchanged\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #860 🐛 raise_shards hides every transaction cancellation as a\nlost race\n\n## Also built\n\n- **A failed marker write goes the same way as a failed transaction.**\nThe marker reaches the hot shard first, so it is the likelier write to\nbe throttled; it still propagated into `acquire()` and left the other\nshards' markers set. It serves #860's \"does not admit a request that\nwould otherwise be rejected\" and is now that ticket's last criterion.\n\n## Also fixed\n\n- **A cascade child kept its debit when its parent's raise threw**\n(#865, found in review): 40 tokens lost per failure in the reproduction.\nIts own commit.\n\n## New issues\n\n- #866: the aggregator's `raise_bucket_shards` hides the same errors at\ndebug level.\n- #868: under `on_unavailable=\"allow\"`, a raise that fails for good now\nreaches `acquire()` as a backend error, so that request is admitted with\nno limit. Needs a decision between three options.\n- #869: a cancelled single-resource acquire keeps its debit, a\ncancellation during the parent's raise included.\n\nMinor, no issue:\n\n- An error that is not a `ClientError` (a connection failure) on a\nmarker write or the transaction skips the marker removal; the markers\nlapse after 2 s. Documented in `CLAUDE.md`, the `raise_shards` docstring\nand both doc pages.\n- A throttled raise logs one warning per attempt, with no rate limit\n(`repository.py`, `give_up`).\n\n## Council review\n\nRounds: 3\n\n| Delegate | Round 1 | Round 2 | Round 3 |\n| --- | --- | --- | --- |\n| Claude Opus | 8/10 | 8.5/10 | 9/10 |\n| GPT Astra | 8/10 | 8/10 | 9.5/10 |\n| Gemini Neon | 8/10 | 9/10 | 9.5/10 |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-21T21:09:16-05:00",
+          "tree_id": "fcae65d3d7bcd533291757b819a8576d8624a1f8",
+          "url": "https://github.com/zeroae/zae-limiter/commit/6007c37b4bc1246f244846828246094650e2a7a7"
+        },
+        "date": 1797905656334,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 30.956005229059446,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006312625241718925",
+            "extra": "mean: 32.303909777779275 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 20.867801662624057,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010755045623445574",
+            "extra": "mean: 47.92071614285476 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 47.28592070017388,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0054794016902259",
+            "extra": "mean: 21.14794393749264 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 28.626084712795258,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05183451940806317",
+            "extra": "mean: 34.93317406250185 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 27.3590626750152,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008325222395673206",
+            "extra": "mean: 36.55095979999411 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 121.29064324472793,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014921681391530284",
+            "extra": "mean: 8.24465905405664 msec\nrounds: 37"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 32.263564655984844,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006103877373277111",
+            "extra": "mean: 30.994715266668514 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 35.18702650110061,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006048185867931998",
+            "extra": "mean: 28.41956537500323 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 28.172544836994852,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04816493758125296",
+            "extra": "mean: 35.49555092683169 msec\nrounds: 41"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 31.131611649231793,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005160143465814688",
+            "extra": "mean: 32.12169068750015 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 31.882559342864294,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006925767187546549",
+            "extra": "mean: 31.36511059999994 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 25.65024976161223,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01011813388625567",
+            "extra": "mean: 38.98597515789435 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 34.44135633155131,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0037899743063295618",
+            "extra": "mean: 29.034861181814488 msec\nrounds: 33"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9191613872728046,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006199315668158002",
+            "extra": "mean: 521.0609209999973 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.8718906457358608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03865976113579816",
+            "extra": "mean: 534.2192409999939 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9573837185124336,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016822358278026754",
+            "extra": "mean: 1.0445132716000045 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.861444207858291,
+            "unit": "iter/sec",
+            "range": "stddev: 0.17706823800613164",
+            "extra": "mean: 1.1608412835999957 sec\nrounds: 5"
           }
         ]
       }
