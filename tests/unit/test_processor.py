@@ -2663,7 +2663,10 @@ class TestPropagateShardsCount:
         clones = _clone_items(mock_table)
 
         assert len(update_calls) == 1  # shard 1
-        assert "shard_count < :new" in update_calls[0].kwargs["ConditionExpression"]
+        stamp = update_calls[0].kwargs
+        assert "#qsc < :qnew" in stamp["ConditionExpression"]
+        assert stamp["ExpressionAttributeNames"]["#qsc"] == "shard_count"
+        assert stamp["ExpressionAttributeValues"][":qnew"] == 4
 
         assert len(clones) == 2  # shards 2 and 3
         for item in clones:
