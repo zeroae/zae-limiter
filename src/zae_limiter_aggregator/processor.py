@@ -1784,10 +1784,7 @@ def raise_bucket_shards(
                 ReturnValuesOnConditionCheckFailure="ALL_OLD",
                 **marker,
             )
-            marked.append(shard)
             image = response.get("Attributes") or {}
-            seen = max(seen, shard_raise.stored_count(image))
-            images[shard] = image
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
                 marked.append(shard)
@@ -1798,25 +1795,28 @@ def raise_bucket_shards(
                 images[shard] = None  # no item at this slot
                 continue
             ours = held.get(BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
-            if ours and int(e.response.get("ResponseMetadata", {}).get("RetryAttempts", 0)) > 0:
-                # The SDK sent this write twice and the first landed: the
-                # marker it fails on is this raise's own, and the image is the
-                # shard as it stands under it (as `Repository.raise_shards`).
-                marked.append(shard)
-                seen = max(seen, shard_raise.stored_count(held))
-                images[shard] = held
-                continue
-            images[shard] = None
-            busy = True  # another raise's live marker
-            break
+            if not (ours and write_errors.was_resent(e)):
+                images[shard] = None
+                busy = True  # another raise's live marker
+                break
+            # The SDK sent this write twice and the first landed: the marker
+            # it fails on is this raise's own, and the image is the shard as
+            # it stands under it (as `Repository.raise_shards`).
+            image = held
         except Exception as e:
-            # No reply at all (a connection error), or a count that cannot be
-            # read. Kept, not raised: raised here it would leave the markers
-            # the earlier shards took set.
-            if shard not in marked:
-                marked.append(shard)
+            # No reply at all (a connection error). Kept, not raised: raised
+            # here it would leave the markers the earlier shards took set.
+            marked.append(shard)
             failed = e
             break
+        marked.append(shard)
+        try:
+            seen = max(seen, shard_raise.stored_count(image))
+        except Exception as e:
+            # A count that cannot be read, kept for the same reason.
+            failed = e
+            break
+        images[shard] = image
 
     def release() -> None:
         # Conditioned on this raise's own deadline, so a shard it never

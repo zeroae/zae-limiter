@@ -82,6 +82,16 @@ def is_throttled(error: ClientError) -> bool:
     return bool(reasons & THROTTLE_REASONS) and reasons <= THROTTLE_REASONS | LOST_RACE_REASONS
 
 
+def was_resent(error: ClientError) -> bool:
+    """Whether the SDK sent the request more than once before this answer (#731).
+
+    A stamp keeps the SDK's retries, so a failed condition on a request that
+    was re-sent may be failing on what an earlier send of the same request
+    wrote, not on another writer's change.
+    """
+    return int(error.response.get("ResponseMetadata", {}).get("RetryAttempts", 0)) > 0
+
+
 def failure_codes(error: BaseException) -> str:
     """What failed, for a log line: the error's type and DynamoDB's codes.
 

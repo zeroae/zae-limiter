@@ -357,6 +357,7 @@ def _refusal_in(error: BaseException) -> Exception | None:
 _cancellation_reasons = write_errors.cancellation_reasons
 _is_lost_race = write_errors.is_lost_race
 _is_throttled = write_errors.is_throttled
+_was_resent = write_errors.was_resent
 
 
 def _marker_failure_rank(error: Exception) -> int:
@@ -413,16 +414,6 @@ def _resendable() -> Iterator[None]:
         yield
     finally:
         _RESENDABLE.reset(token)
-
-
-def _was_resent(error: ClientError) -> bool:
-    """Whether the SDK sent the request more than once before this answer (#731).
-
-    A stamp keeps the SDK's retries, so a failed condition on a request that
-    was re-sent may be failing on what an earlier send of the same request
-    wrote, not on another writer's change.
-    """
-    return int(error.response.get("ResponseMetadata", {}).get("RetryAttempts", 0)) > 0
 
 
 def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any) -> None:

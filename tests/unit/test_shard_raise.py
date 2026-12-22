@@ -3529,6 +3529,45 @@ class TestTheAggregatorRaiseSaysWhyItFailed:
             assert item["shard_count"] == {"N": "4"}
         assert [r["level"] for r in _aggregator_logs(capsys) if r["level"] != "DEBUG"] == []
 
+    async def test_an_unreadable_count_on_its_own_resent_marker_is_kept_in(
+        self, two_shards, clock, capsys
+    ) -> None:
+        """A re-sent marker write whose image holds a count that cannot be read.
+
+        Raised from the handler of the failed condition, it escaped the raise
+        with both markers set and put an error on the batch.
+        """
+        from unittest.mock import MagicMock
+
+        from botocore.exceptions import ClientError
+
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = two_shards
+        real = TestTheAggregatorRaise._client()
+        mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+
+        def update_item(**kwargs):
+            reply = real.update_item(**kwargs)
+            if kwargs.get("UpdateExpression") == mark and kwargs["Key"]["PK"]["S"].endswith("#1"):
+                try:
+                    real.update_item(**kwargs)  # the SDK's second send
+                except ClientError as refused:
+                    refused.response["ResponseMetadata"]["RetryAttempts"] = 1
+                    refused.response["Item"]["shard_count"] = {"N": "1.5"}
+                    raise
+            return reply
+
+        client = MagicMock(wraps=real)
+        client.update_item.side_effect = update_item
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 2, clock.now
+        )
+        assert raised == 2
+        await _assert_left_at_two_shards(repo)
+        assert [record["level"] for record in _aggregator_logs(capsys)] == ["ERROR"]
+
     async def test_another_raises_live_marker_is_no_failure(self, limiter, clock, capsys) -> None:
         """A shard another raise holds is a lost race with nothing to report."""
         from zae_limiter_aggregator.processor import raise_bucket_shards
