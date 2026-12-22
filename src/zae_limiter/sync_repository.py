@@ -7066,12 +7066,15 @@ class SyncRepository:
                 has (#885), except an IAM denial, which ``acquire()`` raises
                 as ``PermissionDenied`` under every mode (#751). A sibling
                 stamp that is denied is raised too, once every sibling was
-                tried (#888); any other failed stamp is logged.
+                tried (#888); any other failed stamp is logged. So is a
+                denied re-send of a doubling that had landed, once the
+                siblings were stamped and the count learned.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
         generation: int | None = None
         stamp_generation: int | None = None
+        denied: ClientError | None = None
         held = self._cached_bucket(entity_id, resource)
         if current_count >= schema.MAX_SHARD_COUNT:
             if (entity_id, resource) not in self._shard_cap_warned:
@@ -7128,6 +7131,7 @@ class SyncRepository:
             elif landed is not None:
                 effective_count = new_count
                 stamp_generation = generation = landed
+                denied = _marker_denial(e)
             elif _is_item_transaction_conflict(e):
                 effective_count = current_count
             elif _is_throttled(e):
@@ -7162,9 +7166,12 @@ class SyncRepository:
                 )
         if generation is None and self._cached_bucket(entity_id, resource)[0] is not None:
             return self._cached_shard_count(entity_id, resource)
-        return self._learn_shard_count(
+        count = self._learn_shard_count(
             entity_id, resource, effective_count, meta=meta, sgen=generation
         )
+        if denied is not None:
+            raise denied
+        return count
 
     def _doubling_landed(
         self, entity_id: str, resource: str, new_count: int, error: Exception

@@ -477,6 +477,29 @@ class TestADoublingWhoseOutcomeStaysUnknown:
 
         assert failure.value.operation_name == "UpdateItem"
 
+    @pytest.mark.parametrize("shards", [1, 2])
+    async def test_a_re_send_that_is_denied_is_raised_once_settled(self, limiter, faults, shards):
+        """The first send landed and answered a 500, the re-send was denied. With
+        one shard there is no sibling stamp to meet the same denial, and the
+        doubling returned as if nothing had been refused (#751)."""
+        repo = await _shards(limiter, shards)
+        faults.lose("UpdateItem", match=_doubles_shard_0, status=500)
+        faults.lose(
+            "UpdateItem",
+            match=_doubles_shard_0,
+            land=False,
+            status=400,
+            code="AccessDeniedException",
+            times=EVERY_SEND,
+        )
+
+        with pytest.raises(ClientError) as failure:
+            await repo.bump_shard_count("e", "r", shards)
+
+        assert failure.value.response["Error"]["Code"] == "AccessDeniedException"
+        assert await _counts(limiter, shards) == [2 * shards] * shards
+        assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 2 * shards
+
     async def test_a_read_that_is_denied_is_raised(self, limiter, faults):
         """A missing permission does not heal (#751): it is not the write's error
         that stands, or ``acquire()`` would log it and carry on."""

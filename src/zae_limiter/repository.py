@@ -8237,13 +8237,16 @@ class Repository:
                 has (#885), except an IAM denial, which ``acquire()`` raises
                 as ``PermissionDenied`` under every mode (#751). A sibling
                 stamp that is denied is raised too, once every sibling was
-                tried (#888); any other failed stamp is logged.
+                tried (#888); any other failed stamp is logged. So is a
+                denied re-send of a doubling that had landed, once the
+                siblings were stamped and the count learned.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
         generation: int | None = None
         # The generation to stamp the siblings in, when this call owns that.
         stamp_generation: int | None = None
+        denied: ClientError | None = None
         held = self._cached_bucket(entity_id, resource)
         if current_count >= schema.MAX_SHARD_COUNT:
             # Refused: the share per shard would fall below what a request
@@ -8335,6 +8338,9 @@ class Repository:
                 # Shard 0 stores the new count: the doubling is done.
                 effective_count = new_count
                 stamp_generation = generation = landed
+                # A re-send that was denied is still a denial (#751): raised
+                # below, once the siblings were tried and the count learned.
+                denied = _marker_denial(e)
             elif _is_item_transaction_conflict(e):
                 # Shard 0 stayed contended through the retries (#724): skip
                 # this doubling rather than fail the acquire. The caller's slow
@@ -8408,9 +8414,12 @@ class Repository:
             # collapsed bucket's count back. The cached count stands.
             return self._cached_shard_count(entity_id, resource)
         # Update entity cache with new shard_count (monotonic within a generation)
-        return self._learn_shard_count(
+        count = self._learn_shard_count(
             entity_id, resource, effective_count, meta=meta, sgen=generation
         )
+        if denied is not None:
+            raise denied
+        return count
 
     async def _doubling_landed(
         self, entity_id: str, resource: str, new_count: int, error: Exception
