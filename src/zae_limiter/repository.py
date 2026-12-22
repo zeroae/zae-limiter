@@ -36,6 +36,7 @@ from .bucket import (
     express_created,
     fill_params,
     settle,
+    would_refill_satisfy,
 )
 from .config_cache import CacheStats, ConfigCache, ConfigSource
 from .exceptions import (
@@ -6472,6 +6473,41 @@ class Repository:
             result.old_buckets = states
         return result
 
+    @staticmethod
+    def _short_once_converted(
+        states: list[BucketState],
+        consume: dict[str, int],
+        now_ms: int,
+        vu_closed: bool,
+    ) -> list[BucketState] | None:
+        """The image as a slow pass would read it, when that pass would reject ``consume``.
+
+        For an image holding a dripping ``tk``, judged as the slow pass would
+        judge it (#867): each dripping ``tk`` is converted first, exactly
+        (:func:`convert_to_fill_instant`, on copies), where a ``tk`` projection
+        floors a shard's rate and reads less than the conversion gives (992
+        for 1000 millitokens at 16 shards). The converted states are returned
+        so the rejection reads the balance the rejection cache keeps
+        (:meth:`_remember_bucket_image`).
+        ``None`` when the request fits or only the slow pass can tell.
+
+        With the item's ``vu`` closed, a quota's reset or a schedule's boundary
+        may be pending, and only the slow pass applies one. So the request is
+        short only when every requested limit drips with no schedule: nothing
+        pending can raise those. Any other request is left to the slow path.
+        """
+        projected = [replace(state) for state in states]
+        for state in projected:
+            convert_to_fill_instant(state)
+        if vu_closed and any(
+            state.limit_name in consume and (not state.is_dripping_state or state.sched)
+            for state in projected
+        ):
+            return None
+        if would_refill_satisfy(projected, consume, now_ms)[0]:
+            return None
+        return projected
+
     def _learn_from_image(
         self,
         entity_id: str,
@@ -6535,7 +6571,10 @@ class Repository:
         (:meth:`_debit_soft_fill`). A quota on the item keeps today's ``tk``
         terms. Anything the two writes cannot express goes to the slow path as
         ``SCHEDULE_BOUNDARY``: a closed window, a schedule boundary since the
-        item's ``xi``, an expired stamp, a limit missing from the item.
+        item's ``xi``, an expired stamp, a limit missing from the item, a
+        requested limit that drips but still holds ``tk`` (#867; one a fresh
+        image shows its refill cannot cover is ``APP_LIMIT_EXHAUSTED`` instead,
+        as on any ``tk`` item: :meth:`_short_once_converted`).
 
         Returns None, writing nothing, when an image from the cache (not
         ``fresh``) would send the request anywhere but to a write (a route
@@ -6608,6 +6647,39 @@ class Repository:
                 (until := by_name[name].soft_until_ms) is not None and until <= now_ms
                 for name in consume
             ):
+                return _route(boundary)
+            if not bypassed and any(
+                by_name[name].fill_instant is None and by_name[name].is_dripping_state
+                for name in consume
+            ):
+                # A limit that drips but still holds `tk`: a quota that a limit
+                # change made a rate limit of the same name, whose balance the
+                # change left as it was. Only the slow pass converts it (#818).
+                # Debited here as a quota's `tk`, its write carries the `vu`
+                # guard, which the change's `vu = 0` fails on every send until
+                # the budget is spent: the contended 429, for good (#867).
+                converted = (
+                    self._short_once_converted(states, consume, now_ms, vu_closed)
+                    if fresh
+                    else None
+                )
+                if converted is not None:
+                    # Short even with its refill counted: exhausted, as on any
+                    # item still holding `tk`, so the limiter rejects at once
+                    # or tries another shard. A slow pass that only rejects
+                    # writes nothing: sent there, the shard would stay
+                    # unconverted, pay the slow path's reads on every
+                    # rejection and never let a sibling serve the request.
+                    # The 429 reads the converted states, as the rejection
+                    # cache does (`_remember_bucket_image`): the image's own
+                    # floor a sharded refill.
+                    return self._image_result(
+                        seen,
+                        converted,
+                        shard_id,
+                        success=False,
+                        reason=SpeculativeFailureReason.APP_LIMIT_EXHAUSTED,
+                    )
                 return _route(boundary)
             xi = int(item[schema.BUCKET_FIELD_XI]["N"])
 
@@ -8030,6 +8102,17 @@ class Repository:
             # it here can only under-reject (ADR-151 decision 8).
             self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
             return
+        if schema.BUCKET_FIELD_XI in item and any(
+            state.fill_instant is None and state.is_dripping_state for state in buckets
+        ):
+            # A dripping limit still held as `tk` on an item storing fill
+            # instants: a quota that a limit change made a rate limit (#867).
+            # Kept as the slow pass reads it, converted exactly, on copies: a
+            # `tk` projection floors a sharded refill, and the cache would
+            # steer a request off a shard that holds what it asks for.
+            buckets = [replace(state) for state in buckets]
+            for state in buckets:
+                convert_to_fill_instant(state)
         vu_raw = item.get(schema.BUCKET_FIELD_VU, {}).get("N")
         ttl_raw = item.get("ttl", {}).get("N")
         self._rejection_cache.store(
