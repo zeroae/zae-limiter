@@ -15,7 +15,15 @@ import pytest
 from tests.fixtures.balances import balance_milli
 from tests.fixtures.sharding import mark_wcu_hot, pinned_shard
 from tests.unit.test_fill_instant_fast_path import RESOURCE, T0, Clock
-from zae_limiter import Limit, RateLimiter, RateLimitExceeded, Repository, schema, shard_raise
+from zae_limiter import (
+    Limit,
+    OnUnavailable,
+    RateLimiter,
+    RateLimitExceeded,
+    Repository,
+    schema,
+    shard_raise,
+)
 from zae_limiter import fill_instant as fi
 from zae_limiter.bucket import balance_milli_at
 from zae_limiter.schema import BUCKET_FIELD_FI, BUCKET_FIELD_TC, bucket_attr, pk_bucket, sk_state
@@ -807,10 +815,10 @@ class TestTheClientRaiseGivesUp:
         client = await repo._get_client()
         real = client.transact_write_items
 
-        async def throttled(**kwargs):
-            raise ClientError({"Error": {"Code": "ThrottlingException"}}, "TransactWriteItems")
+        async def broken(**kwargs):
+            raise ClientError({"Error": {"Code": "InternalServerError"}}, "TransactWriteItems")
 
-        client.transact_write_items = throttled
+        client.transact_write_items = broken
         try:
             with pytest.raises(ClientError):
                 await repo.raise_shards("e1", RESOURCE, 1)
@@ -843,6 +851,230 @@ class TestTheClientRaiseGivesUp:
             client.update_item = real
         item = await _item(repo, "e1", 0)
         assert item is not None and schema.BUCKET_FIELD_RAISE in item  # lapses at its deadline
+
+
+def _cancelled(*codes: str):
+    """A ``TransactionCanceledException`` as DynamoDB reports it: one reason per item.
+
+    An item with no error carries the literal code ``"None"``:
+    https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html
+    """
+    from botocore.exceptions import ClientError
+
+    return ClientError(
+        {
+            "Error": {
+                "Code": "TransactionCanceledException",
+                "Message": "Transaction cancelled, please refer cancellation reasons for "
+                f"specific reasons [{', '.join(codes)}]",
+            },
+            "CancellationReasons": [{"Code": code} for code in codes],
+        },
+        "TransactWriteItems",
+    )
+
+
+def _call_error(code: str):
+    """An error DynamoDB reports on the ``TransactWriteItems`` call itself."""
+    from botocore.exceptions import ClientError
+
+    return ClientError({"Error": {"Code": code}}, "TransactWriteItems")
+
+
+@pytest.fixture
+async def two_shards(limiter, clock):
+    """A bucket already raised to two shards, as in #860's reproduction."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [RPM], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpm=1)
+    assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+    return repo
+
+
+async def _fail_the_transaction(repo, monkeypatch, error) -> list[dict[str, Any]]:
+    """Make the raise's ``TransactWriteItems`` fail with ``error``; nothing lands.
+
+    Returns the list each refused call is appended to.
+    """
+    client = await repo._get_client()
+    refused: list[dict[str, Any]] = []
+
+    async def fail(**kwargs):
+        refused.append(kwargs)
+        raise error
+
+    monkeypatch.setattr(client, "transact_write_items", fail)
+    return refused
+
+
+async def _assert_left_at_two_shards(repo) -> None:
+    """The raise wrote nothing and removed its own markers."""
+    for shard in range(2):
+        item = await _item(repo, "e1", shard)
+        assert item is not None and schema.BUCKET_FIELD_RAISE not in item
+        assert item["shard_count"] == {"N": "2"}
+    assert await _item(repo, "e1", 2) is None
+
+
+class TestACancelledRaiseIsNotAlwaysALostRace:
+    """Only a lost condition or a conflict means another writer got there first (#860).
+
+    DynamoDB also cancels a transaction that can never succeed. Read as a lost
+    race, such a raise failed on every attempt with nothing above debug in the
+    log, and the hot shard was never split.
+    """
+
+    @pytest.mark.parametrize(
+        "codes",
+        [
+            ("None", "ValidationError", "None", "None", "None"),
+            ("ItemCollectionSizeLimitExceeded", "None", "None", "None", "None"),
+            ("ConditionalCheckFailed", "ValidationError", "None", "None", "None"),
+            ("ThrottlingError", "ValidationError", "None", "None", "None"),
+            ("None", "None", "ACodeAddedLater", "None", "None"),
+        ],
+        ids=[
+            "validation-error",
+            "item-collection-too-large",
+            "beside-a-lost-condition",
+            "beside-a-throttle",
+            "unknown-reason",
+        ],
+    )
+    async def test_a_cancellation_that_is_not_a_race_raises(
+        self, two_shards, monkeypatch, codes
+    ) -> None:
+        from botocore.exceptions import ClientError
+
+        repo = two_shards
+        await _fail_the_transaction(repo, monkeypatch, _cancelled(*codes))
+        with pytest.raises(ClientError, match="TransactionCanceledException"):
+            await repo.raise_shards("e1", RESOURCE, 2)
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize(
+        "reasons",
+        [None, [], [{"Code": "None"}] * 5],
+        ids=["no-reasons-field", "empty-list", "no-item-names-an-error"],
+    )
+    async def test_a_cancellation_that_gives_no_reason_raises(
+        self, two_shards, monkeypatch, reasons
+    ) -> None:
+        from botocore.exceptions import ClientError
+
+        repo = two_shards
+        response: dict[str, Any] = {"Error": {"Code": "TransactionCanceledException"}}
+        if reasons is not None:
+            response["CancellationReasons"] = reasons
+        await _fail_the_transaction(repo, monkeypatch, ClientError(response, "TransactWriteItems"))
+        with pytest.raises(ClientError, match="TransactionCanceledException"):
+            await repo.raise_shards("e1", RESOURCE, 2)
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize(
+        "codes",
+        [
+            ("ConditionalCheckFailed", "None", "None", "None", "None"),
+            ("None", "TransactionConflict", "None", "None", "None"),
+            ("ConditionalCheckFailed", "TransactionConflict", "None", "None", "None"),
+        ],
+        ids=["lost-condition", "conflict", "both"],
+    )
+    async def test_a_lost_race_still_returns_the_known_count(
+        self, two_shards, monkeypatch, caplog, codes
+    ) -> None:
+        repo = two_shards
+        await _fail_the_transaction(repo, monkeypatch, _cancelled(*codes))
+        with caplog.at_level("WARNING", logger="zae_limiter.repository"):
+            assert await repo.raise_shards("e1", RESOURCE, 2) == 2
+        assert not caplog.records  # an ordinary race is not worth a warning
+        await _assert_left_at_two_shards(repo)
+
+    async def test_a_conflict_reported_on_the_call_still_returns_the_known_count(
+        self, two_shards, monkeypatch
+    ) -> None:
+        repo = two_shards
+        await _fail_the_transaction(repo, monkeypatch, _call_error("TransactionConflictException"))
+        assert await repo.raise_shards("e1", RESOURCE, 2) == 2
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize(
+        "codes",
+        [
+            ("None", "ThrottlingError", "None", "None", "None"),
+            ("ProvisionedThroughputExceeded", "None", "None", "None", "None"),
+            ("ConditionalCheckFailed", "ThrottlingError", "None", "None", "None"),
+        ],
+        ids=["on-demand", "provisioned", "beside-a-lost-condition"],
+    )
+    async def test_a_throttled_raise_keeps_the_count_and_warns(
+        self, two_shards, monkeypatch, caplog, codes
+    ) -> None:
+        """A throttle is not a race, but it clears: the next ``wcu`` exhaustion raises."""
+        repo = two_shards
+        await _fail_the_transaction(repo, monkeypatch, _cancelled(*codes))
+        with caplog.at_level("WARNING", logger="zae_limiter.repository"):
+            assert await repo.raise_shards("e1", RESOURCE, 2) == 2
+        [record] = caplog.records
+        message = record.getMessage()
+        assert record.levelname == "WARNING"
+        assert "throttled" in message and RESOURCE in message
+        assert "e1" not in message  # never the entity id: it is routinely an API key
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize(
+        "code",
+        ["ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded"],
+    )
+    async def test_a_throttle_reported_on_the_call_keeps_the_count_and_warns(
+        self, two_shards, monkeypatch, caplog, code
+    ) -> None:
+        """DynamoDB reports a throttle either way; it is the same throttle."""
+        repo = two_shards
+        await _fail_the_transaction(repo, monkeypatch, _call_error(code))
+        with caplog.at_level("WARNING", logger="zae_limiter.repository"):
+            assert await repo.raise_shards("e1", RESOURCE, 2) == 2
+        [record] = caplog.records
+        assert record.levelname == "WARNING" and "throttled" in record.getMessage()
+        assert "e1" not in record.getMessage()
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize(
+        "throttle",
+        [
+            _cancelled("ThrottlingError", "None", "None"),
+            _call_error("ProvisionedThroughputExceededException"),
+        ],
+        ids=["cancelled", "on-the-call"],
+    )
+    async def test_a_throttled_raise_inside_acquire_still_limits_the_request(
+        self, limiter, clock, monkeypatch, mode, throttle
+    ) -> None:
+        """The raise runs inside ``acquire()``: a throttle there is not an outage.
+
+        Propagated, ALLOW admitted the request with no limit (a degraded lease
+        debits nothing) and BLOCK refused a bucket that still works.
+        """
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        refused = await _fail_the_transaction(repo, monkeypatch, throttle)
+        admitted = 1
+        for _ in range(4):
+            await _drain_wcu(repo, "e1", clock.now)  # hot: every write tries to raise
+            try:
+                async with limiter.acquire(
+                    "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
+                ) as lease:
+                    assert not lease.degraded
+                    admitted += 400
+            except RateLimitExceeded:
+                pass
+        assert len(refused) == 2  # each admitted request tried the raise and was throttled
+        assert admitted == 801  # the third and fourth were rejected: 199 left of 1000
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [199_000]
+        assert (await _item(repo, "e1", 0))["shard_count"] == {"N": "1"}
 
 
 class TestTheAggregatorRaise:
