@@ -17912,3 +17912,114 @@ class TestAnAcquireCancelledBeforeItsLease:
         # The debit, then its refund, which was refused.
         assert faults.count("UpdateItem", _bucket_of("user")) == sent + 2
         assert await _tokens_consumed(limiter, "user") == before + 40
+
+
+_SEEDED = [
+    pytest.param(Limit.per_day("bbb", 1000), id="rate"),
+    pytest.param(Limit.quota("bbb", 1000, cron="0 0 * * *"), id="quota"),
+]
+
+
+class TestARefundAfterSeedingEveryLimit:
+    """A lease whose acquire seeded its limits can hand tokens back (#862).
+
+    ``set_limits()`` replaced the entity's limits with differently named ones,
+    so the bucket item holds none of them and the next acquire seeds them all
+    (#633). That lease recorded neither the ``xi`` its write stamped nor an
+    image of the item, and every refund of it was dropped without a word.
+    """
+
+    async def _a_bucket_holding_none_of_its_limits(self, limiter, *limits: Limit) -> int:
+        repo = limiter._repository
+        await repo.set_limits("e1", [Limit.per_day("aaa", 1000)], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 1}):
+            pass
+        await repo.set_limits("e1", list(limits), resource="gpt-4")
+        return now_ms
+
+    async def _held(self, limiter, name: str, now_ms: int) -> tuple[int, int]:
+        """``name``'s balance and consumption counter on shard 0, in millitokens."""
+        repo = limiter._repository
+        item = await repo._get_item_consistent(
+            pk_bucket(repo._namespace_id, "e1", "gpt-4", 0), sk_state()
+        )
+        return balance_milli(repo, item, name, now_ms), int(item[f"b_{name}_tc"]["N"])
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_rollback_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_release_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 400}) as lease:
+            await lease.release(bbb=400)
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_negative_adjustment_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 400}) as lease:
+            await lease.adjust(bbb=-400)
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    async def test_a_quota_refund_is_not_trimmed(self, limiter):
+        """The lease holds an image of the item, so its credit is checked against
+        the ceiling and lands as it is: no ``vu = 0`` forcing a slow pass."""
+        repo = limiter._repository
+        quota = Limit.quota("bbb", 1000, cron="0 0 * * *")
+        await self._a_bucket_holding_none_of_its_limits(limiter, quota)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        item = await repo._get_item_consistent(
+            pk_bucket(repo._namespace_id, "e1", "gpt-4", 0), sk_state()
+        )
+        assert int(item["vu"]["N"]) > 0
+
+    async def test_a_quota_seeded_before_a_limit_the_lease_never_moved(self, limiter):
+        """A quota seeded first has no ``xi`` of its own; the item's is on the
+        limit read off it, which this lease named and did not move."""
+        repo = limiter._repository
+        aaa = Limit.per_day("aaa", 1000)
+        await repo.set_limits("e1", [aaa], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 10}):
+            pass
+        quota = Limit.quota("bbb", 1000, cron="0 0 * * *")
+        await repo.set_limits("e1", [quota, aaa], resource="gpt-4")
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 1, "aaa": 0}) as lease:
+            await lease.adjust(aaa=-10)
+
+        assert await self._held(limiter, "aaa", now_ms) == (1_000_000, 0)
+
+    async def test_a_seed_listed_before_a_limit_the_item_holds(self, limiter):
+        """The return's ``xi`` was read off the lease's first entry only, so a
+        seed listed first lost its refund beside a limit the item carries."""
+        repo = limiter._repository
+        aaa, bbb = Limit.per_day("aaa", 1000), Limit.per_day("bbb", 1000)
+        await repo.set_limits("e1", [aaa], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 1}):
+            pass
+        await repo.set_limits("e1", [bbb, aaa], resource="gpt-4")
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
