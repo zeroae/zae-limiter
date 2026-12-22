@@ -1690,10 +1690,8 @@ class RateLimiter:
             else None
         )
 
-        # Disabled wins over every other classification: no refill or slow-path
-        # retry can help (ADR-125). The child's speculatively consumed tokens
-        # must be returned before the exception propagates.
-        if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
+        async def refund_child() -> None:
+            """Return what the child's fast-path write debited."""
             await self._compensate_child(
                 entity_id,
                 resource,
@@ -1701,21 +1699,26 @@ class RateLimiter:
                 result.shard_id,
                 result.buckets,
                 bypassed=result.bypassed,
+                # An override enforces every limit it lets the fast path debit
+                # (review D11), whatever the item's soft stamp says: a debit
+                # left on one is a second charge once the slow path debits it,
+                # or a charge for a request that is rejected. Never one that
+                # did not land, which would mint the request's tokens.
+                return_soft=overridden and not result.soft_debit_lost,
             )
+
+        # Disabled wins over every other classification: no refill or slow-path
+        # retry can help (ADR-125). The child's speculatively consumed tokens
+        # must be returned before the exception propagates.
+        if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
+            await refund_child()
             raise ResourceDisabled(entity_id=parent_id, resource=resource, level="bucket")
 
         # A parent still undecided when the budget ran out (ADR-154) refunds
         # the child, as any failed parent write does (ADR-146), and the
         # request is answered as contended (#724).
         if parent_result.failure_reason == SpeculativeFailureReason.UNDECIDED:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             raise _undecided_rejection(
                 [*result.buckets, *(parent_result.old_buckets or [])], consume, now_ms
             )
@@ -1734,51 +1737,23 @@ class RateLimiter:
         # that shard clears it (#741). The drawn shard was a uniform draw, so
         # pinning it concentrates nothing.
         if parent_result.failure_reason is SpeculativeFailureReason.SCHEDULE_BOUNDARY:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             return None, parent_hint
 
         if parent_result.old_buckets is None:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             return None, parent_hint
 
         parent_names = {b.limit_name for b in parent_result.old_buckets}
         if not all(name in parent_names for name in consume):
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             return None, parent_hint
 
         would_help, parent_statuses = would_refill_satisfy(
             parent_result.old_buckets, consume, now_ms
         )
         if not would_help:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             child_statuses = declared_statuses(result.buckets, consume, now_ms)
             raise RateLimitExceeded(child_statuses + parent_statuses)
 
@@ -1801,28 +1776,14 @@ class RateLimiter:
                 # The raise or doubling failed, with an error acquire() refuses
                 # under every mode (#868), and the child is already debited
                 # (#865): give its tokens back before the error propagates.
-                await self._compensate_child(
-                    entity_id,
-                    resource,
-                    consume,
-                    result.shard_id,
-                    result.buckets,
-                    bypassed=result.bypassed,
-                )
+                await refund_child()
                 raise
             if parent_shard != parent_result.shard_id:
                 # The doubling drew from range(old_count, new_count), so this
                 # shard does not exist yet: a parent-only attempt could only
                 # resolve limits, read a miss and return None. Hand the child
                 # straight to the full slow path, which creates it.
-                await self._compensate_child(
-                    entity_id,
-                    resource,
-                    consume,
-                    result.shard_id,
-                    result.buckets,
-                    bypassed=result.bypassed,
-                )
+                await refund_child()
                 return None, (parent_id, parent_shard)
 
         if overridden:
@@ -1831,14 +1792,7 @@ class RateLimiter:
             # declares was not debited on the parent, and a parent with no
             # stored config failed the request with a ValidationError. The full
             # slow path plans child and parent from the override.
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             return None, parent_hint
 
         # Refill would help — build child entries for parent-only slow path
@@ -1879,22 +1833,13 @@ class RateLimiter:
                 parent_shard_count,
             )
         except Exception:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             raise
 
         if parent_lease is not None:
             return parent_lease, parent_hint
 
-        await self._compensate_child(
-            entity_id, resource, consume, result.shard_id, result.buckets, bypassed=result.bypassed
-        )
+        await refund_child()
         return None, parent_hint
 
     async def _shard_after_wcu_exhaustion(
@@ -2010,10 +1955,17 @@ class RateLimiter:
         shard_id: int,
         buckets: "list[BucketState] | None" = None,
         bypassed: bool = False,
+        return_soft: bool = False,
     ) -> None:
         """Compensate a speculatively consumed child by adding tokens back."""
         await self._compensate_speculative(
-            entity_id, resource, consume, shard_id, buckets, bypassed=bypassed
+            entity_id,
+            resource,
+            consume,
+            shard_id,
+            buckets,
+            bypassed=bypassed,
+            return_soft=return_soft,
         )
 
     def _shortfall(
@@ -2177,6 +2129,7 @@ class RateLimiter:
         shard_id: int,
         buckets: "list[BucketState] | None" = None,
         bypassed: bool = False,
+        return_soft: bool = False,
     ) -> None:
         """Compensate a speculative write by adding consumed tokens back.
 
@@ -2202,12 +2155,16 @@ class RateLimiter:
         consume_all = consume
         # A fill instant the debit moved goes back by its exact return
         # (ADR-155): no balance condition, pinned on what it was computed
-        # against. A soft one is left: it was debited after admission, by a
-        # write that may have given up, and only its reporting is at stake.
+        # against. A soft one is left unless the caller knows its debit landed
+        # and asks for it (`return_soft`): it was debited after admission, by
+        # a write that may have given up, and for a request without an
+        # override only its reporting is at stake.
         fill = {
             b.limit_name: b
             for b in buckets or ()
-            if b.fill_instant is not None and not b.soft and b.limit_name in consume
+            if b.fill_instant is not None
+            and (return_soft or not b.soft)
+            and b.limit_name in consume
         }
         if fill and not bypassed:
             consume = {name: amount for name, amount in consume.items() if name not in fill}

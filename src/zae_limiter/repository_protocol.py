@@ -124,6 +124,10 @@ class SpeculativeResult:
         stale: On an ``UNDECIDED`` failure, the shard is a sibling of another
             bucket generation than shard 0's (ADR-157, #858): nothing was
             written, and its image says nothing about this bucket.
+        soft_debit_lost: On success, the debit of the request's soft fill
+            instants, sent after admission (ADR-154), did not land: it gave up
+            or failed, and ``buckets`` is the image before it. A refund must
+            not return a debit that was never made.
     """
 
     success: bool
@@ -146,6 +150,7 @@ class SpeculativeResult:
     sgen: int | None = None
     debited_parent_id: str | None = None
     stale: bool = False
+    soft_debit_lost: bool = False
 
     @property
     def stamp_is_policy(self) -> bool:

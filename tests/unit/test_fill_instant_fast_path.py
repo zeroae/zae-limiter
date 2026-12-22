@@ -636,13 +636,11 @@ class TestSoftDebitGivesUp:
     async def test_it_stops_on_what_it_cannot_debit(self, limiter, clock, caplog, mutation) -> None:
         repo = await self._setup(limiter)
         item = await _raw(repo, "e1")
-        states = repo._deserialize_composite_bucket(item)
         if mutation == "no-xi":
             item = {k: v for k, v in item.items() if k != "xi"}
         else:
             item = {k: v for k, v in item.items() if not k.startswith("b_tpm_")}
-        result = await repo._debit_soft_fill("e1", RESOURCE, 0, {"tpm": 1_000}, item, states)
-        assert result == states
+        assert await repo._debit_soft_fill("e1", RESOURCE, 0, {"tpm": 1_000}, item) is None
         assert "soft debit given up" in caplog.text
 
 

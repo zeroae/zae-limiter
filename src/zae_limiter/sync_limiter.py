@@ -1345,7 +1345,9 @@ class SyncRateLimiter:
             if _slow_path_needs_this_parent_shard(parent_result, consume)
             else None
         )
-        if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
+
+        def refund_child() -> None:
+            """Return what the child's fast-path write debited."""
             self._compensate_child(
                 entity_id,
                 resource,
@@ -1353,63 +1355,32 @@ class SyncRateLimiter:
                 result.shard_id,
                 result.buckets,
                 bypassed=result.bypassed,
+                return_soft=overridden and (not result.soft_debit_lost),
             )
+
+        if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
+            refund_child()
             raise ResourceDisabled(entity_id=parent_id, resource=resource, level="bucket")
         if parent_result.failure_reason == SpeculativeFailureReason.UNDECIDED:
-            self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            refund_child()
             raise _undecided_rejection(
                 [*result.buckets, *(parent_result.old_buckets or [])], consume, now_ms
             )
         if parent_result.failure_reason is SpeculativeFailureReason.SCHEDULE_BOUNDARY:
-            self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            refund_child()
             return (None, parent_hint)
         if parent_result.old_buckets is None:
-            self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            refund_child()
             return (None, parent_hint)
         parent_names = {b.limit_name for b in parent_result.old_buckets}
         if not all(name in parent_names for name in consume):
-            self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            refund_child()
             return (None, parent_hint)
         would_help, parent_statuses = would_refill_satisfy(
             parent_result.old_buckets, consume, now_ms
         )
         if not would_help:
-            self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            refund_child()
             child_statuses = declared_statuses(result.buckets, consume, now_ms)
             raise RateLimitExceeded(child_statuses + parent_statuses)
         if parent_result.failure_reason in (
@@ -1421,34 +1392,13 @@ class SyncRateLimiter:
                     parent_id, resource, parent_result, now_ms
                 )
             except Exception:
-                self._compensate_child(
-                    entity_id,
-                    resource,
-                    consume,
-                    result.shard_id,
-                    result.buckets,
-                    bypassed=result.bypassed,
-                )
+                refund_child()
                 raise
             if parent_shard != parent_result.shard_id:
-                self._compensate_child(
-                    entity_id,
-                    resource,
-                    consume,
-                    result.shard_id,
-                    result.buckets,
-                    bypassed=result.bypassed,
-                )
+                refund_child()
                 return (None, (parent_id, parent_shard))
         if overridden:
-            self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            refund_child()
             return (None, parent_hint)
         entries: list[LeaseEntry] = []
         for state in result.buckets:
@@ -1474,20 +1424,11 @@ class SyncRateLimiter:
                 parent_id, resource, consume, entries, parent_shard, parent_shard_count
             )
         except Exception:
-            self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            refund_child()
             raise
         if parent_lease is not None:
             return (parent_lease, parent_hint)
-        self._compensate_child(
-            entity_id, resource, consume, result.shard_id, result.buckets, bypassed=result.bypassed
-        )
+        refund_child()
         return (None, parent_hint)
 
     def _shard_after_wcu_exhaustion(
@@ -1583,10 +1524,17 @@ class SyncRateLimiter:
         shard_id: int,
         buckets: "list[BucketState] | None" = None,
         bypassed: bool = False,
+        return_soft: bool = False,
     ) -> None:
         """Compensate a speculatively consumed child by adding tokens back."""
         self._compensate_speculative(
-            entity_id, resource, consume, shard_id, buckets, bypassed=bypassed
+            entity_id,
+            resource,
+            consume,
+            shard_id,
+            buckets,
+            bypassed=bypassed,
+            return_soft=return_soft,
         )
 
     def _shortfall(
@@ -1738,6 +1686,7 @@ class SyncRateLimiter:
         shard_id: int,
         buckets: "list[BucketState] | None" = None,
         bypassed: bool = False,
+        return_soft: bool = False,
     ) -> None:
         """Compensate a speculative write by adding consumed tokens back.
 
@@ -1764,7 +1713,9 @@ class SyncRateLimiter:
         fill = {
             b.limit_name: b
             for b in buckets or ()
-            if b.fill_instant is not None and (not b.soft) and (b.limit_name in consume)
+            if b.fill_instant is not None
+            and (return_soft or not b.soft)
+            and (b.limit_name in consume)
         }
         if fill and (not bypassed):
             consume = {name: amount for name, amount in consume.items() if name not in fill}

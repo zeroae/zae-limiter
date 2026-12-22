@@ -1589,6 +1589,73 @@ class TestAnOverrideReachesTheCascadeParent:
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
 
+    async def _a_soft_child_under_a_hard_parent(self, limiter) -> Repository:
+        """Config makes ``rpm`` soft on ``e1``; ``limits=[RPM]`` then declares it hard."""
+        from dataclasses import replace
+
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        await repo.set_limits("org", [RPM], resource=RESOURCE)
+        await repo.set_limits("e1", [replace(RPM, soft=True)], resource=RESOURCE)
+        for _ in range(3):  # both buckets exist, the child's stamped soft; then the fast path
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):
+                pass
+        return repo
+
+    async def test_a_soft_stamped_child_is_debited_once(self, limiter, clock, monkeypatch) -> None:
+        """The child's fast-path debit goes back whole before the slow path debits it again.
+
+        A soft limit is debited after admission, and a refund used to leave
+        that debit: only its reporting was at stake. An override that declares
+        the limit hard enforces the balance, so the debit left there was a
+        second charge for one request.
+        """
+        repo = await self._a_soft_child_under_a_hard_parent(limiter)
+        await _drain_wcu(repo, "org", clock.now)
+        await _fail_the_transaction(repo, monkeypatch, _cancelled("ThrottlingError", "None"))
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, limits=[RPM]) as lease:
+            assert not lease.degraded
+
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
+
+    async def test_a_rejection_debits_nothing_on_a_soft_stamped_child(self, limiter, clock) -> None:
+        """Write-on-enter: what a rejected request asked for is never left debited."""
+        repo = await self._a_soft_child_under_a_hard_parent(limiter)
+        async with limiter.acquire("org", RESOURCE, consume={"rpm": 500}):
+            pass  # the parent cannot fit the request below, the child can
+
+        with pytest.raises(RateLimitExceeded):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}, limits=[RPM]):
+                pass
+
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [497_000]
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
+
+    async def test_a_soft_debit_that_never_landed_is_not_returned(
+        self, limiter, clock, monkeypatch, caplog
+    ) -> None:
+        """Returning a debit that gave up would mint the request's tokens."""
+        repo = await self._a_soft_child_under_a_hard_parent(limiter)
+        async with limiter.acquire("org", RESOURCE, consume={"rpm": 500}):
+            pass
+        real = repo.debit_fill_instants
+
+        async def give_up(entity_id, *args, **kwargs):
+            if entity_id == "e1":
+                return None  # the debit after admission ran out of attempts
+            return await real(entity_id, *args, **kwargs)
+
+        monkeypatch.setattr(repo, "debit_fill_instants", give_up)
+        with pytest.raises(RateLimitExceeded):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}, limits=[RPM]):
+                pass
+
+        assert "soft debit given up" in caplog.text
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
+
 
 class TestTheAggregatorRaise:
     """`processor.raise_bucket_shards`, through a wire-format client on moto."""

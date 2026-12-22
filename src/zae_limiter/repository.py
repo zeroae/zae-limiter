@@ -6660,13 +6660,17 @@ class Repository:
             self._learn_bypass(bypass_key, new_item, now_ms)
             for name, write in writes.items():
                 self._fill_images.observe(fill_key, name, write.side is fill_instant.Side.NOT_FULL)
+            after_soft: list[BucketState] | None = None
             if soft:
-                new_states = await self._debit_soft_fill(
-                    entity_id, resource, shard_id, soft, new_item, new_states
+                after_soft = await self._debit_soft_fill(
+                    entity_id, resource, shard_id, soft, new_item
                 )
-            return self._image_result(
-                new_item, new_states, shard_id, success=True, bypassed=bypassed
+            result = self._image_result(
+                new_item, after_soft or new_states, shard_id, success=True, bypassed=bypassed
             )
+            # Said, so that a refund never returns a debit that was not made.
+            result.soft_debit_lost = bool(soft) and after_soft is None
+            return result
 
     async def _debit_soft_fill(
         self,
@@ -6675,14 +6679,13 @@ class Repository:
         shard_id: int,
         soft: dict[str, int],
         item: dict[str, Any],
-        states: list[BucketState],
-    ) -> list[BucketState]:
+    ) -> list[BucketState] | None:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
         By :meth:`debit_fill_instants`. It never rejects; given up after
         :data:`_SOFT_DEBIT_ATTEMPTS` failed writes, it loses only the
-        reporting (``tc`` and the overdraw). Returns the states of the last
-        image.
+        reporting (``tc`` and the overdraw). Returns the states of the image
+        the debit landed on, or None when it did not land.
         """
         try:
             landed = await self.debit_fill_instants(
@@ -6693,14 +6696,13 @@ class Repository:
             logger.warning(
                 "soft debit failed for resource=%s shard=%d", resource, shard_id, exc_info=True
             )
-            return states
+            return None
         if landed is None:
             logger.warning(
                 "soft debit given up for resource=%s shard=%d: only its reporting is lost",
                 resource,
                 shard_id,
             )
-            return states
         return landed
 
     async def debit_fill_instants(
