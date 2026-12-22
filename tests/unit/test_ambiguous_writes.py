@@ -428,6 +428,9 @@ class TestTheRetryHook:
         assert raised.value.response["Error"]["Code"] == code
         assert raised.value.operation_name == "UpdateItem"
 
+    async def test_an_event_with_neither_a_reply_nor_an_error_decides_nothing(self):
+        assert await self._decide(self._request(self.BUCKET)) is None
+
     async def test_a_put_of_a_bucket_item_is_marked(self):
         put = {"Item": self.BUCKET["Key"]}
         with pytest.raises(ReadTimeoutError):
