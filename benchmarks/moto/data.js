@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797905749912,
+  "lastUpdate": 1797910166561,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -73673,6 +73673,240 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.1742925280747802",
             "extra": "mean: 270.41319439999825 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "83ee9a4e9e72bcdc1ea11c1752350d05d031d944",
+          "message": "🐛 fix(repository): send a bucket write once when its outcome is unknown (#879)\n\nCloses #731\nCloses #861\n\n## Summary\n\nA debit or refund whose reply was lost was sent again by the AWS SDK\nand, when the first send had landed, was applied twice: a debit of 10\ncounted 20, and a rollback of 10 returned 20, which admits more than the\nlimit. A write to one bucket item that moves a balance is now sent once\nwhen its outcome is unknown, and the error is reported. A lease write\nthat timed out also no longer surfaces as `AttributeError` (#861).\n\n```text\non(reply to an UpdateItem / PutItem of a bucket item)\n  if the write only stamps (SET / REMOVE under a condition)   -> SDK retries, as before\n  if no reply, a 408, a 5xx, or a body failing its checksum   -> raise now, never re-send\n  otherwise (throttle, failed condition, conflict)            -> SDK retries, as before\n\nreads, DeleteItem, config writes, TransactWriteItems          -> unchanged\n```\n\n**Stamps keep the SDK's retries, which narrows the decision's wording\n(\"single-item bucket write\").** They behave exactly as on `main`;\nguarding them too left a sibling shard on its old count after one\ntransient 5xx (1250 admitted against 1000). The [decision comment on\n#731](https://github.com/zeroae/zae-limiter/issues/731#issuecomment-7933911146)\nrecords this.\n\nA multi-item lease commit needed no change: botocore already re-sends a\n`TransactWriteItems` under one `ClientRequestToken`, now pinned by\ntests.\n\n## Evidence\n\nLimit 1000, amount 10; the first `UpdateItem` lands and its reply is\nreplaced with a `ReadTimeoutError`.\n\n- **Before** (`main` and v0.18.1, as recorded on #731): speculative\ndebit `tc` **+20**, rollback **-20**.\n**After:** one write each, **+10** and **-10**\n(`test_a_speculative_debit_is_applied_once`,\n`test_a_rollback_is_applied_once`, rate and quota, async and sync).\n- On the merged head `ba86892d` (with `main` at `6007c37b`):\n`tests/unit/` 8526 passed, gevent 45 passed; the pre-push hook reports\ndiff coverage 100%.\n- `tests/integration/test_ambiguous_writes.py` on LocalStack: 4 passed.\n- CI on `ba86892d`: all checks green, `codecov/patch` at 100% once every\nflag had uploaded. The benchmark alert on that run did not reproduce\nlocally against `main`'s source (see the PR comment).\n\nNot run locally: the other integration and e2e suites, and real AWS. CI\nruns the first two.\n\n## Merge Danger\n\n**Door:** two-way\n\nReverting restores the SDK's retries. No schema or stored-data change.\n\n**Blast Radius:** every balance write\n\n- A genuine 5xx or connection reset that wrote nothing is no longer\nretried for a debit, refund or adjustment. Under `BLOCK` the caller sees\n`RateLimiterUnavailable` where the retry used to succeed; under `ALLOW`\nthe request is admitted uncounted.\n- A debit that landed with its reply lost is not refunded, and a refund\nwhose reply is lost is not re-sent: at most one request's tokens\nunder-admitted, never a refund applied twice.\n- A custom `RepositoryProtocol` backend owes the same rule\n(`docs/api/repository.md`).\n\nThese costs are the owner's decision on #731. Timeouts, retry mode and\npool size stay with #800.\n\n## Ticket\n\nFrom #731:\n\n- [x] A design decision is recorded in the issue\n([comment](https://github.com/zeroae/zae-limiter/issues/731#issuecomment-7933911146)):\nneither option B nor one-item transactions; the write is sent once.\n- [x] A unit test sends a refund, loses the reply after the write\nlanded, and asserts the credit is applied exactly once.\n\nFrom the first comment on #731 (the lease commit):\n\n- [x] The commit's re-send is idempotent. No explicit\n`{lease_id}-{attempt}` token was added: botocore fills in a fresh\n`ClientRequestToken` per call and re-sends under it, and each send of\nours gets its own, so one token never carries two payloads.\n- [x] A timeout or connection error on the commit is treated as \"may\nhave landed\": a one-item commit (a plain `UpdateItem` / `PutItem`) falls\nunder the hook, and nothing is refunded.\n- [x] A unit test: the commit lands, the reply is lost, the SDK\nre-sends, one debit.\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #731 A refund retried after an ambiguous write can land twice;\n#861 A transport error on a lease write is masked by AttributeError\n\n## Also fixed\n\n- #861: a transport error on a lease write surfaced as `AttributeError`\n(`989dedf5`).\n- A refund whose outcome is unknown now forgets the shard's cached\nstate, since it may have landed (`5de357b7`).\n- A re-sent shard-count stamp or raise marker that fails on its own\nfirst send is recognised as ours, also across a conflict retry\n(`8d7a86ae`, `ba5a46ea`).\n\n## New issues\n\nFound in review, all pre-existing, none under a spec: #870, #871, #872,\n#873, #874, #876.\n\n## Council review\n\nRounds: 4\n\n| Delegate | Round 1 | Round 2 | Round 3 | Round 4 |\n| --- | --- | --- | --- | --- |\n| Claude Opus | 6/10 | 7.5/10 | 8/10 | 9.5/10 |\n| GPT Astra | 7/10 | 6/10 | 7/10 | 9/10 |\n| Gemini Neon | 8/10 | 7/10 | 8.5/10 | 9/10 |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-21T22:22:37-05:00",
+          "tree_id": "79f89ad8a3f6648947b8f8934c7f6abae141ca89",
+          "url": "https://github.com/zeroae/zae-limiter/commit/83ee9a4e9e72bcdc1ea11c1752350d05d031d944"
+        },
+        "date": 1797910165478,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_single_limit_latency",
+            "value": 155.57920864826445,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002355546675543834",
+            "extra": "mean: 6.427594076923308 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_two_limits_latency",
+            "value": 127.7048349635954,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00026503054107383995",
+            "extra": "mean: 7.830557083332579 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_cascade_latency",
+            "value": 82.77286173198135,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005514357564691099",
+            "extra": "mean: 12.081254399998897 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_available_check_latency",
+            "value": 243.9750707943444,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00013881556504432646",
+            "extra": "mean: 4.098779423422883 msec\nrounds: 222"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_stored_limits_latency",
+            "value": 157.31314930121147,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00027533422076780813",
+            "extra": "mean: 6.356747699998522 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_baseline_no_cascade",
+            "value": 158.62338194119948,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005097929738094",
+            "extra": "mean: 6.304240823529363 msec\nrounds: 102"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_with_cascade",
+            "value": 84.16905030941568,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003941714011283564",
+            "extra": "mean: 11.880851647058844 msec\nrounds: 68"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_one_limit",
+            "value": 156.48632368993094,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000313608862623383",
+            "extra": "mean: 6.390334800001085 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_two_limits",
+            "value": 127.22597103438055,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003376146045212525",
+            "extra": "mean: 7.8600304000019605 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_five_limits",
+            "value": 87.07707275302631,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00033851687783281373",
+            "extra": "mean: 11.484079200000963 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_single_limit",
+            "value": 151.62447046101224,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003022824384309692",
+            "extra": "mean: 6.595241500000053 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_multiple_limits",
+            "value": 127.65396991559042,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001894078242916986",
+            "extra": "mean: 7.833677250000429 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_available_check",
+            "value": 245.30859629528976,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001033045296668405",
+            "extra": "mean: 4.076497991110967 msec\nrounds: 225"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_transactional_acquire",
+            "value": 155.19750519161693,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00020447699312179843",
+            "extra": "mean: 6.44340254545545 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_without_cascade",
+            "value": 154.49689237998115,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00024938295552218344",
+            "extra": "mean: 6.4726221000000805 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_with_cascade",
+            "value": 79.29695950081909,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0018212139838923369",
+            "extra": "mean: 12.61082400000054 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_cascade_with_stored_limits",
+            "value": 69.89641543447736,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017727438113442448",
+            "extra": "mean: 14.306885321428606 msec\nrounds: 56"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_with_cached_config",
+            "value": 156.965103516121,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000241187725775681",
+            "extra": "mean: 6.370842802631578 msec\nrounds: 152"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cold_config",
+            "value": 10.343583930743053,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06769574538871316",
+            "extra": "mean: 96.67828933333391 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cascade_with_cached_config",
+            "value": 74.51555641626436,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00018276071296196466",
+            "extra": "mean: 13.420016545454288 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_sequential_acquisitions",
+            "value": 15.366486335009396,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0028157358644798043",
+            "extra": "mean: 65.07668559999331 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_same_entity_sequential",
+            "value": 15.793063504691137,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016857396444712885",
+            "extra": "mean: 63.318937437499834 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_disabled",
+            "value": 76.91082234937078,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001065786752734569",
+            "extra": "mean: 13.002071352942453 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_enabled",
+            "value": 73.7892825162479,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019931451666482732",
+            "extra": "mean: 13.552103583332809 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_sequential",
+            "value": 9.57365298836508,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015148313226189048",
+            "extra": "mean: 104.45333679999749 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_batched",
+            "value": 8.102352035866273,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009853337325353562",
+            "extra": "mean: 123.42095178947424 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_cold",
+            "value": 76.68171578971342,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006450778840563141",
+            "extra": "mean: 13.040918421052682 msec\nrounds: 76"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_warm",
+            "value": 23.558385067678184,
+            "unit": "iter/sec",
+            "range": "stddev: 0.09969029190491382",
+            "extra": "mean: 42.44773133333268 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_disabled",
+            "value": 21.984697622059752,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004106199926549474",
+            "extra": "mean: 45.486183944444434 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_enabled",
+            "value": 5.247661192185813,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0042654580621181515",
+            "extra": "mean: 190.56108300000005 msec\nrounds: 5"
           }
         ]
       }
