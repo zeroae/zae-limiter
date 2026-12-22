@@ -7589,7 +7589,7 @@ class Repository:
                 return False
             returns, expressed_ms, shard_count = rebuilt
             if shard_count > debit_count:
-                return await self._return_after_raise(
+                landed = await self._return_after_raise(
                     entity_id,
                     resource,
                     shard_id,
@@ -7599,6 +7599,10 @@ class Repository:
                     reserved,
                     counter=counter,
                 )
+                if landed is not None:
+                    return landed
+                # A collapse holds the bucket (ADR-157): sent again, whole,
+                # to the shard, or to shard 0 when the collapse closed it.
         logger.debug("Fill-instant return dropped: its pins kept moving")
         return False
 
@@ -7654,7 +7658,7 @@ class Repository:
         reserved: dict[str, int] | None,
         *,
         counter: bool,
-    ) -> bool:
+    ) -> bool | None:
         """Return debits made on ``shard_id`` when the bucket had ``debit_count`` shards (#857).
 
         ``image`` is the shard as a refused return found it, at a higher count.
@@ -7686,7 +7690,15 @@ class Repository:
         and a raise in progress on the shard is waited out before either. A
         collapse of this very bucket landing under the plan is followed
         (:func:`_follows_collapse`), as :meth:`return_fill_instants` follows
-        one: shard 0 still holds the debit. Returns whether it landed.
+        one: shard 0 still holds the debit.
+
+        Nothing is spread over a bucket a collapse has closed (ADR-157, #859):
+        no request moves a closed shard N>0, and the flip takes every one of
+        them into shard 0. Nor from a shard N>0 that is gone or replaced,
+        which a collapse may have deleted. Both are left to the caller, which
+        sends the return whole and follows a collapse to shard 0.
+
+        Returns whether it landed, or None when it is the caller's to send.
         """
         client = await self._get_client()
         generation = _stamped_sgen(image)
@@ -7701,6 +7713,10 @@ class Repository:
                 # since then split all of it.
                 generation = _stamped_sgen(current)
                 debit_count = 1
+            if schema.collapse_fenced(current) or (
+                shard_id != 0 and (current is None or _stamped_sgen(current) != generation)
+            ):
+                return None
             if current is None or _stamped_sgen(current) != generation:
                 logger.debug("Fill-instant return dropped: the bucket was replaced")
                 return False

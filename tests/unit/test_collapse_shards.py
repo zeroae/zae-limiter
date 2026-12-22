@@ -1951,6 +1951,63 @@ class TestALeaseAcrossTwoCollapses:
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [699_000, None]
 
 
+class TestARefundSplitByARaise:
+    """A refund whose shard a raise split since its debit (#857) meets a collapse."""
+
+    async def test_a_collapse_closing_under_the_plan_takes_the_refund_on_shard_zero(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        faults,
+    ) -> None:
+        """599 where 799 should be: the refund was planned over closed shards and dropped."""
+        repo = await _two_shards(limiter, clock)
+        spread = repo._return_after_raise
+
+        async def closed_first(*args, **kwargs):
+            await _stop_before_the_flip(repo, faults)
+            return await spread(*args, **kwargs)
+
+        with (
+            patch.object(repo, "_return_after_raise", closed_first),
+            pinned_shard(1),
+            pytest.raises(RuntimeError),
+        ):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 200}):
+                assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+                await _spend_on(limiter, "e1", 0, rpm=200)  # room for the refund
+                balances = await _balances(repo, "e1", "rpm", 4, clock.now)
+                assert balances == [50_000, 250_000, 250_000, 49_000]
+                raise RuntimeError("the work failed")
+
+        await repo.collapse_shards("e1", RESOURCE)
+        assert await _balances(repo, "e1", "rpm", 4, clock.now) == [799_000, None, None, None]
+
+    async def test_a_collapse_finishing_under_the_plan_takes_the_refund_on_shard_zero(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        """799 where 999 should be: the shard was gone, and the refund with it."""
+        repo = await _two_shards(limiter, clock)
+        spread = repo._return_after_raise
+
+        async def collapsed_first(*args, **kwargs):
+            await repo.collapse_shards("e1", RESOURCE)
+            return await spread(*args, **kwargs)
+
+        with (
+            patch.object(repo, "_return_after_raise", collapsed_first),
+            pinned_shard(1),
+            pytest.raises(RuntimeError),
+        ):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 200}):
+                assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+                raise RuntimeError("the work failed")
+
+        assert await _balances(repo, "e1", "rpm", 4, clock.now) == [999_000, None, None, None]
+
+
 class TestAShardOfAnEarlierGeneration:
     """A shard left behind under a generation before shard 0's: closed, never counted."""
 

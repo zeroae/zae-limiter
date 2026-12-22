@@ -67,7 +67,7 @@ item with no `sgen` is generation 0.
   it answering the contended 429, and resets and top-ups refused, until it is run again.
 - A quota is reset, not conserved: up to one extra allowance in the period of the collapse, audited
   (ADR-149). A drained quota shard's balance, and a quota's refund after it, are dropped.
-- A refund sent to shard 0 before the flip or after a later raise is capped at its share, a lease
+- A refund sent to a closed shard 0 is capped at its share, not spread as after a raise; a lease
   on a pre-v0.18 item does not follow its shard (#896), a limit change landing between the walk's
   last read and the flip is not seen by it, and closed shards with no shard 0 are deleted.
 - A collapse costs about four write units a shard, a shard N>0 create 2 more WCU, and a sibling of
