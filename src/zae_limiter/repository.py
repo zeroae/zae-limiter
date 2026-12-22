@@ -8210,11 +8210,12 @@ class Repository:
             current_count: Current shard_count to double.
 
         Returns:
-            The new shard_count (doubled), or — if another client already
-            doubled (ConditionalCheckFailedException) — the winner's count
-            read from the failed write's ALL_OLD image, so the loser draws
-            from the new shard range instead of caching its stale count and
-            landing back on the exhausted shard (issue #439). The count this
+            The new shard_count (doubled), or — if another writer changed
+            shard 0 first (ConditionalCheckFailedException) — shard 0's count
+            read from the failed write's ALL_OLD image: larger after another
+            client's doubling, so the loser draws from the new shard range
+            instead of caching its stale count and landing back on the
+            exhausted shard (issue #439), smaller after a collapse. The count this
             process already knows when the write is throttled, still
             conflicts after its retries or is refused at ``MAX_SHARD_COUNT``:
             the cached one when a bucket generation is known (larger after
@@ -8305,13 +8306,11 @@ class Repository:
                 None if lost else await self._doubling_landed(entity_id, resource, new_count, e)
             )
             if lost:
-                # Another client already doubled: adopt the winner's count —
-                # but never a lower one. Shard 0 can lag its siblings (a TTL
-                # re-create starts it at 1); adopting that would pin the
-                # client to shard 0. Without an image keep what we knew.
+                # Another writer changed shard 0 first: a doubling, or a
+                # collapse. Without an image keep what we knew.
                 winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
                 winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
-                effective_count = max(current_count, winner_count)
+                effective_count = winner_count
                 # The SDK may have sent this write twice (#731): when the first
                 # send landed and its reply was lost, the second fails on the
                 # count we wrote ourselves, and nobody else will update the
@@ -8320,19 +8319,18 @@ class Repository:
                 if _was_resent(e) and winner_count == new_count:
                     stamp_generation = _stamped_sgen(winner)
                 if "shard_count" in winner:
-                    # A winner stamped with a newer bucket generation is a
-                    # collapse (ADR-157): its count replaces ours even when it
-                    # is lower. `_learn_shard_count` ignores an older one.
-                    known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
-                    winner_sgen = _stamped_sgen(winner)
-                    if known is not None and (
-                        winner_sgen > known or (winner_sgen == known and held[0] != known)
-                    ):
-                        # Or this process learned that generation while the
-                        # write was in flight: the count handed in is the
-                        # earlier generation's (#882).
-                        effective_count = winner_count
-                    generation = winner_sgen
+                    # The image is shard 0's own answer, and shard 0 owns the
+                    # count (#877): it is taken by the rule every consistent
+                    # read of shard 0 follows (#882), never as the larger of
+                    # it and the count handed in, which was read off an
+                    # earlier image and put a collapsed bucket's count back.
+                    # When the cache moved while the write was in flight, the
+                    # image is learned like any other below: a newer
+                    # generation replaces, an equal one only raises the count.
+                    generation = _stamped_sgen(winner)
+                    self._settle_bucket_generation(
+                        entity_id, resource, held, (winner_count, generation)
+                    )
             elif landed is not None:
                 # Shard 0 stores the new count: the doubling is done.
                 effective_count = new_count

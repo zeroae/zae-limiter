@@ -4555,10 +4555,11 @@ class TestBumpShardCount:
         assert result == 2
         assert repo._entity_cache[ns, "e1"][2]["gpt-4"] == 2
 
-    def test_bump_shard_count_never_lowers_a_warm_cache(self, repo):
-        """Shard 0 can lag its siblings (TTL-recreated at shard_count=1). A
-        losing bump must not adopt that lower count: the cache keeps the
-        higher count it already learned so draws still cover every shard."""
+    def test_a_losing_bump_takes_the_count_shard_0_stores(self, repo):
+        """Shard 0 owns the count (#877): a losing bump takes the count its own
+        image shows, a lower one included (a collapse, or a shard 0 re-created
+        after its TTL, which opens a new bucket generation). Keeping the larger
+        of the two left the cache on a count no shard is created under."""
         ns = repo._namespace_id
         repo._entity_cache[ns, "e1"] = (False, None, {"gpt-4": 4})
         now_ms = int(time.time() * 1000)
@@ -4566,9 +4567,9 @@ class TestBumpShardCount:
         repo.transact_write(
             [repo.build_composite_create("e1", "gpt-4", states, now_ms, shard_id=0, shard_count=1)]
         )
-        assert repo.bump_shard_count("e1", "gpt-4", current_count=4) == 4
-        assert repo._entity_cache[ns, "e1"][2]["gpt-4"] == 4
-        assert repo.select_shard("e1", "gpt-4")[1] == 4
+        assert repo.bump_shard_count("e1", "gpt-4", current_count=4) == 1
+        assert repo._entity_cache[ns, "e1"][2]["gpt-4"] == 1
+        assert repo.select_shard("e1", "gpt-4")[1] == 1
 
     def test_bump_shard_count_refuses_to_exceed_the_cap(self, repo, caplog):
         """shard_count is capped at MAX_SHARD_COUNT: the bump is refused (no

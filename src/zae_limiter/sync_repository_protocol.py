@@ -1111,10 +1111,11 @@ class SyncRepositoryProtocol(Protocol):
             current_count: Expected current shard_count
 
         Returns:
-            The new shard_count; the winner's count if another client already
-            doubled; or the count already known (current_count, or a larger
-            one the backend learned since) when nothing was doubled: the cap,
-            a write that stayed contended, or a throttle, which is not raised
+            The new shard_count; the count shard 0 stores if another writer
+            changed it first (larger after another client's doubling, smaller
+            after a collapse); or the count already known (current_count, or
+            the one the backend learned since) when nothing was doubled: the
+            cap, a write that stayed contended, or a throttle, which is not raised
             (the caller is inside ``acquire()``, where it would read as an
             outage, #885). Any other failure is raised; ``acquire()`` logs it
             and decides the request on the shard it has, except an IAM

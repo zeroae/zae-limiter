@@ -1253,6 +1253,37 @@ async def test_a_doubling_that_keeps_its_count_keeps_what_was_learned_meanwhile(
     assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
 
 
+@pytest.mark.parametrize("known", [T0 + 10, None], ids=["learned-before", "none-known"])
+async def test_a_doubling_that_loses_its_condition_takes_shard_0s_count(
+    limiter, clock, monkeypatch, known
+):
+    """A doubling from 4 loses its condition to a collapsed shard 0, with the
+    collapse already cached or with no generation known at all. Shard 0's own
+    image says one shard; the larger of it and the count handed in was kept."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    if known is None:
+        repo._bucket_generations.clear()
+        repo._learn_shard_count("e1", RESOURCE, 4)
+    else:
+        repo._adopt_bucket_generation("e1", RESOURCE, 1, known)
+
+    async def lost(client, **kwargs):
+        raise ClientError(
+            {
+                "Error": {"Code": "ConditionalCheckFailedException", "Message": "lost"},
+                "Item": {"shard_count": {"N": "1"}, "sgen": {"N": str(T0 + 10)}},
+                "ResponseMetadata": {},
+            },
+            "UpdateItem",
+        )
+
+    monkeypatch.setattr(repo, "_update_item_retrying_conflict", lost)
+    assert await repo.bump_shard_count("e1", RESOURCE, 4) == 1
+    assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
+
+
 @pytest.mark.parametrize("handed", [4, schema.MAX_SHARD_COUNT], ids=["throttled", "at-the-cap"])
 async def test_a_doubling_handed_a_count_from_before_a_collapse_keeps_the_cache(
     limiter, clock, monkeypatch, handed

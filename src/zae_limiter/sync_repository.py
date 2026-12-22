@@ -7039,11 +7039,12 @@ class SyncRepository:
             current_count: Current shard_count to double.
 
         Returns:
-            The new shard_count (doubled), or — if another client already
-            doubled (ConditionalCheckFailedException) — the winner's count
-            read from the failed write's ALL_OLD image, so the loser draws
-            from the new shard range instead of caching its stale count and
-            landing back on the exhausted shard (issue #439). The count this
+            The new shard_count (doubled), or — if another writer changed
+            shard 0 first (ConditionalCheckFailedException) — shard 0's count
+            read from the failed write's ALL_OLD image: larger after another
+            client's doubling, so the loser draws from the new shard range
+            instead of caching its stale count and landing back on the
+            exhausted shard (issue #439), smaller after a collapse. The count this
             process already knows when the write is throttled, still
             conflicts after its retries or is refused at ``MAX_SHARD_COUNT``:
             the cached one when a bucket generation is known (larger after
@@ -7116,17 +7117,14 @@ class SyncRepository:
             if lost:
                 winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
                 winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
-                effective_count = max(current_count, winner_count)
+                effective_count = winner_count
                 if _was_resent(e) and winner_count == new_count:
                     stamp_generation = _stamped_sgen(winner)
                 if "shard_count" in winner:
-                    known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
-                    winner_sgen = _stamped_sgen(winner)
-                    if known is not None and (
-                        winner_sgen > known or (winner_sgen == known and held[0] != known)
-                    ):
-                        effective_count = winner_count
-                    generation = winner_sgen
+                    generation = _stamped_sgen(winner)
+                    self._settle_bucket_generation(
+                        entity_id, resource, held, (winner_count, generation)
+                    )
             elif landed is not None:
                 effective_count = new_count
                 stamp_generation = generation = landed
