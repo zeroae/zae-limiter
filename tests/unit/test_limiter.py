@@ -13379,6 +13379,28 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
         assert copied is not None
         assert alive() is None
 
+    async def test_an_open_lease_does_not_keep_the_callers_error(self, limiter):
+        """A lease entered in an ``except`` block can outlive it."""
+        import gc
+        import weakref
+
+        class CallersOwnError(Exception):
+            pass
+
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        entered = limiter.acquire("open", "gpt-4", consume={"rpm": 1})
+        try:
+            raise CallersOwnError("holds a traceback, and every local of its frames")
+        except CallersOwnError as handled:
+            alive = weakref.ref(handled)
+            await entered.__aenter__()
+        gc.collect()
+        try:
+            assert alive() is None
+        finally:
+            await entered.__aexit__(None, None, None)
+
     def test_a_context_copied_during_the_call_sets_nothing_aside_after_it(self):
         """A task started during an admission runs on, in a copy of its context.
 

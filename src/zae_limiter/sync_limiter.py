@@ -916,8 +916,10 @@ class SyncRateLimiter:
         except Exception as e:
             with _callers_errors_set_aside(outside):
                 self._raise_unless_allowed(e, mode, entity_id, resource)
+            outside.clear()
             yield SyncLease(repository=self._repository, degraded=True)
             return
+        outside.clear()
         lease._bind_resources(tuple((name for name, _amounts in parts)))
 
         def admit(target: str, amounts: dict[str, int]) -> SyncLease | None:

@@ -1071,10 +1071,15 @@ class RateLimiter:
         except Exception as e:
             with _callers_errors_set_aside(outside):
                 self._raise_unless_allowed(e, mode, entity_id, resource)
+            outside.clear()
             # Return a no-op lease. `degraded` exempts it from declared-
             # scope validation (Issue #455): it has no entries by design.
             yield Lease(repository=self._repository, degraded=True)
             return
+
+        # Not kept for the life of the lease, which can outlive the caller's
+        # `except` block: the caller's error holds its traceback and frames.
+        outside.clear()
 
         # Lease committed - manage the context. The lease-level methods act on
         # the primary resource; the others through `lease.resource()`.
