@@ -15088,6 +15088,28 @@ class TestACascadeWriteThatRaises:
         ) == before
 
 
+def _consumed_by_limit(sync_limiter) -> dict[tuple[str, str], int]:
+    """``rpm`` and ``tpm`` consumed on ``user``'s and ``org``'s buckets."""
+    return {
+        (entity_id, limit): _tokens_consumed(sync_limiter, entity_id, limit)
+        for entity_id in ("user", "org")
+        for limit in ("rpm", "tpm")
+    }
+
+
+def _shard_consumed(sync_limiter, shard_id: int) -> int:
+    """``rpm`` consumed on one shard of ``user``'s bucket, in tokens."""
+    repo = sync_limiter._repository
+    item = repo._get_item_consistent(
+        pk_bucket(repo._namespace_id, "user", "gpt-4", shard_id), sk_state()
+    )
+    return int(item["b_rpm_tc"]["N"]) // 1000
+
+
+class _Interrupt(BaseException):
+    """Something that ends a call and is not an ``Exception``, as a cancellation is."""
+
+
 class TestAnAcquireCancelledBeforeItsLease:
     """A cancellation between a debit landing and the lease being yielded (#869).
 
@@ -15097,9 +15119,23 @@ class TestAnAcquireCancelledBeforeItsLease:
     Async only: a sync call cannot be cancelled.
     """
 
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    def test_interrupted_while_the_parents_soft_limit_is_debited(self, sync_limiter, warm):
+        """The same window, ended by something raised inside the write itself
+        rather than by a cancellation of the caller. The sync twin runs the
+        pair on workers, which must list what they landed all the same."""
+        _a_cascade(sync_limiter, warm=warm, soft="org")
+        repo = sync_limiter._repository
+        before = _consumed_by_limit(sync_limiter)
 
-class _Interrupt(BaseException):
-    """Something that ends a block and is not an ``Exception``, as a cancellation is."""
+        def debit(*args, **kwargs):
+            raise _Interrupt
+
+        repo._debit_fill_pair = debit
+        with pytest.raises(_Interrupt):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40, "tpm": 40}):
+                pytest.fail("an interrupted acquire must not yield a lease")
+        assert _consumed_by_limit(sync_limiter) == before
 
 
 class TestACancellationInsideTheLeaseBody:

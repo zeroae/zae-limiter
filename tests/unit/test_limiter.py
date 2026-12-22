@@ -12,7 +12,7 @@ from botocore.exceptions import ClientError
 
 from tests.fixtures.balances import balance_milli, empty_fill_instant
 from tests.fixtures.lost_reply import ReplyFaults
-from tests.fixtures.sharding import drain_wcu, mark_wcu_hot
+from tests.fixtures.sharding import drain_wcu, mark_wcu_hot, pinned_shard
 from tests.fixtures.windows import FIVE_HOURS_MS, SESSION_10, T0
 from zae_limiter import (
     CacheStats,
@@ -17742,6 +17742,28 @@ class TestACascadeWriteThatRaises:
         ) == before
 
 
+async def _consumed_by_limit(limiter) -> dict[tuple[str, str], int]:
+    """``rpm`` and ``tpm`` consumed on ``user``'s and ``org``'s buckets."""
+    return {
+        (entity_id, limit): await _tokens_consumed(limiter, entity_id, limit)
+        for entity_id in ("user", "org")
+        for limit in ("rpm", "tpm")
+    }
+
+
+async def _shard_consumed(limiter, shard_id: int) -> int:
+    """``rpm`` consumed on one shard of ``user``'s bucket, in tokens."""
+    repo = limiter._repository
+    item = await repo._get_item_consistent(
+        pk_bucket(repo._namespace_id, "user", "gpt-4", shard_id), sk_state()
+    )
+    return int(item["b_rpm_tc"]["N"]) // 1000
+
+
+class _Interrupt(BaseException):
+    """Something that ends a call and is not an ``Exception``, as a cancellation is."""
+
+
 async def _never_returns(reached: asyncio.Event) -> None:
     """Say the call was reached, then wait for the caller to be cancelled."""
     reached.set()
@@ -17851,30 +17873,75 @@ class TestAnAcquireCancelledBeforeItsLease:
 
     @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
     @pytest.mark.parametrize("soft", ["user", "org"])
-    async def test_cancelled_while_a_soft_limit_is_debited(self, limiter, warm, soft):
+    @pytest.mark.parametrize("sent", [False, True], ids=["unsent", "reply-lost"])
+    async def test_cancelled_while_a_soft_limit_is_debited(self, limiter, warm, soft, sent):
         """A soft limit is debited by a write of its own, after the one that
         admitted the request. That first write has landed when the
-        cancellation arrives, and the call it belongs to never returns it."""
+        cancellation arrives, and the call it belongs to never returns it.
+        The soft debit is the write in flight: landed or not, it is left."""
         await _a_cascade(limiter, warm=warm, soft=soft)
         repo = limiter._repository
-        before = [
-            await _tokens_consumed(limiter, entity_id, limit)
-            for entity_id in ("user", "org")
-            for limit in ("rpm", "tpm")
-        ]
+        before = await _consumed_by_limit(limiter)
         reached = asyncio.Event()
+        real = repo._debit_fill_pair
 
         async def debit(*args, **kwargs):
-            await _never_returns(reached)  # the soft limit's debit, in flight
+            if sent:
+                await real(*args, **kwargs)  # it landed; its reply never comes
+            await _never_returns(reached)
 
         repo._debit_fill_pair = debit
         await _cancelled_acquire(limiter, reached, "rpm", "tpm")
 
-        assert [
-            await _tokens_consumed(limiter, entity_id, limit)
-            for entity_id in ("user", "org")
-            for limit in ("rpm", "tpm")
-        ] == before
+        if sent:
+            before[(soft, "tpm")] += 40
+        assert await _consumed_by_limit(limiter) == before
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    async def test_interrupted_while_the_parents_soft_limit_is_debited(self, limiter, warm):
+        """The same window, ended by something raised inside the write itself
+        rather than by a cancellation of the caller. The sync twin runs the
+        pair on workers, which must list what they landed all the same."""
+        await _a_cascade(limiter, warm=warm, soft="org")
+        repo = limiter._repository
+        before = await _consumed_by_limit(limiter)
+
+        async def debit(*args, **kwargs):
+            raise _Interrupt
+
+        repo._debit_fill_pair = debit
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40, "tpm": 40}):
+                pytest.fail("an interrupted acquire must not yield a lease")
+
+        assert await _consumed_by_limit(limiter) == before
+
+    async def test_cancelled_while_a_probed_shards_soft_limit_is_debited(self, limiter):
+        """The first shard is short and another is probed (ADR-133): the probe
+        admitted the request when the cancellation arrives."""
+        repo = limiter._repository
+        await repo.set_resource_defaults(
+            "gpt-4", [Limit.per_minute("rpm", 1000), Limit.per_minute("tpm", 1000, soft=True)]
+        )
+        freeze_clock(repo)
+        async with limiter.acquire("user", "gpt-4", {"rpm": 1}):
+            pass
+        assert await repo.raise_shards("user", "gpt-4", 1) == 2
+        with pinned_shard(0):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 480}):
+                pass  # shard 0 holds too little for the request below
+        repo._rejection_cache.clear()  # or the write is steered to shard 1 at once
+        before = await _shard_consumed(limiter, 0), await _shard_consumed(limiter, 1)
+        reached = asyncio.Event()
+
+        async def debit(*args, **kwargs):
+            await _never_returns(reached)
+
+        repo._debit_fill_pair = debit
+        with pinned_shard(0):
+            await _cancelled_acquire(limiter, reached, "rpm", "tpm")
+
+        assert (await _shard_consumed(limiter, 0), await _shard_consumed(limiter, 1)) == before
 
     async def test_cancelled_while_an_overruled_parent_is_refunded(self, limiter):
         """The child's item says it stopped cascading (ADR-146): the parent the
@@ -17950,10 +18017,6 @@ class TestAnAcquireCancelledBeforeItsLease:
         # The debit, then its refund, which was refused.
         assert faults.count("UpdateItem", _bucket_of("user")) == sent + 2
         assert await _tokens_consumed(limiter, "user") == before + 40
-
-
-class _Interrupt(BaseException):
-    """Something that ends a block and is not an ``Exception``, as a cancellation is."""
 
 
 class TestACancellationInsideTheLeaseBody:

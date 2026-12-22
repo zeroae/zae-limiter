@@ -525,8 +525,10 @@ def landed_debits() -> Iterator[list[tuple[str, SpeculativeResult]]]:
     Each write of the pair whose reply came back as a success is appended to
     the yielded list, as ``(entity_id, result)``, so the caller can refund it.
     A write that raised is never listed: its own outcome is unknown (#731).
-    So is the write that admitted a request cancelled while its soft limits
-    were being debited (#869), with those limits in ``soft_debits_lost``.
+    Also listed: the write that admitted a request cancelled while its soft
+    limits were being debited (#869), with those limits in
+    ``soft_debits_lost``. That write landed; the soft debit was the one in
+    flight.
 
     The list means something only when the call raised; when it returned, its
     result reports every write.
@@ -5684,12 +5686,18 @@ class Repository:
                 landed = _LANDED_DEBITS.get()
 
                 async def one(target: str, shard: int) -> SpeculativeResult | Exception:
+                    # The sync twin can run this on a pool thread, which does
+                    # not inherit the caller's context: hand it the ledger, so
+                    # a write that lists itself finds it there too (#869).
+                    token = _LANDED_DEBITS.set(landed)
                     try:
                         outcome = await self._speculative_consume_single(
                             target, resource, consume, ttl_seconds, shard_id=shard, now_ms=now_ms
                         )
                     except Exception as exc:
                         return exc
+                    finally:
+                        _LANDED_DEBITS.reset(token)
                     if outcome.success and landed is not None:
                         landed.append((target, outcome))
                     return outcome
