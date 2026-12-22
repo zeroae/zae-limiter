@@ -285,6 +285,28 @@ def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientErro
     return None
 
 
+def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError | None:
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
+    for link in _error_chain(error):
+        if isinstance(link, fill_instant.FillInstantOverflowError):
+            return link
+    return None
+
+
+def _first_refused(errors: Sequence[Exception]) -> Exception:
+    """Of the errors several writes of one request raised, the one to raise.
+
+    An IAM denial or a fill-instant overflow first: ``acquire()`` refuses both
+    under every mode (#751, #824) but finds them only in the chain of the one
+    error it catches. Raised behind another write's lost reply, a denial
+    reached ``on_unavailable=ALLOW`` as an outage and was admitted (#870).
+    """
+    for error in errors:
+        if _access_denied_in(error) is not None or _overflow_in(error) is not None:
+            return error
+    return errors[0]
+
+
 def _is_lost_race(error: ClientError) -> bool:
     """Whether a failed write lost to another writer, and to nothing else.
 
@@ -485,6 +507,47 @@ def _conflict_backoff_s(attempt: int) -> float:
 _WRITE_BUDGET: ContextVar["fill_instant.WriteBudget | None"] = ContextVar(
     "zae_limiter_write_budget", default=None
 )
+
+# The fast-path debits known to have landed in a `speculative_consume` call
+# that ended without a result (#870): the caller's list, set through
+# `landed_debits`. Read where the call starts, so the writes it fans out to
+# other tasks or threads share the one list.
+_LANDED_DEBITS: ContextVar["list[tuple[str, SpeculativeResult]] | None"] = ContextVar(
+    "zae_limiter_landed_debits", default=None
+)
+
+
+@contextmanager
+def landed_debits() -> Iterator[list[tuple[str, SpeculativeResult]]]:
+    """Collect the debits a ``speculative_consume`` call lands but cannot report (#870).
+
+    The parallel cascade write is two requests. When one raises, the call
+    raises too and its result is lost, while the other's debit is written.
+    Each write of the pair whose reply came back as a success is appended to
+    the yielded list, as ``(entity_id, result)``, so the caller can refund it.
+    A write that raised is never listed: its own outcome is unknown (#731).
+    Also listed: the write that admitted a request cancelled while its soft
+    limits were being debited (#869), with those limits in
+    ``soft_debits_lost``. That write landed; the soft debit was the one in
+    flight.
+
+    The list means something only when the call raised; when it returned, its
+    result reports every write.
+    """
+    landed: list[tuple[str, SpeculativeResult]] = []
+    token = _LANDED_DEBITS.set(landed)
+    try:
+        yield landed
+    finally:
+        _LANDED_DEBITS.reset(token)
+
+
+def _list_landed_debit(entity_id: str, result: "SpeculativeResult") -> None:
+    """List a landed write its call cannot report, when a caller collects them."""
+    landed = _LANDED_DEBITS.get()
+    if landed is not None:
+        landed.append((entity_id, result))
+
 
 # How many writes a soft limit's debit after admission may take before it is
 # given up (ADR-154): it never rejects, so losing it loses only the reporting
@@ -5539,7 +5602,8 @@ class Repository:
         # Every write of this call draws on one budget (ADR-154): a cascade's
         # child and parent, and every resource of a multi-resource acquire
         # when the limiter passes one. Carried in a context variable, which
-        # the concurrent child and parent writes inherit.
+        # the concurrent child and parent writes inherit as asyncio tasks and
+        # are handed when the sync twin runs them on workers.
         token = _WRITE_BUDGET.set(
             write_budget if write_budget is not None else fill_instant.WriteBudget()
         )
@@ -5617,24 +5681,49 @@ class Repository:
                     )
                 else:
                     parent_shard_id, _parent_count = self.select_shard(parent_id_cached, resource)
-                child_result, parent_result = await asyncio.gather(
-                    self._speculative_consume_single(
-                        entity_id,
-                        resource,
-                        consume,
-                        ttl_seconds,
-                        shard_id=effective_shard_id,
-                        now_ms=now_ms,
-                    ),
-                    self._speculative_consume_single(
-                        parent_id_cached,
-                        resource,
-                        consume,
-                        ttl_seconds,
-                        shard_id=parent_shard_id,
-                        now_ms=now_ms,
-                    ),
+                # Two requests, and either can raise after the other landed
+                # (#870). Each reports its own outcome, so neither is dropped
+                # with the other's error, and a debit known to have landed is
+                # listed for the caller to refund.
+                landed = _LANDED_DEBITS.get()
+                budget = _WRITE_BUDGET.get()
+
+                async def one(target: str, shard: int) -> SpeculativeResult | Exception:
+                    # The sync twin can run this on a pool thread or a
+                    # greenlet, which does not inherit the caller's context:
+                    # hand it the ledger, so a write that lists itself finds
+                    # it there too (#869), and the acquire's one write budget
+                    # (ADR-154), or each write would draw on a budget of its
+                    # own.
+                    ledger = _LANDED_DEBITS.set(landed)
+                    shared = _WRITE_BUDGET.set(budget)
+                    try:
+                        outcome = await self._speculative_consume_single(
+                            target, resource, consume, ttl_seconds, shard_id=shard, now_ms=now_ms
+                        )
+                    except Exception as exc:
+                        return exc
+                    finally:
+                        _WRITE_BUDGET.reset(shared)
+                        _LANDED_DEBITS.reset(ledger)
+                    if outcome.success and landed is not None:
+                        landed.append((target, outcome))
+                    return outcome
+
+                child_outcome, parent_outcome = await asyncio.gather(
+                    one(entity_id, effective_shard_id),
+                    one(parent_id_cached, parent_shard_id),
                 )
+                raised = [
+                    outcome
+                    for outcome in (child_outcome, parent_outcome)
+                    if isinstance(outcome, Exception)
+                ]
+                if raised:
+                    raise _first_refused(raised)
+                assert isinstance(child_outcome, SpeculativeResult)
+                assert isinstance(parent_outcome, SpeculativeResult)
+                child_result, parent_result = child_outcome, parent_outcome
                 if parent_result.success:
                     # A failure learns inside _speculative_consume_single; a
                     # success must too, or the parent's cached count never
@@ -6871,7 +6960,21 @@ class Repository:
                 self._fill_images.observe(fill_key, name, write.side is fill_instant.Side.NOT_FULL)
             after_soft, soft_debited = new_states, frozenset[str]()
             if soft:
-                landed = await self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
+                try:
+                    landed = await self._debit_soft_fill(
+                        entity_id, resource, shard_id, soft, new_item
+                    )
+                except BaseException:
+                    # Cancelled with the admitting write landed and the soft
+                    # debit in flight (#869). This call will never return that
+                    # write, so it is listed for the caller to refund, its
+                    # soft debit as not known to have landed (#731).
+                    admitted = self._image_result(
+                        new_item, new_states, shard_id, success=True, bypassed=bypassed
+                    )
+                    admitted.soft_debits_lost = frozenset(soft)
+                    _list_landed_debit(entity_id, admitted)
+                    raise
                 if landed is not None:
                     soft_states, soft_debited, followed = landed
                     if not followed:
