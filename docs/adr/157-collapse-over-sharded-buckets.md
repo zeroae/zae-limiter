@@ -30,10 +30,10 @@ fence, an ADR-156 raise marker that never lapses, until one strongly consistent 
 closed. One write then flips shard 0 to count 1 at a newer generation and reopens it: its dripping
 balances re-expressed with what each closed shard of its generation held or owed added in, every
 quota reset as an operator reset (ADR-149), and the generation it replaced recorded. Later
-transactions delete the closed shards. No balance moves after the flip, so a collapse stopped at
-any write, or whose reply is lost (#874), is finished by a re-run from what shard 0 records, and no
-write to shard 0 in between can count a balance twice. Before its first write a collapse must check
-that the flip fits one DynamoDB expression, and refuse the bucket otherwise.
+transactions delete the closed shards. No balance the flip counted moves after it, so a collapse
+stopped at any write, or whose reply is lost (#874), is finished by a re-run from what shard 0
+records, and no write to shard 0 in between can count one twice. Before its first write a collapse
+must check that the flip fits one DynamoDB expression, and refuse the bucket otherwise.
 
 The fence refuses every request's write on a shard N>0, so the read the flip folds stays what the
 shard holds, and a closed shard answers the contended 429. A refund or a debit whose shard a

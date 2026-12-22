@@ -31,6 +31,7 @@ from .bucket import (
     express_at,
     express_created,
     fill_params,
+    settle,
 )
 from .config_cache import CacheStats as CacheStats
 from .exceptions import (
@@ -5679,10 +5680,13 @@ class SyncRepository:
             if soft:
                 landed = self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
                 if landed is not None:
-                    soft_states, soft_debited = landed
-                    here = _stamped_sgen(new_item)
-                    if all(state.stored_generation == here for state in soft_states):
+                    soft_states, soft_debited, followed = landed
+                    if not followed:
                         after_soft = soft_states
+                    else:
+                        for state in new_states:
+                            if state.limit_name in soft_debited:
+                                settle(state, soft[state.limit_name] // 1000, now_ms)
             result = self._image_result(
                 new_item, after_soft, shard_id, success=True, bypassed=bypassed
             )
@@ -5696,7 +5700,7 @@ class SyncRepository:
         shard_id: int,
         soft: dict[str, int],
         item: dict[str, Any],
-    ) -> tuple[list[BucketState], frozenset[str]] | None:
+    ) -> tuple[list[BucketState], frozenset[str], bool] | None:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
         By ADR-155's debit pair (:meth:`debit_fill_instants`). It never
@@ -5704,8 +5708,9 @@ class SyncRepository:
         once on an error out of the pair, it loses the reporting (``tc`` and
         the overdraw) and, for a request whose ``limits=`` override declares
         the limit hard, that request's debit (#871). Returns the states of
-        the image the debit landed on and the limits it debited, or None
-        when it is not known to have landed: given up, or failed, which
+        the image the debit landed on, the limits it debited and whether that
+        image is shard 0's, where the debit followed a collapse (ADR-157), or
+        None when it is not known to have landed: given up, or failed, which
         includes a write whose reply was lost and that may have landed.
         """
         try:
@@ -5775,7 +5780,9 @@ class SyncRepository:
         written to shard 0 instead (:meth:`_collapse_root`, ADR-157, #859):
         the collapse's flip takes the shard's balance in there, so the debt is
         kept; for a closed stray the flip does not count, shard 0 is charged
-        as the drain would charge it. ``generation``
+        as the drain would charge it (a best-effort debit, ``attempts``, is
+        given up: its refund would have nowhere to go). A closed shard of
+        another generation at the key is not the debt's own. ``generation``
         (v0.19.0) is the bucket generation the debt was made in, which tells a
         collapsed shard from one that was swept or replaced; without it the
         generation of the first image is used, and a shard already gone with
@@ -5802,13 +5809,14 @@ class SyncRepository:
         item: dict[str, Any] | None,
         attempts: int | None,
         generation: int | None,
-    ) -> tuple[list[BucketState], frozenset[str]] | None:
-        """:meth:`debit_fill_instants`, saying also which limits it debited.
+    ) -> tuple[list[BucketState], frozenset[str], bool] | None:
+        """:meth:`debit_fill_instants`, saying also which limits it debited, and where.
 
         The second value names the limits the write that landed debited:
         ``debits`` less those skipped because the item no longer held them. The
         image cannot say it, since a limit skipped on one attempt can be back
-        on the item by the one that lands.
+        on the item by the one that lands. The third says the write landed on
+        shard 0 behind a collapse, not on ``shard_id``.
         """
         client = self._get_client()
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
@@ -5831,7 +5839,11 @@ class SyncRepository:
                 and (schema.collapse_fenced(current) or (current is None and fresh))
             ):
                 current = self._collapse_root(
-                    entity_id, resource, generation, gone=current is None, owed=True
+                    entity_id,
+                    resource,
+                    generation,
+                    gone=current is None or _stamped_sgen(current) != generation,
+                    owed=attempts is None,
                 )
                 shard_id, fresh = (0, True)
                 fill_key = (self._namespace_id, entity_id, resource, 0)
@@ -5915,7 +5927,7 @@ class SyncRepository:
             new_item = response["Attributes"]
             self._fill_images.store(fill_key, new_item)
             self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
-            return (self._deserialize_composite_bucket(new_item), frozenset(debits))
+            return (self._deserialize_composite_bucket(new_item), frozenset(debits), followed)
         if fresh:
             debits = self._skip_gone_fill_debits(
                 current, self._held_fill_instants(current), debits, resource, shard_id
@@ -6358,17 +6370,17 @@ class SyncRepository:
             if self._wait_out_raise(image):
                 image = self._read_bucket_item(entity_id, resource, shard_id)
             if shard_id != 0 and generation is not None:
-                if image is None or schema.collapse_fenced(image):
-                    image = self._collapse_root(
-                        entity_id, resource, generation, gone=image is None, owed=False
-                    )
-                    shard_id = 0
-                elif _stamped_sgen(image) != generation:
+                if image is not None and _stamped_sgen(image) != generation:
                     root = self._collapse_root(
                         entity_id, resource, generation, gone=True, owed=False
                     )
                     if root is not None:
                         image, shard_id = (root, 0)
+                elif image is None or schema.collapse_fenced(image):
+                    image = self._collapse_root(
+                        entity_id, resource, generation, gone=image is None, owed=False
+                    )
+                    shard_id = 0
             if image and generation is not None and (_stamped_sgen(image) != generation):
                 if not _follows_collapse(image, shard_id, generation):
                     logger.debug("Fill-instant return dropped: the bucket was replaced")
@@ -6387,19 +6399,25 @@ class SyncRepository:
     ) -> dict[str, Any] | None:
         """Shard 0's item, when a write to a shard N>0 of ``generation`` belongs there.
 
-        A collapse closes every other shard with a fence, takes each one's
-        balance into shard 0 in its flip, then deletes them (ADR-157, #859).
-        No request may move a closed shard's balance, so a refund or a debit
-        for a lease on one is written to shard 0, where that balance ends up:
-        the total is the same. For a shard that is ``gone`` only a shard 0
-        recording the collapse of ``generation`` qualifies (a shard swept or
-        deleted otherwise has nothing to follow); for a closed one, also a
-        shard 0 still at ``generation``, whose collapse has not flipped yet.
+        A collapse closes the shards below its count with a fence, takes the
+        balance of each one of its generation into shard 0 in its flip, then
+        deletes them (ADR-157, #859). No request may move a closed shard's
+        balance, so a refund or a debit for a lease on one is written to
+        shard 0, where that balance ends up: the total is the same.
+
+        ``gone`` says the write's own shard is not at the key: nothing is, or
+        a shard of another generation (closed or not). Only a shard 0
+        recording the collapse of ``generation`` qualifies then: a shard swept,
+        deleted or replaced otherwise has nothing to follow. Not ``gone``, the
+        shard is there, closed: a shard 0 still at ``generation``, whose
+        collapse has not flipped yet, qualifies too.
 
         A closed shard of a generation before shard 0's own is a stray the
         flip does not count: its balance is dropped with it, and the drain
-        charges shard 0 only what it owes. So a debit for one (``owed``) is
-        charged to shard 0, and a refund has nowhere to go.
+        charges shard 0 only what it owes. So a debit that must be kept
+        (``owed``) is charged to shard 0, and a refund, or a debit nothing
+        would refund, has nowhere to go. Once the drain has deleted the stray
+        it is ``gone``, and a debit for it is skipped (#906).
         None when the write has nowhere to go.
         """
         root = self._read_bucket_item(entity_id, resource, 0)
@@ -12171,8 +12189,8 @@ class SyncRepository:
         A bucket the pre-#745 aggregator walked past ``MAX_SHARD_COUNT`` admits
         almost nothing and nothing lowered its ``shard_count``. This does:
 
-        1. **Close.** Shard 0 and then every other shard are stamped with a
-           marker that never lapses, 64 shards a transaction, so no request
+        1. **Close.** Shard 0 and then every shard below its count are stamped
+           with a marker that never lapses, 64 shards a transaction, so no request
            debits or credits a closed shard N>0 again and no shard is created
            meanwhile. A closed shard answers the contended 429: shard 0 from
            the first write, the whole bucket from the last shard closed until
@@ -12261,14 +12279,14 @@ class SyncRepository:
                 ready: dict[int, dict[str, Any]] = {}
                 for shard in chunk:
                     image = images.get(shard)
-                    if image is None:
-                        if shard in tried:
-                            tried.discard(shard)
-                            drained += 1
-                    elif not shard_lower.retired_by(image, sgen):
-                        kept.add(shard)
-                    else:
+                    if image is not None and shard_lower.retired_by(image, sgen):
                         ready[shard] = image
+                        continue
+                    if image is not None:
+                        kept.add(shard)
+                    if shard in tried:
+                        tried.discard(shard)
+                        drained += 1
                 if not ready:
                     continue
                 if self._drain_shards(entity_id, resource, list(ready.values()), sgen):

@@ -1537,16 +1537,19 @@ class TestTheDrain:
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
 
     @pytest.mark.parametrize("replaced", [False, True], ids=["gone", "replaced"])
-    async def test_a_drain_that_landed_on_the_last_pass_is_counted(
+    @pytest.mark.parametrize("lost_on", [1, repository._COLLAPSE_PASSES], ids=["first", "last"])
+    async def test_a_drain_that_landed_unseen_is_counted(
         self,
         limiter,
         clock,  # noqa: F811
         replaced: bool,
+        lost_on: int,
     ) -> None:
         """remaining=1 with the shard gone, when nothing read after the last pass.
 
         Also when the bucket's own shard is at the key again by then (a later
-        raise): it is not one left to drain.
+        raise): it is not one left to drain, and the delete that landed is
+        counted, on whichever pass it was lost.
         """
         repo = await _two_shards(limiter, clock)
         client = await repo._get_client()
@@ -1558,7 +1561,7 @@ class TestTheDrain:
             if not _deletes(kwargs):
                 return await real(**kwargs)
             drains.append(1)
-            if len(drains) < repository._COLLAPSE_PASSES:
+            if len(drains) < lost_on:
                 raise _cancelled("None", "TransactionConflict")
             await real(**kwargs)  # it landed, and the client saw a cancellation
             if replaced:
@@ -1570,8 +1573,9 @@ class TestTheDrain:
             result = await repo.collapse_shards("e1", RESOURCE)
 
         assert result == ShardCollapseResult("e1", RESOURCE, 2, 1, 0)
-        if not replaced:
-            await _assert_collapsed(repo, "e1", 2)
+        assert len(drains) == lost_on
+        await _assert_collapsed(repo, "e1", 1)
+        assert (await _item(repo, "e1", 1) is not None) is replaced
 
     async def test_a_shard_zero_deleted_under_the_drain_leaves_the_closed_shards(
         self,
@@ -1820,6 +1824,9 @@ class TestAStrayShard:
         assert shard_lower.fold_amounts(stray, emptied + 3_600_000) == {}
 
 
+SOFT_RPM = Limit.per_minute("rpm", 1000, soft=True)
+
+
 class TestASoftDebitAcrossACollapse:
     async def test_the_lease_keeps_the_shard_its_request_was_admitted_on(
         self,
@@ -1832,7 +1839,7 @@ class TestASoftDebitAcrossACollapse:
         limit's debit, which follows it to shard 0; the rollback must still
         find its way there.
         """
-        repo = await _two_shards(limiter, clock, Limit.per_minute("rpm", 1000, soft=True))
+        repo = await _two_shards(limiter, clock, SOFT_RPM)
         debit = repo._debit_soft_fill
 
         async def collapse_first(*args):
@@ -1846,6 +1853,102 @@ class TestASoftDebitAcrossACollapse:
                     raise RuntimeError("the work failed")
 
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
+
+    @STOPS
+    async def test_the_lease_reports_the_debt_of_the_shard_that_admitted_it(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        faults,
+        stop,
+    ) -> None:
+        """Nothing overdrawn with the shard 200 in debt: the lease read shard 0's balance."""
+        repo = await _two_shards(limiter, clock, SOFT_RPM)
+        await _spend_on(limiter, "e1", 1, rpm=399)
+        debit = repo._debit_soft_fill
+
+        async def closed_first(*args):
+            await stop(repo, faults)
+            faults.clear()
+            return await debit(*args)
+
+        with patch.object(repo, "_debit_soft_fill", closed_first):
+            with pinned_shard(1), pytest.raises(RuntimeError):
+                async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}) as lease:
+                    assert lease.overdrawn == ["rpm"]
+                    raise RuntimeError("the work failed")
+
+        await repo.collapse_shards("e1", RESOURCE)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [600_000, None]
+
+    async def test_a_hard_override_refuses_what_the_bucket_cannot_cover(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        """300 admitted against 100 held: the override read the balance before the debit."""
+        repo = await _two_shards(limiter, clock, SOFT_RPM)
+        await _spend_on(limiter, "e1", 0, rpm=500)
+        await _spend_on(limiter, "e1", 1, rpm=399)
+        debit = repo._debit_soft_fill
+
+        async def collapse_first(*args):
+            await repo.collapse_shards("e1", RESOURCE)
+            return await debit(*args)
+
+        with patch.object(repo, "_debit_soft_fill", collapse_first):
+            with pinned_shard(1), pytest.raises(RateLimitExceeded):
+                async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}, limits=[RPM]):
+                    pass
+
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [100_000, None]
+
+    async def test_a_debit_is_not_charged_to_a_bucket_that_replaced_its_own(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        faults,
+    ) -> None:
+        """699 where 999 should be: another bucket's closed shard sent the debit to its shard 0."""
+        repo = await _two_shards(limiter, clock, SOFT_RPM)
+        debit = repo._debit_soft_fill
+
+        async def replaced_first(*args):
+            for shard in (0, 1):  # another bucket at the keys, a generation on
+                item = await _item(repo, "e1", shard)
+                generation = shard_lower.stored_generation(item)
+                await _put(repo, item | {schema.BUCKET_FIELD_SGEN: {"N": str(generation + 1)}})
+            await _stop_before_the_flip(repo, faults)
+            return await debit(*args)
+
+        with patch.object(repo, "_debit_soft_fill", replaced_first), pinned_shard(1):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}):
+                pass
+
+        await repo.collapse_shards("e1", RESOURCE)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [999_000, None]
+
+
+class TestALeaseAcrossTwoCollapses:
+    async def test_a_refund_follows_the_first_past_a_second_one_closing(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        faults,
+    ) -> None:
+        """399 where 699 should be: the closed shard at the key was read as the lease's own."""
+        repo = await _two_shards(limiter, clock)
+        with pinned_shard(1), pytest.raises(RuntimeError):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}):
+                await repo.collapse_shards("e1", RESOURCE)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                await _spend_on(limiter, "e1", 0, rpm=300)  # room for the refund
+                assert await _balances(repo, "e1", "rpm", 2, clock.now) == [200_000, 199_000]
+                await _stop_before_the_flip(repo, faults)
+                raise RuntimeError("the work failed")
+
+        await repo.collapse_shards("e1", RESOURCE)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [699_000, None]
 
 
 class TestAShardOfAnEarlierGeneration:
@@ -1951,6 +2054,32 @@ class TestAShardOfAnEarlierGeneration:
         await repo.collapse_shards("e1", RESOURCE)
 
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [0, None]
+
+    @STOPS
+    async def test_a_soft_debit_for_it_is_given_up(
+        self,
+        limiter,
+        clock,  # noqa: F811
+        faults,
+        stop,
+    ) -> None:
+        """200 where 500 should be: shard 0 was charged a debit whose refund it then refused."""
+        repo = await _two_shards(limiter, clock, SOFT_RPM)
+        debit = repo._debit_soft_fill
+
+        async def closed_first(*args):
+            await self._left_behind(repo)
+            await stop(repo, faults)
+            faults.clear()
+            return await debit(*args)
+
+        with patch.object(repo, "_debit_soft_fill", closed_first):
+            with pinned_shard(1), pytest.raises(RuntimeError):
+                async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}):
+                    raise RuntimeError("the work failed")
+
+        await repo.collapse_shards("e1", RESOURCE)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, None]
 
 
 class TestThePlanner:

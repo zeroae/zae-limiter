@@ -9,8 +9,9 @@ created full beside siblings GSI3 has not listed yet).
 > **Changed by #859 (2026-12-22).** The flip, drain and fold described below (one `UpdateItem`,
 > a `DeleteItem` per shard, then a separate return onto shard 0) lost a balance when a run
 > stopped between a delete and the fold, and let undeleted shards admit beside shard 0's full
-> rate. As built, the flip fences every other shard in its own transaction and each drain
-> transaction deletes shards and moves their balances together. ADR-157 and CLAUDE.md
+> rate. As built, the bucket is closed first (shard 0, then every shard below its count), one
+> flip takes every closed balance of its generation in, and drain transactions delete the
+> closed shards. ADR-157 and CLAUDE.md
 > (Pre-Shard Buckets) describe the protocol; this plan is kept as the record of the first design.
 
 ## 1. What the issue asks, and what changed since it was filed
@@ -445,8 +446,8 @@ So the balances move in the flip itself, and for that the bucket is closed first
    when the drain reads it is debited from shard 0 in the same transaction as a delete pinned
    on the image read (`stray_debit`, ADR-155's unbounded debit pair).
 
-Nothing moves after the flip, so no write to shard 0 between the flip and the drain can count a
-balance twice, a run killed after the flip has lost nothing, and a drain whose reply is lost
+Nothing the flip counted moves after it (a stray's debt is debited as its drain deletes it), so
+no write to shard 0 between the flip and the drain can count a balance twice, a run killed after the flip has lost nothing, and a drain whose reply is lost
 (#874) has nothing left to apply. The cost is the window from the close to the flip, in which
 shard 0 and each shard the walk has reached answer the contended 429 (the whole bucket, once
 the walk is done). Sequential round trips in it: the close; the fences, one transaction per
@@ -496,7 +497,18 @@ bucket open and its drain record left.
   debit is charged to shard 0, which over-charges when the stray still held a balance, and a
   refund is dropped, since the flip never counted what it would return to (review round 4:
   the debit was skipped, 500 left where 200 should be; the refund gave shard 0 300 it never
-  lent).
+  lent). A best-effort debit (a soft limit's, after admission) is given up instead: charged,
+  its refund would be dropped (review round 5: 200 where 500 should be). Once the drain has
+  deleted the stray, a debit for it is skipped like one for any shard that is gone (#906).
+- A closed shard of another generation at a lease's key is not the lease's own (a raise after
+  the collapse created it, or the bucket was replaced): the lease's shard is gone, and its
+  write follows only a shard 0 recording the collapse of its generation (review round 5: a
+  refund dropped, 399 where 699 should be; a soft debit charged to a replacement bucket, 699
+  where 999 should be). A refund whose image of its own closed shard predates the collapse
+  finishing, a raise and a second close is dropped (#907).
+- A soft limit's debit that follows a collapse to shard 0 leaves the lease on the image of
+  the shard that admitted it, with the debit applied to that image, so `overdrawn` and a
+  hard override read the debt (review round 5).
 - Closed shards whose shard 0 is gone (deleted out of band, or swept by its TTL under a
   stopped collapse) are deleted by the next run with what they held or owed, and the next
   request creates the bucket full.
