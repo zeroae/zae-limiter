@@ -1103,7 +1103,7 @@ class TestTheRaiseGivesUp:
         """ADR-157: shard 0 stores 1, this process believes 4: nothing is raised.
 
         The count it believes is an earlier generation's, as a collapse leaves
-        it: within one generation a count never goes down (#882).
+        it.
         """
         repo = limiter._repository
         await repo.set_limits("e1", [RPM], resource=RESOURCE)

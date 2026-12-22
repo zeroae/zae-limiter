@@ -1047,16 +1047,66 @@ async def test_a_refresh_keeps_a_generation_learned_where_none_was_known(
     assert repo._bucket_generations[key] == T0 + 10
 
 
-async def test_a_refresh_never_lowers_the_count_within_one_generation(limiter, split):
-    """#882: shard 0 lags its siblings' count for a moment; the draw is not narrowed."""
+async def test_a_refresh_takes_shard_0s_count_within_one_generation(limiter, split):
+    """Shard 0 owns the count (#877): a higher one kept in the cache creates no shard."""
     repo = split
     head = await _item(repo, "e1", 0)
     assert head is not None
     head["shard_count"] = {"N": "1"}
     client = await repo._get_client()
     await client.put_item(TableName=repo.table_name, Item=head)
-    assert await repo.refresh_bucket_generation("e1", RESOURCE) == 2
-    assert _cached_count(repo) == 2
+    assert await repo.refresh_bucket_generation("e1", RESOURCE) == 1
+    assert _cached_count(repo) == 1
+
+
+async def test_a_refresh_answered_late_keeps_a_count_learned_meanwhile(limiter, split, monkeypatch):
+    """#882: a doubling is learned while the read of shard 0 is in flight.
+
+    The answer was served before the doubling, so it is the one out of date:
+    taken, it narrowed the draw to shards the bucket had before.
+    """
+    repo = split
+    key = (repo._namespace_id, "e1", RESOURCE)
+    generation = repo._bucket_generations[key]
+    ask = repo._read_shard_0_stamp
+
+    async def answered_late(entity_id, resource):
+        stamp = await ask(entity_id, resource)
+        repo._learn_shard_count(entity_id, resource, 4, sgen=generation)
+        return stamp
+
+    monkeypatch.setattr(repo, "_read_shard_0_stamp", answered_late)
+    assert await repo.refresh_bucket_generation("e1", RESOURCE) == 4
+    assert (repo._bucket_generations[key], _cached_count(repo)) == (generation, 4)
+
+
+async def test_an_unstamped_shard_0_that_replaced_the_bucket_is_followed(limiter, clock):
+    """A bucket written before v0.19 is replaced by a shard 0 that stamps no generation.
+
+    Both read as generation 0, so no generation tells this process its count
+    of 4 is the predecessor's. Its create of a shard above shard 0's count is
+    refused; kept, the count made every such draw the contended 429 until the
+    process restarted.
+    """
+    repo = limiter._repository
+    limiter._speculative_writes = False
+    await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    client = await repo._get_client()
+    row = await _item(repo, "e1", 0)
+    assert row is not None
+    del row["sgen"]
+    row["shard_count"] = {"N": "1"}
+    await client.put_item(TableName=repo.table_name, Item=row)
+    repo._adopt_bucket_generation("e1", RESOURCE, 4, 0)
+
+    await _spend_on(limiter, "e1", 3, rpd=1)
+
+    assert await _item(repo, "e1", 3) is None
+    assert _cached_count(repo) == 1
+    item = await _item(repo, "e1", 0)
+    assert item is not None
+    assert item["b_rpd_tc"] == {"N": "2000"}
 
 
 async def test_a_refresh_follows_shard_0_to_another_generation(limiter, split):
