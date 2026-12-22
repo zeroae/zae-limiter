@@ -373,8 +373,16 @@ class TestVendoredSchedule:
             "from . import gone\n",
             "from pkg import gone\n",
             "def helper():\n    gone = 1\n    return gone\n",
+            "ITEMS = [gone for gone in range(3)]\n",
+            "gone: int\n",
         ],
-        ids=["its own relative import", "its own absolute import", "a function's local"],
+        ids=[
+            "its own relative import",
+            "its own absolute import",
+            "a function's local",
+            "a comprehension's variable",
+            "an annotation with no value",
+        ],
     )
     def test_a_packages_init_cannot_vouch_for_a_missing_module(self, init: str) -> None:
         """Only a name the ``__init__`` binds at module level, from elsewhere, is the package's."""
@@ -387,6 +395,18 @@ class TestVendoredSchedule:
 
         with pytest.raises(AssertionError, match="gone"):
             assert_package_imports_resolve(package.getvalue(), [])
+
+    def test_a_packages_init_can_rename_a_module_it_has(self) -> None:
+        """``from . import real as exported`` gives the package ``exported``."""
+        from tests.fixtures.lambda_packages import assert_package_imports_resolve
+
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as out:
+            out.writestr("pkg/__init__.py", "from . import real as exported\n")
+            out.writestr("pkg/real.py", "")
+            out.writestr("handler.py", "from pkg import exported\n")
+
+        assert_package_imports_resolve(package.getvalue(), [])
 
     def test_lambda_extra_carries_cronsim_and_tzdata(self) -> None:
         """`schedule.py` needs cronsim, and zoneinfo needs tzdata because the

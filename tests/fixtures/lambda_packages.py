@@ -52,12 +52,18 @@ def _imports(tree: ast.AST, package: str) -> set[tuple[str, str | None]]:
     return found
 
 
+#: Expressions whose names are their own scope's, not the module's.
+_OWN_SCOPE = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)
+
+
 def _binds(init_source: str, name: str, package: str) -> bool:
     """Whether the ``__init__`` of ``package`` gives it the attribute ``name``.
 
-    Module-level statements only: a name a function or a class body binds is
-    not the package's. The ``__init__`` importing ``name`` from its own
-    package proves nothing either: that is the import being checked.
+    Module-level statements only: a name a function, a class body or a
+    comprehension binds is not the package's, and an annotation with no value
+    binds nothing. The ``__init__`` importing ``name`` from its own package
+    under that same name proves nothing either: that is the import being
+    checked.
     """
     pending: list[ast.AST] = list(ast.parse(init_source).body)
     while pending:
@@ -66,15 +72,17 @@ def _binds(init_source: str, name: str, package: str) -> bool:
             if node.name == name:
                 return True
             continue
-        if isinstance(node, ast.ImportFrom):
-            if (node.level == 1 and node.module is None) or (
-                node.level == 0 and node.module == package
-            ):
-                continue
+        if isinstance(node, _OWN_SCOPE) or (isinstance(node, ast.AnnAssign) and not node.value):
+            continue
         if isinstance(node, ast.Import | ast.ImportFrom):
-            bound = {alias.asname or alias.name.split(".")[0] for alias in node.names}
-            if name in bound or "*" in bound:
-                return True
+            own = isinstance(node, ast.ImportFrom) and (
+                (node.level == 1 and node.module is None)
+                or (node.level == 0 and node.module == package)
+            )
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound in (name, "*") and not (own and alias.name in (name, "*")):
+                    return True
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == name:
             return True
