@@ -61,6 +61,7 @@ from .schema import (
     parse_bucket_pk,
     raise_deadline,
 )
+from .shard_lower import stored_generation
 
 # TransactionConflict retry constants (Issue #332)
 _CONFLICT_MAX_RETRIES = 3
@@ -433,8 +434,10 @@ async def write_credit(
             ceilings=ceilings,
             tokens=False,
         )
-        if item:
-            await _write_unless_gone(repository, item, resource)
+        if item and not await _write_unless_gone(repository, item, resource):
+            await _write_debits_alone(
+                repository, entity_id, resource, deltas, shard_id, {"tokens": False}
+            )
         return
     unknown = {
         name
@@ -505,7 +508,8 @@ async def _write_trimmed(
         if ceiling.quota_period is not None and deltas.get(name, 0) < 0
     }
     if not guarded:
-        await _write_unless_gone(repository, trimmed, resource)
+        if not await _write_unless_gone(repository, trimmed, resource):
+            await _write_debits_alone(repository, entity_id, resource, deltas, shard_id, shape)
         return
     try:
         await repository.write_each([trimmed])
@@ -522,8 +526,8 @@ async def _write_trimmed(
             trim=True,
             **shape,
         )
-        if rest:
-            await _write_unless_gone(repository, rest, resource)
+        if rest and not await _write_unless_gone(repository, rest, resource):
+            await _write_debits_alone(repository, entity_id, resource, deltas, shard_id, shape)
         for name in sorted(guarded):
             single = repository.build_composite_adjust(
                 entity_id=entity_id,
@@ -548,12 +552,16 @@ async def _write_trimmed(
 
 async def _write_unless_gone(
     repository: "RepositoryProtocol", item: dict[str, Any], resource: str
-) -> None:
-    """Write an adjust item whose only condition is that the item exists.
+) -> bool:
+    """Write an adjust item whose only condition is that its bucket is still there.
 
-    A failed condition means the bucket was swept or deleted since the lease
-    saw it: nothing to adjust, and a stub must not be created (#721). The
-    entity id is never logged (`py/clear-text-logging-sensitive-data`).
+    A failed condition means the bucket was swept, deleted or replaced by one
+    of another generation since the lease saw it: nothing to adjust, and a
+    stub must not be created (#721). The entity id is never logged
+    (`py/clear-text-logging-sensitive-data`).
+
+    Returns:
+        Whether the write landed.
     """
     try:
         await repository.write_each([item])
@@ -561,6 +569,34 @@ async def _write_unless_gone(
         if not _is_condition_check_failure(exc):
             raise
         logger.debug("adjustment skipped: the bucket for resource=%s is gone", resource)
+        return False
+    return True
+
+
+async def _write_debits_alone(
+    repository: "RepositoryProtocol",
+    entity_id: str,
+    resource: str,
+    deltas: dict[str, int],
+    shard_id: int,
+    shape: dict[str, Any],
+) -> None:
+    """Send an adjustment's debits again after its credits found no bucket to land on (#858).
+
+    A credit is pinned on its debit's bucket generation, and the pin is one
+    condition on the whole write, so the debits of a mixed adjustment fail
+    with it. A debit is owed by whatever bucket is at the key: it is sent
+    alone, conditioned only on the item existing. Nothing is sent for an
+    adjustment with no debit, or with nothing but debits (never pinned).
+    """
+    debits = {name: delta for name, delta in deltas.items() if delta > 0}
+    if not debits or len(debits) == len(deltas):
+        return
+    item = repository.build_composite_adjust(
+        entity_id=entity_id, resource=resource, deltas=debits, shard_id=shard_id, **shape
+    )
+    if item:
+        await _write_unless_gone(repository, item, resource)
 
 
 _CreditWrite = tuple[
@@ -1234,6 +1270,10 @@ class Lease:
         for entry in (*self.entries, *self._carriers):
             key = (entry.entity_id, entry.resource, entry._shard_id)
             groups.setdefault(key, []).append(entry)
+        # #858: a sibling whose generation is not the one this process knows is
+        # settled against shard 0 here, before any item is built: a create's
+        # `Put` and its shard-0 guard must be built from one view of the cache.
+        await _check_sibling_generations(repo, list(groups.items()), self.entries, now_ms)
 
         # Build transaction items
         items: list[dict[str, Any]] = []
@@ -1728,7 +1768,7 @@ class Lease:
                 )
         # #858: every write of an existing item is pinned on the bucket
         # generation it was planned at, so it cannot land on a replacement.
-        await _pin_admission_generations(repo, list(groups.items()), items, self.entries, now_ms)
+        _pin_admission_generations(repo, list(groups.items()), items, self.entries, now_ms)
         donor_items: list[dict[str, Any]] = []
         for (entity_id, resource), debits in by_bucket.items():
             donor_items += repo.build_quota_donor_debits(entity_id, resource, debits)
@@ -1826,6 +1866,13 @@ class Lease:
                 creates_lose_races=True,
             )
         if lost_bypass:
+            if condition_exc is not None and _generation_moved(
+                condition_exc, list(groups.items()), items[: len(groups)]
+            ):
+                # Not a cleared bypass: the bucket was replaced since the read
+                # (#858). Nothing was written, and the replacement is planned
+                # from its own item, not enforced on this pass's say-so.
+                raise _contention_rejection(self.entries, now_ms) from condition_exc
             # The bypass was cleared since this pass read config (#311). The
             # whole transaction rolled back; the acquire is planned again,
             # enforced, rather than retried bypass-shaped or debited here.
@@ -1970,6 +2017,8 @@ class Lease:
                     retry_items.append(items[idx])
                     retry_groups.append((key, group_entries))
                     continue
+                if group_entries[0]._is_new and condition_exc is not None:
+                    _adopt_winner_generation(condition_exc, list(groups), key, group_entries)
                 retry_item = _consumption_only(*key, group_entries)
                 if retry_item is not None:
                     retry_items.append(retry_item)
@@ -2005,9 +2054,7 @@ class Lease:
                     now_ms,
                     retry_items,
                 )
-                await _pin_admission_generations(
-                    repo, retry_groups, retry_items, self.entries, now_ms
-                )
+                _pin_admission_generations(repo, retry_groups, retry_items, self.entries, now_ms)
                 try:
                     retry_attrs = await _transact_retrying_conflict(
                         repo, retry_items + retry_checks + retry_shard_guards
@@ -2043,6 +2090,9 @@ class Lease:
                         )
                         if isinstance(item, dict) and "Put" in item and failed_here:
                             key, group_entries = retry_groups[i]
+                            _adopt_winner_generation(
+                                retry_exc, [k for k, _g in retry_groups], key, group_entries
+                            )
                             fallback = _consumption_only(*key, group_entries)
                             if fallback is not None:
                                 downgraded.append(fallback)
@@ -2058,6 +2108,8 @@ class Lease:
                         [group for _key, group in retry_groups], codes
                     )
                     if lost_bypass:
+                        if _generation_moved(retry_exc, retry_groups, retry_items):
+                            raise _contention_rejection(self.entries, now_ms) from retry_exc
                         raise BypassLostError(lost_bypass) from retry_exc
                     if not lost_put or retry_attempt == 1:
                         # Index-aligned with the items that were sent, so each
@@ -2140,10 +2192,14 @@ class Lease:
                 entry._image = entry._period_image = credit_images[key]
             elif key in period_images:
                 entry._period_image = period_images[key]
+            if entry.state.stored_generation is None:
+                # A state not read off an item takes the generation of the
+                # item its write landed on, which every refund is pinned on
+                # (#858): the one the rest of its item was read at (a limit
+                # seeded there) or its create lost to, else the one the write
+                # left (a create).
+                entry.state.stored_generation = _group_generation(groups[key])
             if entry.state.stored_generation is None and entry._period_image is not None:
-                # A state not read off an item (a create, or a lost create's
-                # retry on the winner's item) takes the generation of the item
-                # the write left, which every refund is pinned on (#858).
                 entry.state.stored_generation = entry._period_image.generation
 
         # The lease is committed before the repair and the fan-out run:
@@ -2342,6 +2398,8 @@ class Lease:
         for key, group_entries in groups.items():
             owner = next((e for e in group_entries if e._stamp_owner), None)
             image = images.get(key)
+            if group_entries[0]._is_new:
+                continue  # a create that lost its race stamped no owner
             if owner is None or owner._parent_incarnation is None or image is None:
                 continue
             stored = image.get(BUCKET_FIELD_PINC, {}).get("S")
@@ -2784,7 +2842,7 @@ def credit_image_from_item(item: Any) -> CreditImage | None:
         )
     return CreditImage(
         shard_count=num("shard_count") or 1,
-        generation=num(BUCKET_FIELD_SGEN) or 0,
+        generation=stored_generation(item),
         vu=num(BUCKET_FIELD_VU),
         item_sched=(
             text(BUCKET_FIELD_SCHED),
@@ -3607,7 +3665,70 @@ async def _merged_guard_lost(repo: Any, merged: dict[tuple[str, str], tuple[int,
     return lost
 
 
-async def _pin_admission_generations(
+def _group_generation(group: list[LeaseEntry]) -> int | None:
+    """The bucket generation one item's entries were read at; None when none was read."""
+    return next(
+        (e.state.stored_generation for e in group if e.state.stored_generation is not None),
+        None,
+    )
+
+
+def _adopt_winner_generation(
+    exc: Exception,
+    keys: list[tuple[str, str, int]],
+    key: tuple[str, str, int],
+    group: list[LeaseEntry],
+) -> None:
+    """Give a create that lost its race the generation of the item that won (#858).
+
+    The create's ``Put`` asks for the item on a failed condition; the retry
+    that debits that item, and every refund after it, is pinned on what it
+    carries. No image (a backend that returns none) adopts nothing.
+    """
+    image = _retry_failure_images(exc, keys).get(key)
+    if image is None:
+        return
+    for entry in group:
+        entry.state.stored_generation = stored_generation(image)
+
+
+async def _check_sibling_generations(
+    repo: "RepositoryProtocol",
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Settle each existing sibling's generation against shard 0 before a commit (#858).
+
+    Only shard 0 says which generation a bucket is in. A sibling (shard N>0)
+    read at another generation than the one this process knows, or read
+    before this process asked shard 0 at all, costs one strongly consistent
+    read of shard 0: shard 0 no longer counting the shard is a lost shard
+    guard (the caller re-plans), and one that still disagrees is contention.
+    Nothing is written in either case. A repository without
+    ``_bucket_generations`` checks nothing.
+    """
+    known = getattr(repo, "_bucket_generations", None)
+    if not isinstance(known, dict):
+        return
+    checking: Any = repo
+    for (entity_id, resource, shard_id), group in groups:
+        generation = _group_generation(group)
+        key = (checking._namespace_id, entity_id, resource)
+        if not shard_id or generation is None:
+            continue
+        if key not in known:
+            await checking.learn_bucket_generation(entity_id, resource)
+        if known.get(key) == generation:
+            continue
+        count = await checking.refresh_bucket_generation(entity_id, resource)
+        if count <= shard_id:
+            raise _shard_guard_lost(entries, now_ms)
+        if known.get(key) != generation:
+            raise _contention_rejection(entries, now_ms)
+
+
+def _pin_admission_generations(
     repo: "RepositoryProtocol",
     groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
     items: list[dict[str, Any]],
@@ -3616,13 +3737,13 @@ async def _pin_admission_generations(
 ) -> None:
     """Pin every ``Update`` of an admission on the bucket generation it was planned at (#858).
 
-    The generation is the one the pass read off the item; a lost create's
-    retry on a sibling, which read no item, takes the one this process knows.
-    A create (``Put``) is left to its own guards. A sibling (shard N>0) whose
-    generation is not the one this process knows for the bucket is checked
-    against shard 0 first (one strongly consistent read): shard 0 no longer
-    counting it is a lost shard guard (the caller re-plans), and one that
-    still disagrees is contention. Nothing is written in either case.
+    The generation is the one the pass read off the item, or the one a lost
+    create adopted from the item that won. A create (``Put``) is left to its
+    own guards. A sibling (shard N>0) whose generation is not the one this
+    process knows for the bucket is contention: :func:`_check_sibling_generations`
+    settled the ones the pass read, so this is a create that lost its race to
+    an item of another generation, and nothing was written. Reads nothing: a
+    ``Put`` and its shard-0 guard are built from one view of the cache.
     A repository without ``_bucket_generations`` pins nothing.
     """
     known = getattr(repo, "_bucket_generations", None)
@@ -3637,20 +3758,13 @@ async def _pin_admission_generations(
         if "#sg" in names:
             continue  # a retry re-sends an item it pinned already
         key = (pinning._namespace_id, entity_id, resource)
-        generation = next(
-            (e.state.stored_generation for e in group if e.state.stored_generation is not None),
-            None,
-        )
+        generation = _group_generation(group)
         if generation is None:
             if not shard_id:
-                continue  # a lost create of shard 0: nothing was read to compare
+                continue  # a lost create of shard 0 with no image: nothing to compare
             generation = known.get(key, 0)
-        if shard_id and known.get(key, 0) != generation:
-            count = await pinning.refresh_bucket_generation(entity_id, resource)
-            if count <= shard_id:
-                raise _shard_guard_lost(entries, now_ms)
-            if known.get(key, 0) != generation:
-                raise _contention_rejection(entries, now_ms)
+        elif shard_id and known.get(key) != generation:
+            raise _contention_rejection(entries, now_ms)
         values = update.setdefault("ExpressionAttributeValues", {})
         pin = generation_pin(generation, names, values)
         update["ConditionExpression"] = f"({update['ConditionExpression']}) AND {pin}"
@@ -3670,7 +3784,7 @@ def _generation_moved(
         pinned = item.get("Update", {}).get("ExpressionAttributeValues", {}).get(":sg")
         if pinned is None:
             continue
-        if image.get(BUCKET_FIELD_SGEN, {}).get("N", "0") != pinned["N"]:
+        if stored_generation(image) != int(pinned["N"]):
             return True
     return False
 
@@ -3706,6 +3820,8 @@ def _owner_moved_since_read(
     for key, group_entries in groups.items():
         owner = next((e for e in group_entries if e._stamp_owner), None)
         image = images.get(key)
+        if group_entries[0]._is_new:
+            continue  # a create that lost its race carried no owner pin
         if owner is None or image is None or owner._parent_generation is None:
             continue
         if image.get(BUCKET_FIELD_PINC, {}).get("S") != owner._parent_incarnation:

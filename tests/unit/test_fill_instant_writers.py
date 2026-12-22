@@ -508,6 +508,7 @@ class TestBuildersPinXiAndNeverVu:
                 expressed_ms=T0,
                 shard_count=1,
                 item_sched=(None, None),
+                sgen=0,
             )["ConditionExpression"],
             "return": repo.build_fill_return(
                 "e1", RESOURCE, 0, {"rpm": (1_000, state)}, expressed_ms=T0, shard_count=1

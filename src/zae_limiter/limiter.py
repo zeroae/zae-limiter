@@ -2284,6 +2284,11 @@ class RateLimiter:
                     None,
                 )
             if retry.failure_reason == SpeculativeFailureReason.UNDECIDED:
+                if retry.stale:
+                    # A sibling of another generation than shard 0's (#858):
+                    # not a shard of this bucket, so it has no say. The answer
+                    # the first shard gave stands unless another shard admits.
+                    continue
                 # Overtaken until its budget ran out (ADR-154): contended,
                 # like an undecided first shard.
                 raise _undecided_rejection(retry.old_buckets, consume, now_ms)

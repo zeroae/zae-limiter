@@ -265,6 +265,29 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     (`schema.raise_guard`). It is optional: on a backend without it the limiter
     calls `bump_shard_count`, as for a quota-only bucket.
 
+!!! note "New in v0.19.0: writes check the bucket generation (ADR-157, #858)"
+    A bucket item carries the generation `sgen` it belongs to (an item with
+    none is generation 0), and the lease pins what it writes on the one it
+    read, so nothing lands on an item that replaced the bucket at the same
+    key. For a custom backend:
+
+    - Decode the item's `sgen` onto `BucketState.stored_generation` (leave it
+      `None` for a state not read off an item). The lease copies it into
+      `CreditCeiling.generation` (above) and pins its commit on it.
+    - `build_quota_donor_debits`: when `QuotaDonorDebit.generation` is set,
+      fail the donor's write unless the item still carries that generation.
+    - `build_composite_create` and `build_bypass_consume` should return the
+      item on a failed condition (`ReturnValuesOnConditionCheckFailure`): the
+      lease reads the generation of the item that won a create race, and tells
+      a replaced bucket from a cleared bypass, from that image. A backend that
+      returns none keeps working with fewer writes pinned.
+    - `SpeculativeResult.stale` marks an `UNDECIDED` failure that wrote nothing
+      because the shard carries another generation than shard 0. The limiter
+      then keeps the answer an earlier shard gave.
+
+    The lease's commit pins nothing on a backend without the generation cache
+    (`_bucket_generations`).
+
 ::: zae_limiter.repository_protocol.RepositoryProtocol
     options:
       show_root_heading: true

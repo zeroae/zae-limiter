@@ -431,8 +431,8 @@ class TestCompositeBuilders:
 
     @pytest.mark.parametrize("bypassed", [False, True])
     @pytest.mark.parametrize("guards", [True, False])
-    @pytest.mark.parametrize("sgen", [None, 0, 1_700_000_000_000])
-    def test_fill_write(self, bypassed: bool, guards: bool, sgen: int | None) -> None:
+    @pytest.mark.parametrize("sgen", [0, 1_700_000_000_000])
+    def test_fill_write(self, bypassed: bool, guards: bool, sgen: int) -> None:
         """#819: ADR-154's two writes, every side, beside a quota's `tk` terms."""
         from zae_limiter import fill_instant
 
@@ -470,7 +470,7 @@ class TestCompositeBuilders:
         assert_expression_safe(request)
         assert " BETWEEN " in request["ConditionExpression"]
         # #858: pinned on the bucket generation of the image it was planned from.
-        assert ("#sg" in request["ExpressionAttributeNames"]) is (sgen is not None)
+        assert request["ExpressionAttributeValues"][":sg"] == {"N": str(sgen)}
 
     def test_param_sync_re_expression(self) -> None:
         """#820: the parameter sync's re-expression of a fill instant (`fill_sync`)."""
@@ -853,8 +853,6 @@ class TestCompositeBuilders:
     @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
     def test_admission_pinned_on_its_generation(self, generation: int) -> None:
         """#858: the slow path's writes, each pinned on the generation it was planned at."""
-        import asyncio
-
         from zae_limiter.lease import LeaseEntry, _pin_admission_generations
 
         repo = _repo()
@@ -880,7 +878,7 @@ class TestCompositeBuilders:
             repo.build_bypass_consume("user-1", "api", {DOTTED: 1000}, bypass_until_ms=9_000),
         ]
         groups = [(("user-1", "api", 0), [entry])] * len(items)
-        asyncio.run(_pin_admission_generations(repo, groups, items, [entry], 2_000))
+        _pin_admission_generations(repo, groups, items, [entry], 2_000)
         for item in items:
             assert_expression_safe(item["Update"])
             assert item["Update"]["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
@@ -1083,6 +1081,15 @@ class TestCompositeBuilders:
             ],
         ):
             assert_expression_safe(item["Update"])
+
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_quota_donor_debit_on_its_generation(self, generation: int) -> None:
+        """#858: a move is pinned on the bucket generation its donor was read at."""
+        (item,) = _repo().build_quota_donor_debits(
+            "e", "r", [QuotaDonorDebit(0, DOTTED, 1, 1, 5, None, generation=generation)]
+        )
+        assert_expression_safe(item["Update"])
+        assert item["Update"]["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
 
     def test_quota_donor_debit_off_a_legacy_donor(self) -> None:
         """R7: an inferred grant count and the stored count are two tokens."""

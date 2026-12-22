@@ -10,7 +10,7 @@ import pytest
 from tests.fixtures.balances import balance_milli
 from tests.fixtures.sharding import pinned_shard
 from tests.unit.test_fill_instant_fast_path import Clock
-from tests.unit.test_shard_raise import QUOTA, RESOURCE, RPM, T0, _item, _spend_on
+from tests.unit.test_shard_raise import QUOTA, RESOURCE, RPM, T0, TPM, _item, _spend_on
 from zae_limiter import Limit, RateLimitExceeded
 
 
@@ -251,22 +251,204 @@ async def test_a_sibling_holding_tokens_checks_the_generation_too(limiter, split
     assert await _item(repo, "e1", 1) == row
 
 
-async def test_a_sibling_debit_and_its_rollback_take_one_write_each(limiter, split, monkeypatch):
-    """The generation is a term of the write that moves the balance, never a read."""
-    client = await split._get_client()
-    calls = []
-    send = client._make_api_call
+async def test_a_probe_of_a_stale_sibling_keeps_the_first_shards_rejection(limiter, split):
+    """A real "no" from shard 0 outranks a sibling that could not be asked."""
+    repo = split
+    await _spend_on(limiter, "e1", 0, rpm=400)
+    replacement = await _replace(repo, 1, T0 + 1)
+    repo._rejection_cache.clear()  # or the draw avoids shard 0, known short
+    with pytest.raises(RateLimitExceeded) as exc:
+        await _spend_on(limiter, "e1", 0, rpm=300)
+    assert not exc.value.contended
+    assert [status.limit_name for status in exc.value.violations] == ["rpm"]
+    assert await _item(repo, "e1", 1) == replacement
 
-    async def trace(operation, kwargs):
-        calls.append(operation)
-        return await send(operation, kwargs)
 
-    monkeypatch.setattr(client, "_make_api_call", trace)
-    with pinned_shard(1), pytest.raises(RuntimeError, match="abort"):
-        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 10}):
-            assert calls == ["UpdateItem"]
-            raise RuntimeError("abort")
-    assert calls == ["UpdateItem", "UpdateItem"]
-    item = await _item(split, "e1", 1)
+@pytest.mark.parametrize("fast", [True, False], ids=["fast-path", "slow-path"])
+async def test_a_sibling_is_not_written_before_shard_0_is_asked(limiter, split_mixed, fast):
+    """A process that knows no generation has not asked shard 0: unknown is not 0."""
+    repo = split_mixed
+    limiter._speculative_writes = fast
+    before = await _replace(repo, 1, None)
+    key = (repo._namespace_id, "e1", RESOURCE)
+    repo._bucket_generations.clear()
+    repo._fill_images.clear()
+    with pytest.raises(RateLimitExceeded) as exc:
+        await _spend_on(limiter, "e1", 1, rpm=1)
+    assert exc.value.contended
+    assert await _item(repo, "e1", 1) == before
+    assert repo._bucket_generations[key] == T0
+
+
+async def test_a_sibling_follows_shard_0_to_an_unstamped_single_shard(limiter, split):
+    """Generation 0 on both sides is still a collapse to one shard: shard 0 takes the write."""
+    repo = split
+    row = await _replace(repo, 0, None)
+    row["shard_count"] = {"N": "1"}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=row)
+    orphan = await _replace(repo, 1, None)
+    await _spend_on(limiter, "e1", 1, rpm=1)
+    assert await _item(repo, "e1", 1) == orphan
+    item = await _item(repo, "e1", 0)
     assert item is not None
-    assert item["b_rpm_tc"] == {"N": "1000"}
+    assert item["b_rpm_tc"] == {"N": "2000"}
+
+
+async def test_a_quota_move_never_debits_a_sibling_of_another_generation(limiter, split_mixed):
+    """ADR-145's donor is a shard of this bucket: an orphan at the key funds nothing."""
+    repo = split_mixed
+    assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+    orphan = await _replace(repo, 1, T0 + 1)
+    await _spend_on(limiter, "e1", 3, rpd=1)
+    assert await _item(repo, "e1", 1) == orphan
+    seeded = await _item(repo, "e1", 3)
+    assert seeded is not None
+    assert seeded["b_rpd_tc"] == {"N": "1000"}
+
+
+async def test_a_quota_move_never_debits_the_bucket_that_replaced_its_donor(
+    limiter, clock, monkeypatch
+):
+    """The donor's debit is pinned on the generation the plan read it at."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [RPM, QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpm=1, rpd=1)
+    assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+    limiter._speculative_writes = False
+    plan = repo.plan_quota_shard
+    replacement = None
+
+    async def race(*args, **kwargs):
+        nonlocal replacement
+        planned = await plan(*args, **kwargs)
+        if replacement is None:
+            replacement = await _replace(repo, 0, T0 + 100)
+        return planned
+
+    monkeypatch.setattr(repo, "plan_quota_shard", race)
+    with pytest.raises(RateLimitExceeded) as exc:
+        await _spend_on(limiter, "e1", 1, rpd=1)
+    assert exc.value.contended
+    assert replacement is not None
+    assert await _item(repo, "e1", 0) == replacement
+
+
+async def test_a_create_that_lost_its_race_is_refunded_on_the_winners_generation(
+    limiter, clock, monkeypatch
+):
+    """The retry that debits the item that won, and its refund, take that item's generation."""
+    repo = limiter._repository
+    await repo.set_system_defaults([QUOTA])
+    await repo.bypass_entity("e1")
+    send = repo.transact_write
+    raced = False
+
+    async def race(items):
+        nonlocal raced
+        if not raced:
+            raced = True
+            async with limiter.acquire("e1", RESOURCE, consume={"rpd": 1}):
+                pass
+        return await send(items)
+
+    monkeypatch.setattr(repo, "transact_write", race)
+    with pytest.raises(RuntimeError, match="abort"):
+        async with limiter.acquire("e1", RESOURCE, consume={"rpd": 2}, also={"other": {"rpd": 2}}):
+            counted = await _item(repo, "e1", 0)
+            assert counted is not None
+            assert counted["b_rpd_tc"] == {"N": "3000"}
+            replacement = await _replace(repo, 0, T0 + 1)
+            raise RuntimeError("abort")
+    assert await _item(repo, "e1", 0) == replacement
+
+
+async def test_a_bypassed_write_on_a_replaced_bucket_is_contended(limiter, clock, monkeypatch):
+    """A lost generation pin is a replaced bucket, not a cleared bypass."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [RPM], resource=RESOURCE)
+    await repo.bypass_entity("e1", RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpm=1)
+    limiter._speculative_writes = False
+    send = repo.transact_write
+    replacement = None
+
+    async def race(items):
+        nonlocal replacement
+        if replacement is None:
+            replacement = await _replace(repo, 0, T0 + 1)
+        return await send(items)
+
+    monkeypatch.setattr(repo, "transact_write", race)
+    with pytest.raises(RateLimitExceeded) as exc:
+        await _spend_on(limiter, "e1", 0, rpm=1)
+    assert exc.value.contended
+    assert replacement is not None
+    assert await _item(repo, "e1", 0) == replacement
+
+
+async def test_a_mixed_adjustment_still_debits_the_bucket_at_the_key(limiter, clock):
+    """Only the credit belongs to the replaced bucket; a debit lands on the one there now."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [RPM, TPM], resource=RESOURCE)
+    await repo.bypass_entity("e1", RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpm=1, tpm=1)
+    async with limiter.acquire("e1", RESOURCE, consume={"rpm": 2, "tpm": 2}) as lease:
+        await lease.adjust(rpm=-1, tpm=3)
+        replacement = await _replace(repo, 0, T0 + 1)
+    item = await _item(repo, "e1", 0)
+    assert item is not None
+    assert item["b_rpm_tc"] == replacement["b_rpm_tc"]
+    assert int(item["b_tpm_tc"]["N"]) == int(replacement["b_tpm_tc"]["N"]) + 3000
+
+
+async def test_a_created_sibling_and_its_guard_share_one_generation(limiter, clock, monkeypatch):
+    """The read of shard 0 comes before any item is built, never between a create and its guard."""
+    repo = limiter._repository
+    await repo.set_system_defaults([QUOTA])
+    limiter._speculative_writes = False
+    async with limiter.acquire("e1", RESOURCE, consume={"rpd": 1}, also={"other": {"rpd": 1}}):
+        pass
+    assert await repo.bump_shard_count("e1", RESOURCE, 1) == 2
+    assert await repo.bump_shard_count("e1", "other", 1) == 2
+    await _spend_on(limiter, "e1", 1, rpd=1)
+    # This process forgets RESOURCE's generation, so its sibling costs a read of
+    # shard 0; while that read is out, another task learns a newer one for "other".
+    del repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)]
+    refresh = repo.refresh_bucket_generation
+
+    async def overtaken(entity_id, resource):
+        count = await refresh(entity_id, resource)
+        if resource == RESOURCE:
+            repo._bucket_generations[(repo._namespace_id, "e1", "other")] = T0 + 7
+        return count
+
+    monkeypatch.setattr(repo, "refresh_bucket_generation", overtaken)
+    send = repo.transact_write
+    sent = []
+
+    async def capture(items):
+        sent.append(items)
+        return await send(items)
+
+    monkeypatch.setattr(repo, "transact_write", capture)
+    with pinned_shard(1):
+        async with limiter.acquire("e1", RESOURCE, consume={"rpd": 1}, also={"other": {"rpd": 1}}):
+            pass
+    creates = 0
+    for items in sent:
+        stamped = [
+            item["Put"]["Item"]["sgen"]
+            for item in items
+            if "Put" in item and item["Put"]["Item"]["PK"]["S"].endswith("#other#1")
+        ]
+        guards = [
+            values[":sgg"]
+            for item in items
+            for values in [next(iter(item.values())).get("ExpressionAttributeValues", {})]
+            if ":sgg" in values
+        ]
+        if stamped:
+            creates += 1
+            assert guards == stamped
+    assert creates

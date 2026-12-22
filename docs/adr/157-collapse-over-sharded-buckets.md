@@ -40,10 +40,13 @@ debt a deleted shard still owes is debited from shard 0.
 Each write an acquire or its lease makes to an existing bucket item is conditioned on the
 generation of the item it was planned against, as one more term of that same write (#858):
 the fast path's writes, the slow path's commit and its consumption-only retry, a lease's
-refund (rollback, release, negative adjustment, and a bypassed lease's counter credit) and
-the debit of a soft limit after admission. A first write to shard 0, planned against no
+refund (rollback, release, negative adjustment, and a bypassed lease's counter credit), the
+debit of a soft limit after admission, and the donor's debit of an ADR-145 quota move, pinned
+on the generation the plan read the donor at. A first write to shard 0, planned against no
 image, carries no such term, since shard 0 is the item that defines the generation; a first
-write to a sibling carries the generation the client knows. A refund that finds another
+write to a sibling carries the generation the client knows, and a client that knows none
+reads shard 0 before it writes a sibling. A create that loses its race debits the item that
+won on that item's generation. A refund that finds another
 generation at its key is dropped: that item replaced
 the bucket the debit was made on and never lent the tokens. The one generation change a rate
 limit's refund follows is a collapse of its own bucket: the flip records the generation it
@@ -51,8 +54,13 @@ replaced on shard 0 (`collapsed_from`), and shard 0 still holds the debit. Only 
 which generation a bucket is in. A shard N>0 carrying any other generation than the one the
 client knows is not written and teaches the client nothing: the client reads shard 0 again,
 sends the request to that shard if the two now agree, or to shard 0 if the bucket is down to
-one shard, and otherwise answers the contended 429. An item with no `sgen`, written before
-v0.19.0, counts as generation 0.
+one shard, and otherwise answers the contended 429. When that sibling was only a probe for
+another shard, the answer the first shard gave stands. A sibling of another generation
+neither covers a slot nor donates in an ADR-145 quota plan. The one sibling a generation is
+learned from is the highest one found when shard 0 does not exist (the check before shard 0
+is created beside others): there is no shard 0 to ask, and the shard about to be created
+must join the siblings' generation. An item with no `sgen`, written before v0.19.0, counts as
+generation 0.
 
 ## Consequences
 
@@ -91,8 +99,13 @@ v0.19.0, counts as generation 0.
 - A sibling orphaned by a collapse still carries the generation a client with the old count
   knows, so the check does not close the window in the first Negative above.
 - A positive lease adjustment is debited from whatever bucket is at the key when it lands
-  (under-admission only), and two buckets created at one key in the same millisecond share a
-  generation and are not told apart.
+  (under-admission only), also when the same adjustment's credit is dropped, and two buckets
+  created at one key in the same millisecond share a generation and are not told apart.
+- `collapsed_from` records one generation. A bucket collapsed twice inside one open lease no
+  longer names the generation that lease was debited in, and its refund is dropped
+  (under-admission of one refund).
+- A process that has not yet learned a bucket's generation pays one strongly consistent read
+  of shard 0 (1 RCU, once per process and bucket) before its first write to a sibling.
 - Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
   the API/CLI parity rule.
 

@@ -2544,6 +2544,9 @@ class QuotaDonorDebit:
     ``guard_rf_ms`` (the reset edge in force), a session quota's ``wa`` still
     ``guard_wa_ms``. ``None`` means that guard does not apply. A legacy donor
     (no ``gc``) matches ``legacy_shard_count`` against its stored count.
+    ``generation`` is the bucket generation the donor was read at (ADR-157,
+    #858; 0 for an item with none), which its debit is pinned on; ``None``
+    pins none.
     """
 
     shard_id: int
@@ -2556,6 +2559,7 @@ class QuotaDonorDebit:
     # `shard_count` it stores, which differs from `grant_count` when the
     # planner inferred a smaller grant count from its balance (R7).
     legacy_shard_count: int | None = None
+    generation: int | None = None
 
 
 def plan_quota_grant(

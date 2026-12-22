@@ -1826,6 +1826,8 @@ class SyncRateLimiter:
                     None,
                 )
             if retry.failure_reason == SpeculativeFailureReason.UNDECIDED:
+                if retry.stale:
+                    continue
                 raise _undecided_rejection(retry.old_buckets, consume, now_ms)
             if retry.failure_reason in (
                 SpeculativeFailureReason.BUCKET_MISSING,

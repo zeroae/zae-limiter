@@ -1254,6 +1254,9 @@ class TestLimitAddedToExistingBucketCapacity:
                 ]
             )
         repo._entity_cache[(repo._namespace_id, "seed-shard")] = (False, None, {"api": 2})
+        # A process that learned the count from shard 0 learned its generation
+        # with it; one that had not would read shard 0 once first (#858).
+        repo._bucket_generations[(repo._namespace_id, "seed-shard", "api")] = 0
         repo.set_resource_defaults("api", [rpm, session])
         repo.invalidate_config_cache()
         sync_limiter._resolve_limits("seed-shard", "api", None)
