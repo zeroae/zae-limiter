@@ -14799,6 +14799,9 @@ class Repository:
             bypass_until_ms=stamp_deadline if access.bypass else None,
             pgen=entity.parent_generation if entity is not None else None,
             pinc=entity.incarnation if entity is not None else None,
+            # The read found no shard: this shard 0 starts a bucket, and
+            # opens its generation like any other such create (ADR-157).
+            sgen=self.create_generation(entity_id, resource, 0, now_ms, created_empty=False),
         )
         result = BucketOperationResult(entity_id, resource, 1, amounts)
         try:

@@ -1109,6 +1109,20 @@ async def test_an_unstamped_shard_0_that_replaced_the_bucket_is_followed(limiter
     assert item["b_rpd_tc"] == {"N": "2000"}
 
 
+async def test_a_top_up_that_creates_the_bucket_opens_a_generation(limiter, clock):
+    """ADR-149 D5 creates shard 0: like every create that starts a bucket, it stamps one.
+
+    Unstamped, the bucket read as generation 0 whatever it replaced, so a
+    lease of a deleted predecessor could not be told from one of its own.
+    """
+    repo = limiter._repository
+    await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+    await repo.top_up("e1", RESOURCE, {"rpd": 1})
+    item = await _item(repo, "e1", 0)
+    assert item is not None
+    assert item["sgen"] == {"N": str(clock.now)}
+
+
 async def test_a_refresh_follows_shard_0_to_another_generation(limiter, split):
     """A collapse, or a bucket re-created by a host whose clock lags: shard 0 is the truth."""
     repo = split
