@@ -14615,12 +14615,15 @@ share: up to 1.5x the limit across a doubling. Three steps:</p>
    shard created with a full <code>wcu</code>, ADR-150's owner check.</li>
 <li>The transaction is sent with a fresh <code>ClientRequestToken</code>.</li>
 </ol>
-<p>Gives up, removing its own markers, when another raise's marker is
-live, a shard already stores a larger count, the plan is empty, or the
-transaction is cancelled (a write the marker does not hold off landed,
-or the owner moved): the caller keeps the shard it has, and the next
-<code>wcu</code> exhaustion raises. Cost: <code>current_count</code> marker writes, then
-one transaction of at most <code>2 × current_count</code> items plus the check.</p>
+<p>Gives up, removing its own markers (best effort: one that cannot be
+removed lapses at its deadline), when another raise's marker is live,
+a shard already stores a larger count, the plan is empty, the
+transaction loses a race (a write the marker does not hold off landed,
+or the owner moved), or a marker write or the transaction is
+throttled, which is logged as a warning: the caller keeps the shard it
+has, and the next <code>wcu</code> exhaustion raises.
+Cost: <code>current_count</code> marker writes, then one transaction of at most
+<code>2 × current_count</code> items plus the check.</p>
 
 
     <p><span class="doc-section-title">Returns:</span></p>
@@ -14659,6 +14662,35 @@ one transaction of at most <code>2 × current_count</code> items plus the check.
             <td>
               <div class="doc-md-description">
                 <p>otherwise <code>current_count</code>.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="botocore.exceptions.ClientError">ClientError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>A marker write or the transaction failed for any
+other reason, once this raise's markers were removed (#860).
+That includes a cancellation with a <code>ValidationError</code> or
+<code>ItemCollectionSizeLimitExceeded</code> reason, and one that gives
+no reason. An error that is not a <code>ClientError</code> (a
+connection failure) propagates as it is, and the markers
+already set lapse at their deadline.</p>
               </div>
             </td>
           </tr>
@@ -19804,10 +19836,16 @@ double the count with the total balance conserved: a raise marker <code>rx</code
 deadline) on every shard, then one transaction re-expressing each shard at
 the new count and creating the shard it splits off holding its balance above
 the new share (<code>zae_limiter.shard_raise.plan_raise</code> builds it from the items
-read). It returns the count now cached. Every write that moves a fill
-instant, <code>xi</code> or the shard count must refuse a live marker
-(<code>schema.raise_guard</code>). It is optional: on a backend without it the limiter
-calls <code>bump_shard_count</code>, as for a quota-only bucket.</p>
+read). It returns the count now cached: the old count when the
+transaction lost a race (a lost condition or a conflict), or when a
+marker write or the transaction was throttled. Any other failure, such
+as a cancellation with a <code>ValidationError</code> reason or with no reason, is
+raised once the markers are removed (#860), and the limiter treats it as
+a backend error. The removal is best effort: a marker that cannot be
+removed, or one left by a connection error, lapses at its deadline. Every
+write that moves a fill instant, <code>xi</code> or the shard count must refuse a
+live marker (<code>schema.raise_guard</code>). It is optional: on a backend without
+it the limiter calls <code>bump_shard_count</code>, as for a quota-only bucket.</p>
 </div>
 
 
