@@ -83,7 +83,13 @@ from .models import (
     validate_identifier,
     validate_resource,
 )
-from .repository import Repository, _access_denied_in, _overflow_in, landed_debits
+from .repository import (
+    Repository,
+    _access_denied_in,
+    _first_refused,
+    _overflow_in,
+    landed_debits,
+)
 from .repository_protocol import SpeculativeFailureReason
 from .schedule import (
     effective_params,
@@ -1291,31 +1297,14 @@ class RateLimiter:
             steering["avoid_parent_shards"] = avoid_parent
         if write_budget is not None:
             steering["write_budget"] = write_budget
-        with landed_debits() as landed:
-            try:
-                result = await self._repository.speculative_consume(
-                    entity_id=entity_id,
-                    resource=resource,
-                    consume=consume,
-                    now_ms=now_ms,
-                    **steering,
-                )
-            except BaseException:
-                # One write of the parallel cascade pair raised after the
-                # other landed (#870), or the call was cancelled while one
-                # was still in flight (#869): the call has no result to
-                # report the landed debit in, so it is refunded here, before
-                # the error propagates. A write that raised or was still in
-                # flight is not: its own outcome is unknown (#731).
-                for debited_id, debit in landed:
-                    await self._refund_fast_debit(
-                        debited_id,
-                        resource,
-                        consume,
-                        debit,
-                        return_soft=overridden and debited_id == entity_id,
-                    )
-                raise
+        result = await self._speculative_write(
+            entity_id,
+            resource,
+            consume,
+            return_soft_of=entity_id if overridden else None,
+            now_ms=now_ms,
+            **steering,
+        )
 
         if not result.success:
             # A parent shard the fast path found MISSING pins the slow path, so
@@ -1537,10 +1526,10 @@ class RateLimiter:
             # acquires' business.
             parent_id = result.parent_id
             try:
-                parent_result = await self._repository.speculative_consume(
-                    entity_id=parent_id,
-                    resource=resource,
-                    consume=consume,
+                parent_result = await self._speculative_write(
+                    parent_id,
+                    resource,
+                    consume,
                     shard_id=self._repository.select_shard(parent_id, resource)[0],
                     now_ms=now_ms,
                 )
@@ -2044,6 +2033,41 @@ class RateLimiter:
         )
         return set(parent_short)
 
+    async def _speculative_write(
+        self,
+        entity_id: str,
+        resource: str,
+        consume: dict[str, int],
+        *,
+        return_soft_of: str | None = None,
+        **options: Any,
+    ) -> "SpeculativeResult":
+        """``speculative_consume``, refunding what it landed when it does not return.
+
+        A call that raises has no result to report a landed debit in: one
+        write of the parallel cascade pair raised after the other landed
+        (#870), or the call was cancelled with a write landed and another in
+        flight (#869). Each such debit is refunded here, best effort, before
+        the error propagates. A write that raised or was still in flight is
+        not: its own outcome is unknown (#731). ``return_soft_of`` names the
+        entity whose soft debits a refund returns too (#890).
+        """
+        with landed_debits() as landed:
+            try:
+                return await self._repository.speculative_consume(
+                    entity_id=entity_id, resource=resource, consume=consume, **options
+                )
+            except BaseException:
+                for debited_id, debit in landed:
+                    await self._refund_fast_debit(
+                        debited_id,
+                        resource,
+                        consume,
+                        debit,
+                        return_soft=debited_id == return_soft_of,
+                    )
+                raise
+
     async def _refund_fast_debit(
         self,
         entity_id: str,
@@ -2262,8 +2286,13 @@ class RateLimiter:
             new_shard = random.choice(untried)
             tried_shards.add(new_shard)
 
-            retry = await self._repository.speculative_consume(
-                entity_id, resource, consume, ttl_seconds, shard_id=new_shard, now_ms=now_ms
+            retry = await self._speculative_write(
+                entity_id,
+                resource,
+                consume,
+                ttl_seconds=ttl_seconds,
+                shard_id=new_shard,
+                now_ms=now_ms,
             )
             # The shard the answer is about: a sibling a collapse retired sends
             # the write to shard 0 instead (#858).
@@ -3767,15 +3796,7 @@ class RateLimiter:
                 statuses + self._admitted_statuses(admitted),
                 contended=all(error.contended for error in rejections),
             )
-        refused = next(
-            (
-                error
-                for error in errors
-                if _access_denied_in(error) is not None or _overflow_in(error) is not None
-            ),
-            None,
-        )
-        return refused if refused is not None else errors[0]
+        return _first_refused(errors)
 
     async def _do_acquire(
         self,

@@ -17627,12 +17627,22 @@ _RAISES = [
 ]
 
 
-async def _a_cascade(limiter, *, warm: bool = True) -> ReplyFaults:
-    """``user`` cascades to ``org``, both buckets written; then the fast path."""
+async def _a_cascade(limiter, *, warm: bool = True, soft: str | None = None) -> ReplyFaults:
+    """``user`` cascades to ``org``, both buckets written; then the fast path.
+
+    ``soft`` names the entity that also holds ``tpm`` as a soft limit; the
+    other holds it hard.
+    """
     repo = limiter._repository
     await limiter.create_entity("org")
     await limiter.create_entity("user", parent_id="org", cascade=True)
-    await repo.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 1000)])
+    limits = [Limit.per_minute("rpm", 1000)]
+    if soft is not None:
+        limits.append(Limit.per_minute("tpm", 1000))
+        await repo.set_limits(
+            soft, [limits[0], Limit.per_minute("tpm", 1000, soft=True)], resource="gpt-4"
+        )
+    await repo.set_resource_defaults("gpt-4", limits)
     freeze_clock(repo)
     for _ in range(2):
         async with limiter.acquire("user", "gpt-4", {"rpm": 1}):
@@ -17644,13 +17654,13 @@ async def _a_cascade(limiter, *, warm: bool = True) -> ReplyFaults:
     return ReplyFaults(await repo._get_client())
 
 
-async def _tokens_consumed(limiter, entity_id: str) -> int:
-    """The bucket's consumption counter, in tokens."""
+async def _tokens_consumed(limiter, entity_id: str, limit: str = "rpm") -> int:
+    """The bucket's consumption counter of ``limit``, in tokens."""
     repo = limiter._repository
     item = await repo._get_item_consistent(
         pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0), sk_state()
     )
-    return int(item["b_rpm_tc"]["N"]) // 1000
+    return int(item[f"b_{limit}_tc"]["N"]) // 1000
 
 
 class TestACascadeWriteThatRaises:
@@ -17738,11 +17748,12 @@ async def _never_returns(reached: asyncio.Event) -> None:
     await asyncio.Event().wait()
 
 
-async def _cancelled_acquire(limiter, reached: asyncio.Event) -> None:
+async def _cancelled_acquire(limiter, reached: asyncio.Event, *limits: str) -> None:
     """Start an acquire of 40, cancel it once ``reached``, and expect the cancellation."""
+    consume = dict.fromkeys(limits or ("rpm",), 40)
 
     async def acquire():
-        async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+        async with limiter.acquire("user", "gpt-4", consume):
             pytest.fail("a cancelled acquire must not yield a lease")
 
     task = asyncio.ensure_future(acquire())
@@ -17837,6 +17848,33 @@ class TestAnAcquireCancelledBeforeItsLease:
             await _tokens_consumed(limiter, "user"),
             await _tokens_consumed(limiter, "org"),
         ) == before
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    @pytest.mark.parametrize("soft", ["user", "org"])
+    async def test_cancelled_while_a_soft_limit_is_debited(self, limiter, warm, soft):
+        """A soft limit is debited by a write of its own, after the one that
+        admitted the request. That first write has landed when the
+        cancellation arrives, and the call it belongs to never returns it."""
+        await _a_cascade(limiter, warm=warm, soft=soft)
+        repo = limiter._repository
+        before = [
+            await _tokens_consumed(limiter, entity_id, limit)
+            for entity_id in ("user", "org")
+            for limit in ("rpm", "tpm")
+        ]
+        reached = asyncio.Event()
+
+        async def debit(*args, **kwargs):
+            await _never_returns(reached)  # the soft limit's debit, in flight
+
+        repo._debit_fill_pair = debit
+        await _cancelled_acquire(limiter, reached, "rpm", "tpm")
+
+        assert [
+            await _tokens_consumed(limiter, entity_id, limit)
+            for entity_id in ("user", "org")
+            for limit in ("rpm", "tpm")
+        ] == before
 
     async def test_cancelled_while_an_overruled_parent_is_refunded(self, limiter):
         """The child's item says it stopped cascading (ADR-146): the parent the

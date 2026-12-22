@@ -296,6 +296,7 @@ TEST_SKIP_FUNCTIONS = {
     "test_cancelled_during_the_sequential_parent_write",
     "test_cancelled_during_the_parents_raise",
     "test_cancelled_during_the_parent_only_acquire",
+    "test_cancelled_while_a_soft_limit_is_debited",
     "test_cancelled_while_an_overruled_parent_is_refunded",
     "test_cancelled_after_the_slow_path_committed",
     "test_a_refund_that_fails_never_replaces_the_cancellation",

@@ -14983,12 +14983,22 @@ _RAISES = [
 ]
 
 
-def _a_cascade(sync_limiter, *, warm: bool = True) -> ReplyFaults:
-    """``user`` cascades to ``org``, both buckets written; then the fast path."""
+def _a_cascade(sync_limiter, *, warm: bool = True, soft: str | None = None) -> ReplyFaults:
+    """``user`` cascades to ``org``, both buckets written; then the fast path.
+
+    ``soft`` names the entity that also holds ``tpm`` as a soft limit; the
+    other holds it hard.
+    """
     repo = sync_limiter._repository
     sync_limiter.create_entity("org")
     sync_limiter.create_entity("user", parent_id="org", cascade=True)
-    repo.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 1000)])
+    limits = [Limit.per_minute("rpm", 1000)]
+    if soft is not None:
+        limits.append(Limit.per_minute("tpm", 1000))
+        repo.set_limits(
+            soft, [limits[0], Limit.per_minute("tpm", 1000, soft=True)], resource="gpt-4"
+        )
+    repo.set_resource_defaults("gpt-4", limits)
     freeze_clock(repo)
     for _ in range(2):
         with sync_limiter.acquire("user", "gpt-4", {"rpm": 1}):
@@ -14998,13 +15008,13 @@ def _a_cascade(sync_limiter, *, warm: bool = True) -> ReplyFaults:
     return ReplyFaults(repo._get_client())
 
 
-def _tokens_consumed(sync_limiter, entity_id: str) -> int:
-    """The bucket's consumption counter, in tokens."""
+def _tokens_consumed(sync_limiter, entity_id: str, limit: str = "rpm") -> int:
+    """The bucket's consumption counter of ``limit``, in tokens."""
     repo = sync_limiter._repository
     item = repo._get_item_consistent(
         pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0), sk_state()
     )
-    return int(item["b_rpm_tc"]["N"]) // 1000
+    return int(item[f"b_{limit}_tc"]["N"]) // 1000
 
 
 class TestACascadeWriteThatRaises:

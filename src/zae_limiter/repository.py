@@ -525,6 +525,8 @@ def landed_debits() -> Iterator[list[tuple[str, SpeculativeResult]]]:
     Each write of the pair whose reply came back as a success is appended to
     the yielded list, as ``(entity_id, result)``, so the caller can refund it.
     A write that raised is never listed: its own outcome is unknown (#731).
+    So is the write that admitted a request cancelled while its soft limits
+    were being debited (#869), with those limits in ``soft_debits_lost``.
 
     The list means something only when the call raised; when it returned, its
     result reports every write.
@@ -535,6 +537,13 @@ def landed_debits() -> Iterator[list[tuple[str, SpeculativeResult]]]:
         yield landed
     finally:
         _LANDED_DEBITS.reset(token)
+
+
+def _list_landed_debit(entity_id: str, result: "SpeculativeResult") -> None:
+    """List a landed write its call cannot report, when a caller collects them."""
+    landed = _LANDED_DEBITS.get()
+    if landed is not None:
+        landed.append((entity_id, result))
 
 
 # How many writes a soft limit's debit after admission may take before it is
@@ -6864,7 +6873,21 @@ class Repository:
                 self._fill_images.observe(fill_key, name, write.side is fill_instant.Side.NOT_FULL)
             after_soft, soft_debited = new_states, frozenset[str]()
             if soft:
-                landed = await self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
+                try:
+                    landed = await self._debit_soft_fill(
+                        entity_id, resource, shard_id, soft, new_item
+                    )
+                except BaseException:
+                    # Cancelled with the admitting write landed and the soft
+                    # debit in flight (#869). This call will never return that
+                    # write, so it is listed for the caller to refund, its
+                    # soft debit as not known to have landed (#731).
+                    admitted = self._image_result(
+                        new_item, new_states, shard_id, success=True, bypassed=bypassed
+                    )
+                    admitted.soft_debits_lost = frozenset(soft)
+                    _list_landed_debit(entity_id, admitted)
+                    raise
                 if landed is not None:
                     soft_states, soft_debited, followed = landed
                     if not followed:
