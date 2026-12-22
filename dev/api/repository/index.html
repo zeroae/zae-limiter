@@ -15724,7 +15724,10 @@ like <code>set_resource_cascade()</code>.</p>
     </table>
         <p>A change to the limits reaches the resource's active buckets
 (ADR-153, #823): each bucket its defaults decide is read and written
-once (<code>_fanout_params</code>). Re-setting the same limits writes no bucket.</p>
+once (<code>_fanout_params</code>). Re-setting the same limits writes no bucket.
+Whether anything changed is read off the level before the write
+(strongly consistent, 1 RCU), so a write the SDK had to send twice
+still fans out (#872).</p>
 
 
 <p><span class="doc-section-title">Raises:</span></p>
@@ -16083,7 +16086,10 @@ composite item with SK '#CONFIG'. This reduces cache-miss cost.</p>
       </tbody>
     </table>
         <p>A change to the limits reaches every active bucket in the namespace
-that the system defaults decide (ADR-153, #823; <code>_fanout_params</code>).</p>
+that the system defaults decide (ADR-153, #823; <code>_fanout_params</code>).
+Whether anything changed is read off the level before the write
+(strongly consistent, 1 RCU), so a write the SDK had to send twice
+still fans out (#872).</p>
 
 
 <p><span class="doc-section-title">Raises:</span></p>

@@ -8382,6 +8382,14 @@ resource name to its amounts by limit name (optional). At most
           </tr>
       </tbody>
     </table>
+        <p>An <code>Exception</code> raised in the block rolls the lease back. A
+cancellation (<code>asyncio.CancelledError</code>; <code>KeyboardInterrupt</code> or
+gevent's <code>Timeout</code> in the sync API) is not one (#869): arriving
+before the lease is yielded, the debits known to have landed are
+returned, best effort (a write still in flight may land and is not);
+arriving inside the block, the consumption stays, nothing is written
+at the exit and the lease is closed, since work cancelled midway has
+probably used its tokens already.</p>
 
 
 <p><span class="doc-section-title">Raises:</span></p>
@@ -11917,6 +11925,14 @@ resource name to its amounts by limit name (optional). At most
           </tr>
       </tbody>
     </table>
+        <p>An <code>Exception</code> raised in the block rolls the lease back. A
+cancellation (<code>asyncio.CancelledError</code>; <code>KeyboardInterrupt</code> or
+gevent's <code>Timeout</code> in the sync API) is not one (#869): arriving
+before the lease is yielded, the debits known to have landed are
+returned, best effort (a write still in flight may land and is not);
+arriving inside the block, the consumption stays, nothing is written
+at the exit and the lease is closed, since work cancelled midway has
+probably used its tokens already.</p>
 
 
 <p><span class="doc-section-title">Raises:</span></p>
@@ -13971,8 +13987,9 @@ when this process predicts it), else the slow path. It is committed
 before this call returns, so concurrent callers see it at once, and it
 can raise inside the caller's block.</p>
 <p>A rejected call debits nothing and leaves the lease open. A call that
-landed is rolled back with the lease when the block raises, and
-committed with it otherwise; <code>lease.consumed</code> includes it, and it is
+landed is rolled back with the lease when the block raises an
+<code>Exception</code>, and kept with it otherwise (a normal exit, or a
+cancellation, #869); <code>lease.consumed</code> includes it, and it is
 never written again at exit. Under <code>on_unavailable=ALLOW</code> a backend
 error lets the call through unwritten, as it lets <code>acquire()</code>
 through. The amounts may land on another shard of the bucket than
@@ -14423,8 +14440,9 @@ when this process predicts it), else the slow path. It is committed
 before this call returns, so concurrent callers see it at once, and it
 can raise inside the caller's block.</p>
 <p>A rejected call debits nothing and leaves the lease open. A call that
-landed is rolled back with the lease when the block raises, and
-committed with it otherwise; <code>lease.consumed</code> includes it, and it is
+landed is rolled back with the lease when the block raises an
+<code>Exception</code>, and kept with it otherwise (a normal exit, or a
+cancellation, #869); <code>lease.consumed</code> includes it, and it is
 never written again at exit. Under <code>on_unavailable=ALLOW</code> a backend
 error lets the call through unwritten, as it lets <code>acquire()</code>
 through. The amounts may land on another shard of the bucket than

@@ -4358,7 +4358,44 @@
 <li>On entry: Checks limits, consumes tokens, and writes consumption to DynamoDB immediately</li>
 <li>On success: Commits any adjustments made during the context (no-op if none)</li>
 <li>On exception: Writes compensating deltas to restore consumed tokens (independent writes, 1 WCU each)</li>
+<li>On cancellation inside the block: Keeps what was consumed and writes nothing more (see the note below)</li>
 </ul>
+<div class="admonition note">
+<p class="admonition-title">Cancellation</p>
+<p>A cancellation is not an <code>Exception</code>: <code>asyncio.CancelledError</code>, or with
+the sync API <code>KeyboardInterrupt</code> and gevent's <code>Timeout</code>. What it does
+depends on when it arrives:</p>
+<ul>
+<li><strong>While <code>acquire()</code> is still admitting the request</strong>, before your block
+  starts: the request was never admitted, so the debits known to have
+  landed are returned, and the cancellation propagates unchanged. The
+  refund is best effort. A write still in flight when the cancellation
+  arrives may land afterwards and is not returned, since its outcome is
+  unknown; the tokens come back as the bucket refills, or at a quota's
+  next reset.</li>
+<li><strong>Inside the block</strong>: the consumption stays, including every
+  <code>lease.consume()</code> call that was admitted. Nothing is written at the exit,
+  so an <code>adjust()</code> or <code>release()</code> made in the block before the
+  cancellation is not applied. The lease is closed: <code>consume()</code>,
+  <code>adjust()</code> and <code>release()</code> on it raise <code>LeaseExpiredError</code> (the
+  <a href="../unavailability/#no-op-lease-behavior">no-op lease</a> handed out under
+  <code>on_unavailable=ALLOW</code> during an outage stays the no-op it is). Work
+  cancelled midway, such as a model call, has probably used its tokens
+  upstream already, and returning them would undercount real usage.
+  Closing an async generator that is suspended inside the block ends the
+  block the same way.</li>
+</ul>
+<p>With asyncio, where a timeout sits decides whether the lease is rolled
+back or keeps its consumption. Around the work inside the block
+(<code>async with asyncio.timeout(5):</code> or <code>asyncio.wait_for(...)</code> within it),
+the block ends on <code>TimeoutError</code>, an <code>Exception</code>, and the lease is rolled
+back. Around the <code>acquire()</code> itself, a timeout that fires once the block
+has started ends it on the cancellation, and the consumption stays.
+A plain gevent <code>Timeout</code> is not an <code>Exception</code>, so once the block has
+started the consumption stays wherever the timeout sits; one given an
+<code>Exception</code> class to raise (<code>gevent.Timeout(5, MyError)</code>) rolls the lease
+back like any other exception.</p>
+</div>
 <p>Limits are resolved automatically from stored config (Entity &gt; Resource &gt; System). See <a href="../config-hierarchy/">Configuration Hierarchy</a> for details.</p>
 <h2 id="multiple-limits">Multiple Limits<a class="headerlink" href="#multiple-limits" title="Permanent link">&para;</a></h2>
 <p>Track multiple limits in a single call:</p>
@@ -4439,8 +4476,9 @@ other caller sees it at once. It can raise inside the block:</p>
 <ul>
 <li>A rejected <code>consume()</code> raises <code>RateLimitExceeded</code> (with <code>contended=True</code> when the bucket
   was busy rather than short), debits nothing, and leaves the lease usable.</li>
-<li>A <code>consume()</code> that landed is refunded with the rest of the lease if the block raises, and
-  counts in <code>lease.consumed</code>. It is never written again when the block exits.</li>
+<li>A <code>consume()</code> that landed is refunded with the rest of the lease if the block raises an
+  <code>Exception</code> (a cancellation keeps it, like the rest of the lease), and counts in
+  <code>lease.consumed</code>. It is never written again when the block exits.</li>
 <li>It costs what an <code>acquire()</code> costs: one write when this process predicts it, else the slow
   path. It may land on a different shard of the bucket than the initial consumption.</li>
 <li>Under <code>on_unavailable=ALLOW</code> a backend error lets it through unwritten, as it lets
