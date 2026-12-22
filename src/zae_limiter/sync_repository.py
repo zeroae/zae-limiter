@@ -232,6 +232,28 @@ def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientErro
     return None
 
 
+def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError | None:
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
+    for link in _error_chain(error):
+        if isinstance(link, fill_instant.FillInstantOverflowError):
+            return link
+    return None
+
+
+def _first_refused(errors: Sequence[Exception]) -> Exception:
+    """Of the errors several writes of one request raised, the one to raise.
+
+    An IAM denial or a fill-instant overflow first: ``acquire()`` refuses both
+    under every mode (#751, #824) but finds them only in the chain of the one
+    error it catches. Raised behind another write's lost reply, a denial
+    reached ``on_unavailable=ALLOW`` as an outage and was admitted (#870).
+    """
+    for error in errors:
+        if _access_denied_in(error) is not None or _overflow_in(error) is not None:
+            return error
+    return errors[0]
+
+
 def _is_lost_race(error: ClientError) -> bool:
     """Whether a failed write lost to another writer, and to nothing else.
 
@@ -419,6 +441,32 @@ def _conflict_backoff_s(attempt: int) -> float:
 _WRITE_BUDGET: ContextVar["fill_instant.WriteBudget | None"] = ContextVar(
     "zae_limiter_write_budget", default=None
 )
+_LANDED_DEBITS: ContextVar["list[tuple[str, SpeculativeResult]] | None"] = ContextVar(
+    "zae_limiter_landed_debits", default=None
+)
+
+
+@contextmanager
+def landed_debits() -> Iterator[list[tuple[str, SpeculativeResult]]]:
+    """Collect the debits a ``speculative_consume`` call lands but cannot report (#870).
+
+    The parallel cascade write is two requests. When one raises, the call
+    raises too and its result is lost, while the other's debit is written.
+    Each write of the pair whose reply came back as a success is appended to
+    the yielded list, as ``(entity_id, result)``, so the caller can refund it.
+    A write that raised is never listed: its own outcome is unknown (#731).
+
+    The list means something only when the call raised; when it returned, its
+    result reports every write.
+    """
+    landed: list[tuple[str, SpeculativeResult]] = []
+    token = _LANDED_DEBITS.set(landed)
+    try:
+        yield landed
+    finally:
+        _LANDED_DEBITS.reset(token)
+
+
 _SOFT_DEBIT_ATTEMPTS = 4
 _SYNC_ATTEMPTS = 8
 _DEBIT_ATTEMPTS = 16
@@ -4780,24 +4828,33 @@ class SyncRepository:
                     )
                 else:
                     parent_shard_id, _parent_count = self.select_shard(parent_id_cached, resource)
-                child_result, parent_result = self._run_in_executor(
-                    lambda: self._speculative_consume_single(
-                        entity_id,
-                        resource,
-                        consume,
-                        ttl_seconds,
-                        shard_id=effective_shard_id,
-                        now_ms=now_ms,
-                    ),
-                    lambda: self._speculative_consume_single(
-                        parent_id_cached,
-                        resource,
-                        consume,
-                        ttl_seconds,
-                        shard_id=parent_shard_id,
-                        now_ms=now_ms,
-                    ),
+                landed = _LANDED_DEBITS.get()
+
+                def one(target: str, shard: int) -> SpeculativeResult | Exception:
+                    try:
+                        outcome = self._speculative_consume_single(
+                            target, resource, consume, ttl_seconds, shard_id=shard, now_ms=now_ms
+                        )
+                    except Exception as exc:
+                        return exc
+                    if outcome.success and landed is not None:
+                        landed.append((target, outcome))
+                    return outcome
+
+                child_outcome, parent_outcome = self._run_in_executor(
+                    lambda: one(entity_id, effective_shard_id),
+                    lambda: one(parent_id_cached, parent_shard_id),
                 )
+                raised = [
+                    outcome
+                    for outcome in (child_outcome, parent_outcome)
+                    if isinstance(outcome, Exception)
+                ]
+                if raised:
+                    raise _first_refused(raised)
+                assert isinstance(child_outcome, SpeculativeResult)
+                assert isinstance(parent_outcome, SpeculativeResult)
+                child_result, parent_result = (child_outcome, parent_outcome)
                 if parent_result.success:
                     self._learn_shard_count(
                         parent_id_cached,

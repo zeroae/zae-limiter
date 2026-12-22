@@ -16,6 +16,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from tests.fixtures.balances import balance_milli, empty_fill_instant
+from tests.fixtures.lost_reply import ReplyFaults
 from tests.fixtures.sharding import mark_wcu_hot
 from tests.fixtures.windows import FIVE_HOURS_MS, SESSION_10, T0
 from zae_limiter import (
@@ -14960,3 +14961,115 @@ class TestAmountBounds:
         except RuntimeError as wrapped:
             assert _overflow_in(wrapped) is overflow
         assert _overflow_in(RuntimeError("no overflow anywhere")) is None
+
+
+def _bucket_of(entity_id: str):
+    """Match a single-item write to one entity's bucket, for ``ReplyFaults``."""
+
+    def match(body: dict) -> bool:
+        return f"/BUCKET#{entity_id}#" in body.get("Key", {}).get("PK", {}).get("S", "")
+
+    return match
+
+
+_RAISES = [
+    pytest.param({}, RateLimiterUnavailable, id="no-reply"),
+    pytest.param({"status": 500}, RateLimiterUnavailable, id="500"),
+    pytest.param(
+        {"status": 400, "code": "AccessDeniedException", "land": False},
+        PermissionDenied,
+        id="denied",
+    ),
+]
+
+
+class TestACascadeWriteThatRaises:
+    """One write of a cascade's fast path raises after the other landed (#870).
+
+    The child's and the parent's writes are two requests. When one raises, the
+    other's debit is known to have landed and nothing refunded it: the entity
+    lost the request's tokens until refill. The write that raised is left
+    alone, since its own outcome is unknown (#731).
+    """
+
+    LIMITS = [Limit.per_minute("rpm", 1000)]
+
+    def _cascade(self, sync_limiter, *, warm: bool = True) -> ReplyFaults:
+        """``user`` cascades to ``org``, both buckets written; then the fast path."""
+        repo = sync_limiter._repository
+        sync_limiter.create_entity("org")
+        sync_limiter.create_entity("user", parent_id="org", cascade=True)
+        repo.set_resource_defaults("gpt-4", self.LIMITS)
+        freeze_clock(repo)
+        for _ in range(2):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 1}):
+                pass
+        if not warm:
+            repo._entity_cache.clear()
+        return ReplyFaults(repo._get_client())
+
+    def _consumed(self, sync_limiter, entity_id: str) -> int:
+        """The bucket's consumption counter, in tokens."""
+        repo = sync_limiter._repository
+        item = repo._get_item_consistent(
+            pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0), sk_state()
+        )
+        return int(item["b_rpm_tc"]["N"]) // 1000
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    @pytest.mark.parametrize("fault, error", _RAISES)
+    def test_the_parents_write_raises_and_the_child_is_refunded(
+        self, sync_limiter, warm, fault, error
+    ):
+        faults = self._cascade(sync_limiter, warm=warm)
+        before = self._consumed(sync_limiter, "user")
+        faults.lose("UpdateItem", match=_bucket_of("org"), **fault)
+        with pytest.raises(error):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                pass
+        assert self._consumed(sync_limiter, "user") == before
+        assert faults.count("UpdateItem", _bucket_of("org")) == 1
+
+    @pytest.mark.parametrize("fault, error", _RAISES)
+    def test_the_childs_write_raises_and_the_parent_is_refunded(self, sync_limiter, fault, error):
+        """The parallel pair the other way round: the parent's debit landed."""
+        faults = self._cascade(sync_limiter)
+        before = self._consumed(sync_limiter, "org")
+        faults.lose("UpdateItem", match=_bucket_of("user"), **fault)
+        with pytest.raises(error):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                pass
+        assert self._consumed(sync_limiter, "org") == before
+        assert faults.count("UpdateItem", _bucket_of("user")) == 1
+
+    @pytest.mark.parametrize("denied", ["user", "org"])
+    def test_a_denial_behind_another_error_is_never_admitted(self, sync_limiter, denied):
+        """Both writes raise, one of them an IAM denial. Raised behind the
+        other's 500, the denial was dropped, and ALLOW admitted the request on
+        a degraded lease; a denial is refused under every mode (#751)."""
+        faults = self._cascade(sync_limiter)
+        other = "org" if denied == "user" else "user"
+        faults.lose("UpdateItem", match=_bucket_of(other), status=500, land=False)
+        faults.lose(
+            "UpdateItem",
+            match=_bucket_of(denied),
+            status=400,
+            code="AccessDeniedException",
+            land=False,
+        )
+        with pytest.raises(PermissionDenied):
+            with sync_limiter.acquire(
+                "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+            ):
+                raise AssertionError("a denied request was admitted")
+
+    def test_two_ordinary_errors_degrade_under_allow(self, sync_limiter):
+        """Nothing landed and nothing was refused for good: ALLOW still admits."""
+        faults = self._cascade(sync_limiter)
+        before = (self._consumed(sync_limiter, "user"), self._consumed(sync_limiter, "org"))
+        faults.lose("UpdateItem", status=500, land=False, times=2)
+        with sync_limiter.acquire(
+            "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+        ) as lease:
+            assert lease.degraded
+        assert (self._consumed(sync_limiter, "user"), self._consumed(sync_limiter, "org")) == before

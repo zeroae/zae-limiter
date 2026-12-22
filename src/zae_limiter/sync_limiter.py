@@ -46,7 +46,7 @@ from .exceptions import (
     ValidationError,
     VersionMismatchError,
 )
-from .fill_instant import FillInstantOverflowError, WriteBudget
+from .fill_instant import WriteBudget
 from .models import (
     AuditEvent,
     Availability,
@@ -91,7 +91,7 @@ from .sync_lease import (
     known_generation,
     write_credit,
 )
-from .sync_repository import SyncRepository, _access_denied_in, _error_chain
+from .sync_repository import SyncRepository, _access_denied_in, _overflow_in, landed_debits
 from .sync_repository_protocol import SpeculativeFailureReason
 
 _UNSET: Any = object()
@@ -125,14 +125,6 @@ def _is_custom_config(config_source: str | None) -> bool:
     out. Kept in one place so the call sites cannot drift apart again (#489).
     """
     return config_source in _ENTITY_CONFIG_SOURCES
-
-
-def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
-    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
-    for link in _error_chain(error):
-        if isinstance(link, FillInstantOverflowError):
-            return link
-    return None
 
 
 def _failure_codes(error: BaseException) -> str:
@@ -1102,9 +1094,25 @@ class SyncRateLimiter:
             steering["avoid_parent_shards"] = avoid_parent
         if write_budget is not None:
             steering["write_budget"] = write_budget
-        result = self._repository.speculative_consume(
-            entity_id=entity_id, resource=resource, consume=consume, now_ms=now_ms, **steering
-        )
+        with landed_debits() as landed:
+            try:
+                result = self._repository.speculative_consume(
+                    entity_id=entity_id,
+                    resource=resource,
+                    consume=consume,
+                    now_ms=now_ms,
+                    **steering,
+                )
+            except Exception:
+                for debited_id, debit in landed:
+                    self._refund_fast_debit(
+                        debited_id,
+                        resource,
+                        consume,
+                        debit,
+                        return_soft=overridden and debited_id == entity_id,
+                    )
+                raise
         if not result.success:
             written_parent = result.debited_parent_id or result.parent_id
             parent_hint = (
@@ -1208,13 +1216,19 @@ class SyncRateLimiter:
                 return (nested, result.shard_id, result.shard_count, parent_hint)
         elif result.cascade and result.parent_id:
             parent_id = result.parent_id
-            parent_result = self._repository.speculative_consume(
-                entity_id=parent_id,
-                resource=resource,
-                consume=consume,
-                shard_id=self._repository.select_shard(parent_id, resource)[0],
-                now_ms=now_ms,
-            )
+            try:
+                parent_result = self._repository.speculative_consume(
+                    entity_id=parent_id,
+                    resource=resource,
+                    consume=consume,
+                    shard_id=self._repository.select_shard(parent_id, resource)[0],
+                    now_ms=now_ms,
+                )
+            except Exception:
+                self._refund_fast_debit(
+                    entity_id, resource, consume, result, return_soft=overridden
+                )
+                raise
             if parent_result.success:
                 entries.extend(_speculative_entries(parent_result, consume, owner=False))
             else:
@@ -1301,22 +1315,7 @@ class SyncRateLimiter:
 
         def refund_child() -> None:
             """Return what the child's fast-path write debited."""
-            debited = {
-                name: amount
-                for name, amount in consume.items()
-                if name not in result.soft_debits_lost
-            }
-            if not debited:
-                return
-            self._compensate_speculative(
-                entity_id,
-                resource,
-                debited,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-                return_soft=overridden,
-            )
+            self._refund_fast_debit(entity_id, resource, consume, result, return_soft=overridden)
 
         if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
             refund_child()
@@ -1598,6 +1597,37 @@ class SyncRateLimiter:
             cache, namespace_id, parent_id, resource, consume, now_ms
         )
         return set(parent_short)
+
+    def _refund_fast_debit(
+        self,
+        entity_id: str,
+        resource: str,
+        consume: dict[str, int],
+        result: "SpeculativeResult",
+        *,
+        return_soft: bool,
+    ) -> None:
+        """Return what one landed fast-path write debited, best effort.
+
+        ``result`` is that write's own successful result. A soft debit not
+        known to have landed (a lost reply counts) is left out whole:
+        returned when it was never made, it would mint the request's tokens
+        (#890). ``return_soft`` as for :meth:`_compensate_speculative`.
+        """
+        debited = {
+            name: amount for name, amount in consume.items() if name not in result.soft_debits_lost
+        }
+        if not debited:
+            return
+        self._compensate_speculative(
+            entity_id,
+            resource,
+            debited,
+            result.shard_id,
+            result.buckets,
+            bypassed=result.bypassed,
+            return_soft=return_soft,
+        )
 
     def _compensate_speculative(
         self,
