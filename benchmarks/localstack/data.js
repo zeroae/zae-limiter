@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797928600223,
+  "lastUpdate": 1797940703910,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -42580,6 +42580,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.011720264692272645",
             "extra": "mean: 1.07135653900001 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a902a5300d340e697bc2b5535ca76c3791a3f75e",
+          "message": "🐛 fix(limiter)!: send a refund after a raise where its room went (#914)\n\nCloses #857\n\n## Summary\n\nWhen a bucket's shards were raised while a lease was open, rolling back\nor releasing that lease lost most of the refund. A refund now goes where\nthe raise moved its room: its own shard takes what it can hold, and the\nrest follows to the shards split from it.\n\n```diff\n return_fill_instants (a refund finds its shard at a higher count)\n-  rebuild at the new count, send to the debit's shard only   # capped away\n+  _return_after_raise\n+    read the shards split from the debit's shard (only if it cannot hold it all)\n+    plan: own shard first, then the raises' own order (0,4,2,6,1,5,3,7)\n+    one UpdateItem, or one TransactWriteItems of exact ADD returns\n+    lost race -> plan again (8 times); any other error -> raise, never re-send\n```\n\nThis differs from the candidate in #856, which wrote pinned `SET`s of\nevery fill instant, moved `xi`, and checked shard 0. A raise happens on\na hot bucket, where every fast-path debit would refuse a pinned `SET`.\nEach part here is the existing exact `ADD` return with one extra\ncondition (the room the plan counted on is still there), so a debit\nlanding meanwhile never refuses it and `xi` is not moved.\n\nAt most the lease's own debit follows to another shard (`reserved`), so\na `release()` above the debit hands no other shard tokens nobody took. A\ndebit counts only if it is known to have landed and every raise since\nsplit it too: same bucket generation and a shard count at or below the\nrefund's, or the one shard a collapse left. A rollback refunds a lease's\n`consume()` calls one by one, the call that landed at the highest shard\ncount first, so a call made after a raise gets its own room back. On a\ncascade the count is read on the buckets every call debited.\n\nThe second commit is a separate, older defect that the review tied to\nthis change: a lease returned a soft debit that had never landed (part\nof #871). It is its own commit so the changelog lists it.\n\n## Evidence\n\n- **Before:** 1000/min, 1 spent, a lease of 400, raise 1→2, roll back:\nshards `[500, 99]`, 400 tokens lost. The new raise tests fail without\nthe fix.\n**After:** `[500, 499]`. After raises to 2, 4, 8, 16 and 32 shards every\nshard holds exactly what it would had the lease never been opened\n(compared with a control entity).\n- A rollback with no raise in between is still 0 RCU + 1 WCU. After a\nraise: 0 RCU + 2 WCU when the refund fits on its own shard, else 1 RCU +\n5 WCU at two shards, 7 RCU + 17 WCU at eight\n(`tests/benchmark/test_capacity.py`).\n- Unit suite: 8,720 passed, plus 45 gevent. Patch coverage 100%. Not\nrun: LocalStack and AWS suites (CI runs LocalStack).\n\n## Merge Danger\n\n**Door:** two-way\n\n**Blast Radius:** backends\n\nA custom `RepositoryProtocol` backend must accept\n`return_fill_instants(reserved=)` from v0.19.0; without it every refund\nof a dripping limit raises `TypeError`.\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #857 A refund is lost when the bucket's shards were raised\nwhile the lease was open\n\n## Ticket\n\n- [x] A rollback after raises from 1 to 2, 4, 8, 16 and 32 shards\nrestores the exact total balance, and restores `tc` on the original\nshard\n- [x] A partial `release()` credits only the original shard and the\nshards split from it\n- [x] A release larger than the lease's own debit moves no more than\nthat debit to other shards\n- [x] A raise racing the refund is re-planned, and a lost reply never\napplies the refund twice\n- [x] A rollback with no raise in between is still 0 RCU + 1 WCU\n- [x] The new write is declared in `test_bucket_writer_registry.py` and\n`test_expression_tokens.py`\n- [x] A release of tokens the lease took with `lease.consume()` on its\nown shard follows the raise too\n\n## Council review\n\nThree reviewers (Claude Opus, GPT, Gemini), each running the tests and\ntheir own probes. Rounds 4 and 5 each covered a small diff and had one\nreviewer.\n\n| Round | Reviewed | Opus | GPT | Gemini | Found in this change |\n|---|---|---|---|---|---|\n| 1 | the fix | 7 | 5 | 7 | a collapse during the plan dropped the\nrefund; a raise marker plus a schedule boundary used every attempt;\n`reserved` counted a `consume()` made after the raise, and a soft debit\nthat never landed |\n| 2 | round-1 fixes | 8 | 6 | 7 | `reserved` compared shard counts\nacross a collapse; a rollback counted `consume()` calls it had already\nrefunded |\n| 3 | round-2 fixes | 8 | 9 | 9 | a rollback refunded `consume()` calls\noldest first, so one made after the raise lost its refund to an older\none (100 of 500 tokens; `main` lost 400); two doc sentences left out a\ndebit made on the one shard a collapse left |\n| 4 | round-3 fixes | n/a | 6 | n/a | the newest-first order let a\nrefund of a soft debit that never landed through (100 tokens over; the\ncause is #871, on `main` too); two overlapping `consume()` calls whose\nreplies crossed a raise were refunded in the wrong order (100 tokens\nlost) |\n| 5 | round-4 fixes | n/a | 7 | n/a | a release still returned a\n`consume()` call's soft debit that never landed (100 tokens over, on\n`main` too), and returned nothing for a landed call when the lease's own\nsoft debit was the lost one (100 tokens lost); on a cascade, the\nrollback order read the parent's shard count where only the child's\nbucket was raised (100 tokens lost, in two cases) |\n\nEvery finding above is fixed with a test that failed first. Round 5 was\nthe last round, so its fixes were checked by those tests, the reviewer's\nown probes and the full suite, not by another reviewer.\n\n## Not changed here\n\n- **#862, #864, #890, #894** were read and left alone: each is a\ndifferent defect in the refund path (a seeded entry's missing `xi`, a\nsoft limit's compensation, a quota refund's period).\n- **`_return_after_raise` is long** (about 175 lines). It is one loop of\nread, plan, send; splitting it is left for a follow-up.\n- **ADR-155** says a return needs no read. A return after a raise now\nreads the shards split from its own when its own shard cannot hold it.\nThe ADR is Accepted and was not edited; the exception is recorded in\nCLAUDE.md.\n- **A raise between a collapse's drain and its fold** loses the folded\nbalance (`_fold_drained` passes the count it read). #908 rewrites that\ncode, so it is not filed separately.\n- **Two overlapping `consume()` calls on a cascade** can still be\nrefunded in the wrong order when the child's and the parent's buckets\nwere both raised between them, in opposite orders. One refund is then\ncapped; nothing is minted.\n- **A lease whose first entry was seeded** drops its fill-instant\nreturns (`_fill_returns` reads `xi` from the first entry only). This\nwidens #862.\n\n**Also built**\n\n- Releasing tokens taken with `lease.consume()` follows the raise too.\nServes the ticket's story (a refund after a raise is not lost); added to\n#857 as its seventh criterion.\n- One helper, `_speculative_entries`, builds a lease's entries from a\nfast-path write, replacing five copies that each needed the same new\nfield.\n\n**Also fixed**\n\n- A lease's rollback, release or negative adjustment returned a soft\ndebit that had never landed, which minted its tokens: 200 of 1000 spent,\na lease takes 400 and then 100 whose debit fails, a rollback left 900\nwhere 800 is right. It now sends nothing for such a debit, and when a\nlease holds one beside debits that landed, a release returns at most\nwhat landed. This is the lease half of #871 (its second criterion, and\nthe lease bullet of #890); the rest of both stays open. Refs #871, Refs\n#890.\n\n**New issues** (none under a spec; all found while reviewing this\nchange, all older than it except the last)\n\n- #909 A parameter sync landing on an item's `xi` changes the schedule\nunder a refund, which over-credits\n- #910 A refund that crosses a schedule boundary is capped at the\nprevious window's ceiling\n- #911 A refund is lost when a raise lands between a request's hard\nadmission and its soft debit\n- #912 A refund of a debit made on a pre-v0.18 `tk` item is lost when a\nraise converts the item\n- #913 With several leases open across a raise, one refund can fill room\nanother lease's debit made (800 of 1000 restored; `main` restored 600)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-22T06:51:23-05:00",
+          "tree_id": "b1bfd2c63c7a3e3f2def4d84538896aa0c0e2f59",
+          "url": "https://github.com/zeroae/zae-limiter/commit/a902a5300d340e697bc2b5535ca76c3791a3f75e"
+        },
+        "date": 1797940702555,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 22.913810037434118,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006491783876484074",
+            "extra": "mean: 43.64180371428006 msec\nrounds: 7"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 16.5217982465464,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00790958322313398",
+            "extra": "mean: 60.52609922222195 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 35.72209609543932,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00720362154267249",
+            "extra": "mean: 27.99387799999987 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 35.24472615125773,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003539334586991298",
+            "extra": "mean: 28.373039294116193 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 24.89791202499306,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00643971594091788",
+            "extra": "mean: 40.16401050000411 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 87.40337475679488,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015511639075358478",
+            "extra": "mean: 11.441205820513908 msec\nrounds: 39"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 25.925361489198117,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005431380000087783",
+            "extra": "mean: 38.572268333332715 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 26.53229021551355,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0061175957608334145",
+            "extra": "mean: 37.68992393333974 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 21.718605158660978,
+            "unit": "iter/sec",
+            "range": "stddev: 0.038651779913116684",
+            "extra": "mean: 46.04347252941419 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 23.84075581093981,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005121377412934844",
+            "extra": "mean: 41.94497892307298 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 30.3924350131161,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0037436986762285993",
+            "extra": "mean: 32.90292467742193 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 25.07021837499294,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01357465541953403",
+            "extra": "mean: 39.887965275862165 msec\nrounds: 29"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 31.54049589171486,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0034154755317849375",
+            "extra": "mean: 31.705271959997386 msec\nrounds: 25"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9244070362125154,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002796722599552637",
+            "extra": "mean: 519.6405860000027 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9263868661816232,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0013475384745470589",
+            "extra": "mean: 519.1065291999962 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9438629962292352,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005719551725682376",
+            "extra": "mean: 1.0594757967999953 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9129289038655276,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006383072261058937",
+            "extra": "mean: 1.095375549799985 sec\nrounds: 5"
           }
         ]
       }
