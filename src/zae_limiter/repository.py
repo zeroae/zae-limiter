@@ -214,29 +214,45 @@ _UNKNOWN_OUTCOME_CODES = frozenset(
 )
 _CRC32_HEADER = "x-amz-crc32"
 
-# True while a stamp is on its way: the one kind of bucket write the SDK may
-# send again (see `_resendable`).
-_RESENDABLE: ContextVar[bool] = ContextVar("zae_resendable_write", default=False)
+# Holds a one-use pass while a stamp is being sent: the one kind of bucket
+# write the SDK may send again (see `_resendable`).
+_RESENDABLE: ContextVar[list[bool] | None] = ContextVar("zae_resendable_write", default=None)
 
 
 @contextmanager
-def _resendable(stamp: bool = True) -> Iterator[None]:
-    """Leave the bucket writes sent inside the block to the SDK's retries (#731).
+def _resendable() -> Iterator[None]:
+    """Leave the next bucket write built inside the block to the SDK's retries (#731).
 
-    For a **stamp** only: a write that SETs or REMOVEs values which do not
-    depend on what the item holds (a shard count, a disable or soft stamp, a
-    raise marker, a limit's parameters), under a condition that a second send
-    either passes with the same result or fails as a no-op. Sent again after
-    it landed, it leaves the item as it was, and its callers were written
+    For a **stamp** only: a write that SETs or REMOVEs values under a
+    condition a second send either passes with the same result or fails as a
+    no-op (a shard count, a disable or soft stamp, a raise marker, a limit's
+    parameters). Sent again after it landed, it leaves the item as the first
+    send did, unless another change to the same values landed in between,
+    which two concurrent changes could already do. Its callers were written
     against the SDK's retries: without them one transient 5xx left a sibling
-    shard on its old count for good. Never for a write that moves a balance
-    or a counter, or creates an item.
+    shard on its old count for good. A caller that reads the second send's
+    failed condition must tell its own first send from another writer's
+    (:func:`_was_resent`). Never for a write that moves a balance or a
+    counter, or creates an item.
+
+    The pass covers one request: the first built inside the block uses it up,
+    so a write started while the stamp is in flight is guarded like any other.
     """
-    token = _RESENDABLE.set(stamp)
+    token = _RESENDABLE.set([True])
     try:
         yield
     finally:
         _RESENDABLE.reset(token)
+
+
+def _was_resent(error: ClientError) -> bool:
+    """Whether the SDK sent the request more than once before this answer (#731).
+
+    A stamp keeps the SDK's retries, so a failed condition on a request that
+    was re-sent may be failing on what an earlier send of the same request
+    wrote, not on another writer's change.
+    """
+    return int(error.response.get("ResponseMetadata", {}).get("RetryAttempts", 0)) > 0
 
 
 def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any) -> None:
@@ -246,7 +262,9 @@ def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any
     it sees :func:`_resendable`. The request context it writes to is the one
     botocore hands every later event of the same call.
     """
-    if _RESENDABLE.get():
+    stamp = _RESENDABLE.get()
+    if stamp:
+        stamp.clear()
         return
     key = params.get("Key") or params.get("Item") or {}
     pk = key.get("PK", {}).get("S", "")
@@ -4907,11 +4925,10 @@ class Repository:
         ``stamp`` leaves an unknown outcome to the SDK's retries as well
         (:func:`_resendable`, #731).
         """
-        if stamp:
-            with _resendable():
-                return await self._update_item_retrying_conflict(client, **kwargs)
         for attempt in range(_ITEM_CONFLICT_MAX_RETRIES):
             try:
+                if stamp:
+                    return await self._update_stamp(client, **kwargs)
                 return await client.update_item(**kwargs)
             except ClientError as e:
                 if not _is_item_transaction_conflict(e):
@@ -4924,6 +4941,8 @@ class Repository:
                     delay,
                 )
                 await asyncio.sleep(delay)
+        if stamp:
+            return await self._update_stamp(client, **kwargs)
         return await client.update_item(**kwargs)
 
     async def _put_item_retrying_conflict(self, client: Any, **kwargs: Any) -> Any:
@@ -7275,6 +7294,12 @@ class Repository:
                 winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
                 winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
                 effective_count = max(current_count, winner_count)
+                # The SDK may have sent this write twice (#731): when the first
+                # send landed and its reply was lost, the second fails on the
+                # count we wrote ourselves, and nobody else will update the
+                # siblings (1250 admitted against 1000). Their stamps are
+                # conditional, so doing it beside a real winner is a no-op.
+                won = _was_resent(e) and winner_count == new_count
                 if "shard_count" in winner:
                     # A winner stamped with a newer bucket generation is a
                     # collapse (ADR-157): its count replaces ours even when it
@@ -7396,6 +7421,11 @@ class Repository:
                     held = cast(dict[str, Any] | None, e.response.get("Item"))
                     if not held:
                         return shard, None, 0  # no item at this slot
+                    ours = held.get(schema.BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
+                    if ours and _was_resent(e):
+                        # The marker an earlier send of this write left (#731):
+                        # the image is the shard as it now stands under it.
+                        return shard, held, shard_raise.stored_count(held)
                     return shard, None, -1
                 if _is_item_transaction_conflict(e):
                     return shard, None, -1

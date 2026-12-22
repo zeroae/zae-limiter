@@ -58,17 +58,19 @@ The limiter sends that write once and reports the error:
 
 What this costs depends on whether the write landed, which the limiter cannot know:
 
-- **It landed.** A debit stays counted against the entity with no request served
-  (under-admission by that request's tokens). For a cascading entity the child and the parent
-  are written together, and the one that landed is not refunded when the other's reply is
-  lost.
-- **It did not land.** Nothing was counted: under `ALLOW` the request is admitted uncounted,
-  and a positive `adjust()` is not recorded.
+- **It landed.** A debit is counted against the entity. Under `BLOCK` the request was refused,
+  so those tokens served nothing (under-admission by that request's tokens); under `ALLOW` the
+  request ran and is counted. For a cascading entity the child and the parent are written
+  together, and the one that landed is not refunded when the other's reply is lost. A refund
+  or an adjustment that landed is simply done.
+- **It did not land.** A debit was not counted: under `ALLOW` the request is admitted
+  uncounted. A refund was not made, so that request's tokens stay counted (under-admission).
+  A positive `adjust()` is not recorded.
 
 Either way no tokens are handed back twice. Throttling is a refusal, so a throttled write is
 still retried, and so are reads, multi-item transactions (DynamoDB deduplicates them by request
-token) and writes that only stamp a bucket (a limit change, a disable, a shard count), which
-cannot be applied twice.
+token) and writes that only stamp a bucket (a limit change, a disable, a shard count): sent a
+second time, a stamp writes the same values or is refused.
 
 ## ALLOW never covers permission errors
 

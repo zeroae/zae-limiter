@@ -265,6 +265,47 @@ class TestAStampIsStillRetried:
         assert faults.count("UpdateItem", is_bucket) == 2
         assert (await _bucket(limiter))["disabled"] == {"BOOL": True}
 
+    async def test_a_doubling_whose_reply_is_lost_still_reaches_the_siblings(self, limiter, faults):
+        """The re-send fails on the count our own first send wrote. Read as
+        another client's doubling, nobody updated the siblings: 1250 admitted
+        against 1000 the next day."""
+        await _warm(limiter, "rpd")
+        repo = limiter._repository
+        client = await repo._get_client()
+        for shard in (0, 1):
+            sibling = {**await _bucket(limiter), **_key(repo, shard), "shard_count": {"N": "2"}}
+            await client.put_item(TableName=repo.table_name, Item=sibling)
+        faults.lose("UpdateItem", match=is_bucket)
+
+        assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        assert (await _bucket(limiter, shard=1))["shard_count"] == {"N": "4"}
+
+    async def test_a_doubling_another_client_won_costs_no_sibling_write(self, limiter, faults):
+        await _warm(limiter, "rpd")
+        repo = limiter._repository
+        client = await repo._get_client()
+        for shard, count in ((0, "4"), (1, "2")):
+            sibling = {**await _bucket(limiter), **_key(repo, shard), "shard_count": {"N": count}}
+            await client.put_item(TableName=repo.table_name, Item=sibling)
+        faults.sends.clear()
+
+        assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        assert faults.count("UpdateItem", is_bucket) == 1
+
+    async def test_a_raise_marker_whose_reply_is_lost_does_not_stop_the_raise(
+        self, limiter, faults
+    ):
+        """The re-send finds our own marker. Read as another raise's, the
+        raise gave up and left the marker to refuse writes for 2 s."""
+        await _warm(limiter, "rpm")
+        faults.lose("UpdateItem", match=is_bucket)
+
+        assert await limiter._repository.raise_shards("e", "r", 1) == 2
+
+        assert schema.BUCKET_FIELD_RAISE not in await _bucket(limiter)
+
 
 class TestTransactionIsIdempotent:
     """The lease commit of more than one item is a `TransactWriteItems`."""
@@ -356,12 +397,15 @@ class TestTheRetryHook:
         config = {"Key": {"PK": {"S": "ns/ENTITY#x/BUCKET#y"}, "SK": {"S": "#META"}}}
         assert await self._decide(self._request(config), caught_exception=self.LOST) is None
 
-    async def test_a_stamp_is_left_to_the_sdk(self):
+    async def test_only_the_stamp_itself_is_left_to_the_sdk(self):
+        """Not a write started while the stamp is in flight, nor the next one."""
         with _resendable():
-            request = self._request(self.BUCKET)
-        assert await self._decide(request, caught_exception=self.LOST) is None
-        with pytest.raises(ReadTimeoutError):
-            await self._decide(self._request(self.BUCKET), caught_exception=self.LOST)
+            stamp = self._request(self.BUCKET)
+            started_meanwhile = self._request(self.BUCKET)
+        assert await self._decide(stamp, caught_exception=self.LOST) is None
+        for request in (started_meanwhile, self._request(self.BUCKET)):
+            with pytest.raises(ReadTimeoutError):
+                await self._decide(request, caught_exception=self.LOST)
 
 
 class TestSyncClient:
@@ -458,6 +502,13 @@ class TestSyncClient:
         sync_limiter._repository.disable_entity("e", resource="r")
 
         assert faults.count("UpdateItem", is_bucket) == 2
+
+    def test_a_raise_marker_whose_reply_is_lost_does_not_stop_the_raise(self, sync_limiter, faults):
+        """boto3 reports the re-send the same way."""
+        self._warm(sync_limiter)
+        faults.lose("UpdateItem", match=is_bucket)
+
+        assert sync_limiter._repository.raise_shards("e", "r", 1) == 2
 
     def test_the_client_is_guarded_before_another_thread_can_take_it(
         self, sync_limiter, monkeypatch
