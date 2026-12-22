@@ -1090,10 +1090,10 @@ class TestDeleteSkipsFanoutWhenNothingWasDisabled:
     one resolve per distinct entity and one UpdateItem per bucket, all
     awaited serially.
 
-    The deciding evidence is free: the DeleteItem these methods already
-    issue can return the deleted image via `ReturnValues=ALL_OLD` at no
-    extra capacity charge, so no additional read is needed to know whether
-    the fan-out is required.
+    The deciding evidence is one read of the level before the delete
+    (#872). The image the DeleteItem returns via `ReturnValues=ALL_OLD` is
+    free, but a delete the SDK sent twice returns no image for a level that
+    was there, so it can only add to what the read shows.
 
     These tests assert on call counts, not just behaviour -- the point of
     the change is cost, so cost is what is measured. `query` is the signal:
@@ -1147,11 +1147,13 @@ class TestDeleteSkipsFanoutWhenNothingWasDisabled:
             f"{counts['batch_get_item']} resolve_disabled read(s) issued for a delete "
             f"that cannot change any bucket's resolution"
         )
-        # The decision came from the DeleteItem's ALL_OLD image, so it must have
-        # cost nothing extra: no probing read was added to buy the skip.
-        assert counts["get_item"] == 0, (
-            f"{counts['get_item']} GetItem(s) issued — ReturnValues=ALL_OLD on the "
-            f"DeleteItem already carries the deleted image at no capacity charge"
+        # The decision comes from one read of the level before the delete
+        # (#872). The DeleteItem's ALL_OLD image is free but cannot decide
+        # alone: sent twice by the SDK, it returns no item for a level that
+        # was there. One read, and nothing more, buys the skip.
+        assert counts["get_item"] == 1, (
+            f"{counts['get_item']} GetItem(s) issued — the level is read once before "
+            f"the delete, and nothing else is needed to decide the fan-outs"
         )
         assert counts["delete_item"] == 1
 

@@ -41,6 +41,7 @@ from .bucket import (
     express_created,
     fill_params,
     settle,
+    would_refill_satisfy,
 )
 from .config_cache import CacheStats as CacheStats
 from .exceptions import (
@@ -5417,6 +5418,38 @@ class SyncRepository:
             result.old_buckets = states
         return result
 
+    @staticmethod
+    def _short_once_converted(
+        states: list[BucketState], consume: dict[str, int], now_ms: int, vu_closed: bool
+    ) -> list[BucketState] | None:
+        """The image as a slow pass would read it, when that pass would reject ``consume``.
+
+        For an image holding a dripping ``tk``, judged as the slow pass would
+        judge it (#867): each dripping ``tk`` is converted first, exactly
+        (:func:`convert_to_fill_instant`, on copies), where a ``tk`` projection
+        floors a shard's rate and reads less than the conversion gives (992
+        for 1000 millitokens at 16 shards). The converted states are returned
+        so the rejection reads the balance the rejection cache keeps
+        (:meth:`_remember_bucket_image`).
+        ``None`` when the request fits or only the slow pass can tell.
+
+        With the item's ``vu`` closed, a quota's reset or a schedule's boundary
+        may be pending, and only the slow pass applies one. So the request is
+        short only when every requested limit drips with no schedule: nothing
+        pending can raise those. Any other request is left to the slow path.
+        """
+        projected = [replace(state) for state in states]
+        for state in projected:
+            convert_to_fill_instant(state)
+        if vu_closed and any(
+            state.limit_name in consume and (not state.is_dripping_state or state.sched)
+            for state in projected
+        ):
+            return None
+        if would_refill_satisfy(projected, consume, now_ms)[0]:
+            return None
+        return projected
+
     def _learn_from_image(
         self,
         entity_id: str,
@@ -5480,7 +5513,10 @@ class SyncRepository:
         (:meth:`_debit_soft_fill`). A quota on the item keeps today's ``tk``
         terms. Anything the two writes cannot express goes to the slow path as
         ``SCHEDULE_BOUNDARY``: a closed window, a schedule boundary since the
-        item's ``xi``, an expired stamp, a limit missing from the item.
+        item's ``xi``, an expired stamp, a limit missing from the item, a
+        requested limit that drips but still holds ``tk`` (#867; one a fresh
+        image shows its refill cannot cover is ``APP_LIMIT_EXHAUSTED`` instead,
+        as on any ``tk`` item: :meth:`_short_once_converted`).
 
         Returns None, writing nothing, when an image from the cache (not
         ``fresh``) would send the request anywhere but to a write (a route
@@ -5546,6 +5582,24 @@ class SyncRepository:
                 (until := by_name[name].soft_until_ms) is not None and until <= now_ms
                 for name in consume
             ):
+                return _route(boundary)
+            if not bypassed and any(
+                by_name[name].fill_instant is None and by_name[name].is_dripping_state
+                for name in consume
+            ):
+                converted = (
+                    self._short_once_converted(states, consume, now_ms, vu_closed)
+                    if fresh
+                    else None
+                )
+                if converted is not None:
+                    return self._image_result(
+                        seen,
+                        converted,
+                        shard_id,
+                        success=False,
+                        reason=SpeculativeFailureReason.APP_LIMIT_EXHAUSTED,
+                    )
                 return _route(boundary)
             xi = int(item[schema.BUCKET_FIELD_XI]["N"])
             hard: dict[str, int] = {}
@@ -6868,6 +6922,12 @@ class SyncRepository:
         if schema.BUCKET_FIELD_BYPASS in item:
             self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
             return
+        if schema.BUCKET_FIELD_XI in item and any(
+            state.fill_instant is None and state.is_dripping_state for state in buckets
+        ):
+            buckets = [replace(state) for state in buckets]
+            for state in buckets:
+                convert_to_fill_instant(state)
         vu_raw = item.get(schema.BUCKET_FIELD_VU, {}).get("N")
         ttl_raw = item.get("ttl", {}).get("N")
         self._rejection_cache.store(
@@ -8075,6 +8135,7 @@ class SyncRepository:
                 "#disabled": schema.CONFIG_FIELD_DISABLED,
                 "#cascade": schema.CONFIG_FIELD_CASCADE,
             },
+            ConsistentRead=True,
         )
         had_disabled = schema.CONFIG_FIELD_DISABLED in (existing.get("Item") or {})
         had_cascade = schema.CONFIG_FIELD_CASCADE in (existing.get("Item") or {})
@@ -8115,17 +8176,21 @@ class SyncRepository:
             else:
                 raise
             try:
-                deleted = client.delete_item(
-                    TableName=self.table_name,
-                    Key=config_key,
-                    ConditionExpression="attribute_not_exists(GSI3PK)",
-                    ReturnValues="ALL_OLD",
+                client.transact_write_items(
+                    TransactItems=[
+                        {
+                            "Delete": {
+                                "TableName": self.table_name,
+                                "Key": config_key,
+                                "ConditionExpression": "attribute_exists(PK) AND attribute_not_exists(GSI3PK)",
+                            }
+                        }
+                    ]
                 )
             except ClientError as fallback_error:
-                if fallback_error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                if _cancellation_reasons(fallback_error) != {"ConditionalCheckFailed"}:
                     raise
-                return
-            if not deleted.get("Attributes"):
+                self._config_cache.evict_entity(entity_id, resource)
                 return
             counted = False
         if counted:
@@ -8256,6 +8321,9 @@ class SyncRepository:
         A change to the limits reaches the resource's active buckets
         (ADR-153, #823): each bucket its defaults decide is read and written
         once (`_fanout_params`). Re-setting the same limits writes no bucket.
+        Whether anything changed is read off the level before the write
+        (strongly consistent, 1 RCU), so a write the SDK had to send twice
+        still fans out (#872).
 
         Raises:
             VersionMismatchError: ``limits`` carries a ``reset_after`` limit
@@ -8277,7 +8345,11 @@ class SyncRepository:
         if cascade_explicit:
             self._require_cascade_policy_readers()
         disabled_explicit = disabled is not _PRESERVE_DISABLED
-        stored_disabled, stored_cascade = self._get_resource_config_flags(resource)
+        before = self._read_config_level(
+            schema.pk_resource(self._namespace_id, resource), schema.sk_config()
+        )
+        stored_disabled = schema.decode_disabled(before) if before else None
+        stored_cascade = schema.decode_cascade(before) if before else None
         if not disabled_explicit:
             disabled = stored_disabled
         if not cascade_explicit:
@@ -8298,8 +8370,9 @@ class SyncRepository:
         if cascade_attr is not None:
             item[schema.CONFIG_FIELD_CASCADE] = cascade_attr
         replaced = client.put_item(TableName=self.table_name, Item=item, ReturnValues="ALL_OLD")
-        soft_changed = self._soft_changed(replaced.get("Attributes"), limits)
-        limits_changed, dropped = self._limits_changed(replaced.get("Attributes"), limits)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, replaced.get("Attributes"), limits
+        )
         client.update_item(
             TableName=self.table_name,
             Key={
@@ -8391,6 +8464,9 @@ class SyncRepository:
         """
         validate_resource(resource)
         client = self._get_client()
+        before = self._read_config_level(
+            schema.pk_resource(self._namespace_id, resource), schema.sk_config()
+        )
         deleted = client.delete_item(
             TableName=self.table_name,
             Key={
@@ -8399,10 +8475,12 @@ class SyncRepository:
             },
             ReturnValues="ALL_OLD",
         )
-        had_disabled = schema.CONFIG_FIELD_DISABLED in (deleted.get("Attributes") or {})
-        had_cascade = schema.CONFIG_FIELD_CASCADE in (deleted.get("Attributes") or {})
-        soft_changed = self._soft_changed(deleted.get("Attributes"), [])
-        limits_changed, dropped = self._limits_changed(deleted.get("Attributes"), [])
+        seen = [before or {}, deleted.get("Attributes") or {}]
+        had_disabled = any(schema.CONFIG_FIELD_DISABLED in item for item in seen)
+        had_cascade = any(schema.CONFIG_FIELD_CASCADE in item for item in seen)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, deleted.get("Attributes"), []
+        )
         client.update_item(
             TableName=self.table_name,
             Key={
@@ -8462,6 +8540,9 @@ class SyncRepository:
 
         A change to the limits reaches every active bucket in the namespace
         that the system defaults decide (ADR-153, #823; `_fanout_params`).
+        Whether anything changed is read off the level before the write
+        (strongly consistent, 1 RCU), so a write the SDK had to send twice
+        still fans out (#872).
 
         Raises:
             VersionMismatchError: ``limits`` carries a ``reset_after`` limit
@@ -8482,11 +8563,13 @@ class SyncRepository:
         self._serialize_composite_limits(limits, item)
         item["GSI4PK"] = {"S": self._namespace_id}
         item["GSI4SK"] = {"S": schema.pk_system(self._namespace_id)}
+        before = self._read_config_level(schema.pk_system(self._namespace_id), schema.sk_config())
         replaced = client.put_item(TableName=self.table_name, Item=item, ReturnValues="ALL_OLD")
-        soft_changed = self._soft_changed(replaced.get("Attributes"), limits)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, replaced.get("Attributes"), limits
+        )
         if soft_changed:
             self._fanout_soft(resource=None, names=soft_changed)
-        limits_changed, dropped = self._limits_changed(replaced.get("Attributes"), limits)
         if limits_changed:
             self._fanout_params(resource=None, stale_limit_names=dropped)
         self._log_audit_event(
@@ -8541,7 +8624,11 @@ class SyncRepository:
             principal: Caller identity for audit logging
         """
         client = self._get_client()
-        limits, on_unavailable = self.get_system_defaults()
+        before = self._read_config_level(schema.pk_system(self._namespace_id), schema.sk_config())
+        limits = self._deserialize_composite_limits(before) if before else []
+        on_unavailable = cast(
+            OnUnavailableAction | None, (before or {}).get("on_unavailable", {}).get("S") or None
+        )
         deleted = client.delete_item(
             TableName=self.table_name,
             Key={
@@ -8550,10 +8637,11 @@ class SyncRepository:
             },
             ReturnValues="ALL_OLD",
         )
-        soft_changed = self._soft_changed(deleted.get("Attributes"), [])
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, deleted.get("Attributes"), []
+        )
         if soft_changed:
             self._fanout_soft(resource=None, names=soft_changed)
-        limits_changed, dropped = self._limits_changed(deleted.get("Attributes"), [])
         if limits_changed:
             self._fanout_params(resource=None, stale_limit_names=dropped)
         self._log_audit_event(
@@ -10861,11 +10949,56 @@ class SyncRepository:
             owner.incarnation,
         )
 
+    def _read_config_level(self, pk: str, sk: str) -> dict[str, Any] | None:
+        """One config level's item as stored now, read strongly consistently (#872).
+
+        Taken before a resource- or system-level config write, it is what the
+        write's bucket fan-outs are predicted from (:meth:`_owed_fanouts`): a
+        read cannot be changed by the SDK sending the write twice, which the
+        write's own ``ALL_OLD`` image can. Strongly consistent (1 RCU), since a
+        stale replica would predict from a level an earlier call has already
+        replaced. None when the level has no item.
+        """
+        client = self._get_client()
+        response = client.get_item(
+            TableName=self.table_name, Key={"PK": {"S": pk}, "SK": {"S": sk}}, ConsistentRead=True
+        )
+        return response.get("Item") or None
+
+    def _owed_fanouts(
+        self, before: dict[str, Any] | None, image: dict[str, Any] | None, limits: list[Limit]
+    ) -> tuple[set[str], bool, set[str]]:
+        """The limit fan-outs a config replace or delete owes its buckets (#872).
+
+        ``before`` is the level as read before the write
+        (:meth:`_read_config_level`), ``image`` the write's ``ALL_OLD``, and
+        ``limits`` what the level holds afterwards (empty for a delete).
+        Returns the names whose soft-ness changed (:meth:`_soft_changed`),
+        whether anything else about a limit changed, and the names the write
+        dropped (:meth:`_limits_changed`).
+
+        The prediction from ``before`` stands whatever the image shows. The
+        SDK re-sends a config write whose reply was lost, and the caller sees
+        only the second reply: a re-sent ``PutItem`` returns the item the
+        first send wrote ("nothing changed"), a re-sent ``DeleteItem`` returns
+        nothing ("the level did not exist"). Decided from the image alone,
+        such a call wrote the config and touched no bucket in use. The image
+        only adds: a level another writer changed between the read and the
+        write. Fanning out for a change that turns out not to be one is safe,
+        since every fan-out writes each bucket from its live config.
+        """
+        soft = self._soft_changed(before, limits) | self._soft_changed(image, limits)
+        predicted, predicted_dropped = self._limits_changed(before, limits)
+        shown, shown_dropped = self._limits_changed(image, limits)
+        return (soft, predicted or shown, predicted_dropped | shown_dropped)
+
     def _soft_changed(self, old_item: dict[str, Any] | None, limits: list[Limit]) -> set[str]:
         """Limit names whose soft-ness a config replace or delete changed (#467).
 
-        ``old_item`` is the ``ALL_OLD`` image of the write (None when the level
-        did not exist). A limit absent on either side counts as hard there, so
+        ``old_item`` is the level as it was: the read taken before the write,
+        or the write's ``ALL_OLD`` image (None when the level did not exist;
+        ``_owed_fanouts`` asks about both, #872). A limit absent on either side
+        counts as hard there, so
         dropping a soft limit, or adding one, is a change; a hard limit coming
         or going is not. An old image that will not deserialize is treated as
         having changed every limit it names, so the fan-out errs toward
@@ -10887,12 +11020,13 @@ class SyncRepository:
     ) -> tuple[bool, set[str]]:
         """Whether a config replace or delete changed any limit but its soft-ness (#823).
 
-        ``old_item`` is the write's ``ALL_OLD`` image (None when the level did
-        not exist). Returns whether a limit was added, removed or changed in
-        anything other than soft-ness (``_soft_changed`` covers that), and the
-        names the write dropped. An old image that will not deserialize counts
-        as changed, dropping every limit it names, so the fan-out errs toward
-        writing.
+        ``old_item`` is the level as it was: the read taken before the write,
+        or the write's ``ALL_OLD`` image (None when the level did not exist;
+        ``_owed_fanouts`` asks about both, #872). Returns whether a limit was
+        added, removed or changed in anything other than soft-ness
+        (``_soft_changed`` covers that), and the names the write dropped. An
+        old image that will not deserialize counts as changed, dropping every
+        limit it names, so the fan-out errs toward writing.
         """
         new = {limit.name: replace(limit, soft=False) for limit in limits}
         if not old_item:

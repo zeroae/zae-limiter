@@ -1819,9 +1819,11 @@ class TestFillInstantCapacity:
     ):
         """Measured (#823), ``set_resource_defaults`` over E entities x S shards.
 
-        Re-setting the same limits writes no bucket: 1 GetItem (the stored
-        flags), 2 PutItems (the config and its audit event), 1 UpdateItem (the
-        ``#RESOURCES`` registry). A change adds, on top of that:
+        Re-setting the same limits writes no bucket: 1 GetItem (the level as
+        stored, strongly consistent: its flags, and what the fan-outs are
+        predicted from, #872), 2 PutItems (the config and its audit event),
+        1 UpdateItem (the ``#RESOURCES`` registry). A change adds, on top of
+        that:
 
         - 2 GSI2 Queries, the two discovery passes;
         - 1 strongly consistent BatchGetItem of 4 config keys per (entity,
