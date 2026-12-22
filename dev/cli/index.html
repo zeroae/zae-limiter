@@ -6885,11 +6885,14 @@ entity's <code>_default_</code> config).</p>
 <p>Collapse an over-sharded bucket back to one shard (ADR-157, #747).</p>
 <p>ENTITY_ID is the entity (e.g., 'user-123'); give --resource with it, or
 --all to find every bucket stored above --threshold shards and collapse
-each. A dripping limit keeps its balance exactly (every shard's balance is
-folded onto the one that remains); a quota is reset to a fresh period, as
-<code>entity reset</code> does, so up to one allowance is granted again. Running
-clients adopt the single shard on their next request. Safe to repeat: a
-collapse that stopped part-way is finished by running it again.</p>
+each. A dripping limit keeps its balance exactly (the shard that remains
+takes in what every other shard held or owed); a quota is reset to a fresh
+period, as <code>entity reset</code> does, so up to one allowance is granted again.
+While its shards are being closed the bucket answers 429 (retry shortly):
+well under a second for a bucket of a few shards, longer for thousands.
+Running clients adopt the single shard on their next request. Safe to
+repeat: a collapse that stopped part-way is finished by running it again,
+and one stopped while closing leaves the bucket answering 429 until then.</p>
 <p><strong>Examples:</strong>
     <div class="language-bash highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>zae-limiter<span class="w"> </span>entity<span class="w"> </span>collapse-shards<span class="w"> </span>user-123<span class="w"> </span>-r<span class="w"> </span>gpt-4<span class="w"> </span>--yes
 </span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>zae-limiter<span class="w"> </span>entity<span class="w"> </span>collapse-shards<span class="w"> </span>--all<span class="w"> </span>--yes
@@ -11576,7 +11579,7 @@ runbook is <a href="../operations/rate-limits/#over-sharded-entities">Over-shard
 <tr>
 <td><code>entity list-over-sharded</code></td>
 <td><code>--threshold N</code> (default 32)</td>
-<td>List buckets storing a shard count above <code>N</code></td>
+<td>List buckets storing a shard count above <code>N</code>, and every bucket whose collapse has not finished</td>
 </tr>
 <tr>
 <td><code>entity collapse-shards ID</code></td>
@@ -11600,11 +11603,16 @@ runbook is <a href="../operations/rate-limits/#over-sharded-entities">Over-shard
 </tr>
 </tbody>
 </table>
-<p>No client has to be stopped. A dripping limit keeps its total balance, debt included; a quota is reset to a
-fresh period, as <code>entity reset</code> does (up to one allowance is granted again). A collapse that
+<p>No client has to be stopped. A dripping limit keeps its total balance, debt included; a
+quota is reset to a fresh period, as <code>entity reset</code> does (up to one allowance is granted again).
+While the collapse closes the bucket's shards, a request on a shard already closed gets a short
+"contended" 429, and every request does once all are closed, until the bucket reopens: well
+under a second for a bucket of a few shards, a few seconds for thousands. A collapse that
 stopped part-way is finished by running it again; the command exits 1 and says so when shards
-remain. It needs a stack whose Lambdas are <strong>0.19.0 or later</strong> and raises the stack's minimum
-client version to 0.19.0.</p>
+remain. Stopped while closing, the bucket keeps answering 429 and refuses <code>entity reset</code> /
+<code>entity top-up</code>, so run it again promptly; stopped later, the bucket works at its full limit and
+only the closed shard items are left to delete. It needs a stack whose Lambdas are <strong>0.19.0 or
+later</strong> and raises the stack's minimum client version to 0.19.0.</p>
 <h2 id="moving-an-entity-to-a-new-parent">Moving an Entity to a New Parent<a class="headerlink" href="#moving-an-entity-to-a-new-parent" title="Permanent link">&para;</a></h2>
 <p><code>entity set-parent</code> moves an entity under another parent, or makes it a root entity. Give
 exactly one of <code>--parent</code> or <code>--none</code>. See <a href="../adr/150-move-entity-to-new-parent/">ADR-150</a>.</p>

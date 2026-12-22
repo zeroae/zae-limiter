@@ -14234,7 +14234,7 @@ shared by a cascade's child and parent.</p>
   </span>
 
 <a href="#zae_limiter.repository.Repository.debit_fill_instants" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">generation</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -14259,12 +14259,22 @@ With <code>attempts</code> it gives up after that many failed writes and returns
 None; without, a debit the item still holds is never given up —
 dropping it would forgive the debt — and raises
 <code>RateLimiterUnavailable</code> after :data:<code>_DEBIT_ATTEMPTS</code>, as a
-persistent backend error does (#682). <code>counter=False</code> leaves <code>tc</code>
-alone: a debt moved between shards (ADR-157) is not new consumption.</p>
+persistent backend error does (#682).</p>
 <p>Each write is pinned on the bucket generation of the image it was
 planned from (#858). A best-effort debit (<code>attempts</code> with <code>item</code>)
 whose bucket was replaced by one of another generation is given up:
 it belongs to the bucket that admitted the request.</p>
+<p>A debit for a shard N&gt;0 that a collapse has closed or deleted is
+written to shard 0 instead (:meth:<code>_collapse_root</code>, ADR-157, #859):
+the collapse's flip takes the shard's balance in there, so the debt is
+kept; for a closed stray the flip does not count, shard 0 is charged
+as the drain would charge it (a best-effort debit, <code>attempts</code>, is
+given up: its refund would have nowhere to go). A closed shard of
+another generation at the key is not the debt's own. <code>generation</code>
+(v0.19.0) is the bucket generation the debt was made in, which tells a
+collapsed shard from one that was swept or replaced; without it the
+generation of the first image is used, and a shard already gone with
+no image is skipped as above.</p>
 
 
     </div>
@@ -14376,7 +14386,11 @@ So is one whose item now belongs to another bucket generation
 (ADR-157, #858): the bucket was replaced, and the replacement never
 lent these tokens. The one generation change a return follows is a
 collapse of this very bucket (:func:<code>_follows_collapse</code>), whose shard 0
-still holds the debit.</p>
+still holds the debit. A return to a shard N&gt;0 that the collapse has
+closed or deleted, or that a raise after the collapse created again,
+goes to shard 0 instead (:meth:<code>_collapse_root</code>, #859): the flip takes
+the shard's balance, the debit in it, in there. One for a closed stray
+the flip does not count is dropped with the stray's balance.</p>
 <p>A return that finds its shard split since the debit, at a higher
 <code>shard_count</code> than the one passed in, is spread over that shard and
 the shards split from it (:meth:<code>_return_after_raise</code>, #857): the raise
@@ -19604,9 +19618,10 @@ replaces one.</p>
 <p>Returns <code>(entity_id, resource, highest stored count)</code> sorted by count,
 largest first. A bucket a pre-#745 aggregator walked past
 <code>MAX_SHARD_COUNT</code> is the target; the default threshold finds exactly
-those, since nothing this version writes exceeds it. Orphan shards a
-stopped collapse left behind are listed too (under the count they
-store), which is how an interrupted collapse is found again.</p>
+those, since nothing this version writes exceeds it. A bucket whose
+collapse stopped part-way is listed whatever its count, which is how
+it is found again: a shard 0 still recording shards to drain (under
+the count the flip replaced), and any shard the collapse closed.</p>
 <p>Cost: a <strong>table scan</strong> filtered to this namespace's bucket items
 (DynamoDB reads, and bills, every item scanned; ~0.5 RCU per 4 KB
 eventually consistent). An operator tool, never on a request path.</p>
@@ -19633,34 +19648,38 @@ eventually consistent). An operator tool, never on a request path.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Collapse an over-sharded bucket back to one shard (ADR-157, #747).</p>
+        <p>Collapse an over-sharded bucket back to one shard (ADR-157, #747, #859).</p>
 <p>A bucket the pre-#745 aggregator walked past <code>MAX_SHARD_COUNT</code> admits
-almost nothing and nothing lowered its <code>shard_count</code>. This does, in
-three steps:</p>
+almost nothing and nothing lowered its <code>shard_count</code>. This does:</p>
 <ol>
-<li><strong>Flip</strong> shard 0 to <code>shard_count = 1</code> under a newer bucket
-   generation, so every client that learns the item learns the lower
-   count and no shard N&gt;0 can be created beside it (the create is
-   guarded on shard 0). Its dripping limits keep their balance at the
-   whole capacity, <code>wcu</code> starts full, and each quota is <strong>reset</strong>
-   (an operator reset, ADR-149): a fresh period at one shard.</li>
-<li><strong>Drain</strong> every other shard by deleting it. A shard a hot entity
-   raised into existence after the flip carries the new generation and
-   is left alone.</li>
-<li><strong>Fold</strong> the balance each drained shard's dripping limits held,
-   evaluated at the flip's instant, onto shard 0 as an exact return, and
-   any debt it still owes as a debit (<code>counter=False</code>: usage is not
-   rewritten).</li>
+<li><strong>Close.</strong> Shard 0 and then every shard below its count are stamped
+   with a marker that never lapses, 64 shards a transaction, so no request
+   debits or credits a closed shard N&gt;0 again and no shard is created
+   meanwhile. A closed shard answers the contended 429: shard 0 from
+   the first write, the whole bucket from the last shard closed until
+   the flip. A limit change still reaches every shard.</li>
+<li><strong>Flip.</strong> One write makes shard 0 the whole bucket
+   (<code>shard_count = 1</code> under a newer bucket generation) and reopens
+   it, holding what every closed shard's dripping limits held, or
+   owed, beside its own: the bucket's balance is the sum it had.
+   <code>wcu</code> starts full, and each quota is <strong>reset</strong> (an operator
+   reset, ADR-149): a fresh period at one shard. Every client that
+   learns shard 0 learns the lower count, and no shard N&gt;0 can be
+   created beside it (the create is guarded on shard 0).</li>
+<li><strong>Drain.</strong> The closed shards are deleted, up to 16 a transaction.
+   A shard the flip did not count (one an older process recreated)
+   loses its balance and has what it owes charged to shard 0.</li>
 </ol>
-<p>A quota's balance on a drained shard is dropped, so a quota can admit
-up to one extra allowance in the period the collapse runs. From the flip
-until a shard is deleted, a client that has not yet read shard 0 can
-spend that shard's refill while shard 0 already earns at the full rate:
-at most the limit's refill over that time. A call that stops part-way
-leaves that open, so call it again promptly; it finishes the drain
-without folding refill shard 0 has earned since. Processes older than
-the release that introduced this call can still recreate a drained
-shard at the count they cached: restart them first. The ADR-149 operation records are kept.</p>
+<p>A quota's balance on a closed shard is dropped, so a quota can admit
+up to one extra allowance in the period the collapse runs.</p>
+<p><strong>A call that stops part-way must be run again</strong>: it resumes where the
+last one stopped. Stopped before the flip, the bucket keeps answering
+429 until it is; stopped after, the bucket works and only its shard
+count cannot be raised until the drain is done. A lease opened before
+the collapse returns its tokens to shard 0. Processes older than the
+release that introduced this call can still recreate a closed shard at
+the count they cached: restart them first. The ADR-149 operation
+records are kept.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -19750,6 +19769,21 @@ shard at the count they cached: restart them first. The ADR-149 operation record
               </div>
             </td>
           </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="            ShardCollapseResult
+
+
+  
+      dataclass
+   (zae_limiter.models.ShardCollapseResult)" href="../models/#zae_limiter.models.ShardCollapseResult">ShardCollapseResult</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>remaining</code> above 0 means shards are still to delete: call again.</p>
+              </div>
+            </td>
+          </tr>
       </tbody>
     </table>
 
@@ -19779,8 +19813,9 @@ shard at the count they cached: restart them first. The ADR-149 operation record
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Another writer kept changing shard 0
-through every attempt.</p>
+                <p>Another writer kept changing the bucket
+through every attempt, or the bucket carries more limits than
+one write can pin.</p>
               </div>
             </td>
           </tr>
@@ -20102,6 +20137,11 @@ key. For a custom backend:</p>
 <li><code>SpeculativeResult.stale</code> marks an <code>UNDECIDED</code> failure that wrote nothing
   because the shard carries another generation than shard 0. The limiter
   then keeps the answer an earlier shard gave.</li>
+<li><code>debit_fill_instants</code> takes <code>generation=</code>, the bucket generation the
+  debt was made in, which the lease passes (#859). The DynamoDB backend
+  uses it to write a debit for a shard a collapse closed or deleted to
+  shard 0 instead. A backend with no shard collapse must accept the
+  keyword and may ignore it.</li>
 </ul>
 <p>The lease's commit pins nothing on a backend without the generation cache
 (<code>_bucket_generations</code>).</p>
@@ -23834,7 +23874,7 @@ where partial success is acceptable.</p>
   </span>
 
 <a href="#zae_limiter.repository_protocol.RepositoryProtocol.debit_fill_instants" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">debit_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">debits</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">item</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">generation</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -23847,9 +23887,10 @@ raises <code>RateLimiterUnavailable</code> rather than drop the debt. A limit
 the item no longer stores as a fill instant (the item deleted or swept,
 the limit removed) has no debt to keep and is skipped; with none left
 it returns None (#839).</p>
-<p><code>counter=False</code> (v0.19.0) leaves <code>tc</code> alone: a shard collapse moves
-a debt between shards (ADR-157), which is not new consumption. Only
-<code>Repository.collapse_shards</code> passes it.</p>
+<p><code>generation</code> (v0.19.0) is the bucket generation the debt was made in
+(ADR-157): a debit for a shard N&gt;0 that a collapse of that generation
+closed or deleted is written to shard 0, where the shard's balance
+moves. The lease passes it; a backend with no shard collapse ignores it.</p>
 
 
     </div>

@@ -8942,8 +8942,9 @@ restored across every shard.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The <code>shard_count</code> shard 0 stored before the collapse (0
-when the bucket does not exist; 1 when it was already one shard).</p>
+                <p>The <code>shard_count</code> shard 0 stored when this call found it
+(0 when the bucket does not exist; 1 when it was already one
+shard, which includes a call that finishes an earlier collapse).</p>
               </div>
             </td>
           </tr>
@@ -8954,7 +8955,10 @@ when the bucket does not exist; 1 when it was already one shard).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Shard items deleted (an absent slot is not counted).</p>
+                <p>Shard items deleted. Shard 0 had already taken in what their
+dripping limits held or owed, in the write that made it the whole
+bucket. A shard whose delete landed while its reply was lost is
+counted; a slot that never held an item is not.</p>
               </div>
             </td>
           </tr>
@@ -8965,10 +8969,10 @@ when the bucket does not exist; 1 when it was already one shard).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Shards another writer still held (a live raise marker the
-drain could not wait out); re-run the call. Shards a hot entity
-legitimately raised after the collapse are the new bucket's and
-are not counted.</p>
+                <p>Shards this call could not delete (another writer kept
+changing them or shard 0 through every pass); re-run the call.
+Shards a hot entity legitimately raised after the collapse are the
+new bucket's and are not counted.</p>
               </div>
             </td>
           </tr>
