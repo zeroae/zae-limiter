@@ -5,7 +5,8 @@ over-admits and a debit under-admits. botocore re-sends a request whose reply
 never arrived, or arrived as a 5xx, so a write that landed was applied again.
 A single-item bucket write is now sent once when its outcome is unknown; a
 multi-item transaction is re-sent under its `ClientRequestToken`, which
-DynamoDB answers without applying it again.
+DynamoDB answers without applying it again. A stamp, which cannot be applied
+twice, keeps the SDK's retries.
 
 Each test lets a write land, replaces its reply below the SDK's retry loop
 (`tests/fixtures/lost_reply.py`) and counts what reached DynamoDB.
@@ -16,39 +17,35 @@ from types import SimpleNamespace
 import pytest
 from botocore.exceptions import ClientError, ReadTimeoutError
 
-from tests.fixtures.lost_reply import ReplyFaults
-from zae_limiter import Limit, OnUnavailable, RateLimiter, SyncRateLimiter, schema
+from tests.fixtures.lost_reply import ReplyFaults, commits_a_bucket, is_bucket
+from zae_limiter import Limit, OnUnavailable, RateLimiter, SyncRateLimiter, schema, sync_repository
 from zae_limiter.exceptions import RateLimiterUnavailable
-from zae_limiter.repository import _mark_bucket_write, _stop_ambiguous_resend
+from zae_limiter.repository import _mark_bucket_write, _resendable, _stop_ambiguous_resend
 
 RATE = Limit.per_minute("rpm", 1000)
 QUOTA = Limit.quota("rpd", 1000, cron="0 0 * * *")
 LIMITS = {"rpm": RATE, "rpd": QUOTA}
 
 
-def _is_bucket(body):
-    key = body.get("Key") or body.get("Item") or {}
-    return "/BUCKET#" in key.get("PK", {}).get("S", "")
+def _key(repo, shard=0):
+    return {
+        "PK": {"S": schema.pk_bucket(repo._namespace_id, "e", "r", shard)},
+        "SK": {"S": schema.sk_state()},
+    }
 
 
-def _commits_a_bucket(body):
-    """A `TransactWriteItems` that writes a bucket item: a lease commit."""
-    return any(_is_bucket(write) for item in body["TransactItems"] for write in item.values())
-
-
-async def _consumed(limiter, name, entity="e"):
-    """The bucket's consumption counter for one limit, in tokens."""
+async def _bucket(limiter, shard=0):
     repo = limiter._repository
     client = await repo._get_client()
-    item = await client.get_item(
-        TableName=repo.table_name,
-        Key={
-            "PK": {"S": schema.pk_bucket(repo._namespace_id, entity, "r", 0)},
-            "SK": {"S": schema.sk_state()},
-        },
-        ConsistentRead=True,
+    reply = await client.get_item(
+        TableName=repo.table_name, Key=_key(repo, shard), ConsistentRead=True
     )
-    return int(item["Item"][f"b_{name}_tc"]["N"]) // 1000
+    return reply["Item"]
+
+
+async def _consumed(limiter, name):
+    """The bucket's consumption counter for one limit, in tokens."""
+    return int((await _bucket(limiter))[f"b_{name}_tc"]["N"]) // 1000
 
 
 async def _warm(limiter, name):
@@ -73,6 +70,9 @@ FAULTS = [
     pytest.param({"status": 500}, id="500"),
     pytest.param({"status": 503, "code": "ServiceUnavailable"}, id="503"),
     pytest.param({"status": 408, "code": "RequestTimeout"}, id="408"),
+    # The write landed and answered 200, but the body fails its checksum:
+    # the SDK re-sends on that as well.
+    pytest.param({"corrupt": True}, id="bad-checksum"),
 ]
 
 
@@ -84,13 +84,13 @@ class TestSingleItemBucketWriteIsSentOnce:
     async def test_a_speculative_debit_is_applied_once(self, limiter, faults, name, fault):
         before = await _warm(limiter, name)
         faults.sends.clear()
-        faults.lose("UpdateItem", match=_is_bucket, **fault)
+        faults.lose("UpdateItem", match=is_bucket, **fault)
 
         with pytest.raises(RateLimiterUnavailable):
             async with limiter.acquire("e", "r", {name: 10}):
                 pass
 
-        assert faults.count("UpdateItem", _is_bucket) == 1
+        assert faults.count("UpdateItem", is_bucket) == 1
         assert await _consumed(limiter, name) == before + 10
 
     @pytest.mark.parametrize("fault", FAULTS)
@@ -104,10 +104,10 @@ class TestSingleItemBucketWriteIsSentOnce:
             async with limiter.acquire("e", "r", {name: 10}):
                 assert await _consumed(limiter, name) == before + 10
                 faults.sends.clear()
-                faults.lose("UpdateItem", match=_is_bucket, **fault)
+                faults.lose("UpdateItem", match=is_bucket, **fault)
                 raise RuntimeError("the work failed")
 
-        assert faults.count("UpdateItem", _is_bucket) == 1
+        assert faults.count("UpdateItem", is_bucket) == 1
         assert await _consumed(limiter, name) == before
 
     @pytest.mark.parametrize("name", ["rpm", "rpd"])
@@ -118,9 +118,9 @@ class TestSingleItemBucketWriteIsSentOnce:
             async with limiter.acquire("e", "r", {name: 10}) as lease:
                 await lease.adjust(**{name: 5})
                 faults.sends.clear()
-                faults.lose("UpdateItem", match=_is_bucket)
+                faults.lose("UpdateItem", match=is_bucket)
 
-        assert faults.count("UpdateItem", _is_bucket) == 1
+        assert faults.count("UpdateItem", is_bucket) == 1
         assert await _consumed(limiter, name) == before + 15
 
     @pytest.mark.parametrize("name", ["rpm", "rpd"])
@@ -133,9 +133,9 @@ class TestSingleItemBucketWriteIsSentOnce:
             async with limiter.acquire("e", "r", {name: 10}) as lease:
                 await lease.release(**{name: 4})
                 faults.sends.clear()
-                faults.lose("UpdateItem", match=_is_bucket)
+                faults.lose("UpdateItem", match=is_bucket)
 
-        assert faults.count("UpdateItem", _is_bucket) == 1
+        assert faults.count("UpdateItem", is_bucket) == 1
         assert await _consumed(limiter, name) == before + 6
 
     @pytest.mark.parametrize("name", ["rpm", "rpd"])
@@ -145,13 +145,13 @@ class TestSingleItemBucketWriteIsSentOnce:
         before = await _warm(limiter, name)
         slow = RateLimiter(repository=limiter._repository, speculative_writes=False)
         faults.sends.clear()
-        faults.lose("UpdateItem", match=_is_bucket)
+        faults.lose("UpdateItem", match=is_bucket)
 
         with pytest.raises(RateLimiterUnavailable):
             async with slow.acquire("e", "r", {name: 10}):
                 pass
 
-        assert faults.count("UpdateItem", _is_bucket) == 1
+        assert faults.count("UpdateItem", is_bucket) == 1
         assert faults.count("TransactWriteItems") == 0
         assert await _consumed(limiter, name) == before + 10
 
@@ -159,7 +159,7 @@ class TestSingleItemBucketWriteIsSentOnce:
         """The accepted cost: the debit landed, its reply was lost, and under
         `on_unavailable=allow` the caller is admitted on a degraded lease."""
         before = await _warm(limiter, "rpm")
-        faults.lose("UpdateItem", match=_is_bucket)
+        faults.lose("UpdateItem", match=is_bucket)
 
         async with limiter.acquire(
             "e", "r", {"rpm": 10}, on_unavailable=OnUnavailable.ALLOW
@@ -167,6 +167,23 @@ class TestSingleItemBucketWriteIsSentOnce:
             assert lease.consumed == {}
 
         assert await _consumed(limiter, "rpm") == before + 10
+
+    async def test_a_refund_whose_reply_is_lost_is_not_hidden_by_a_cached_state(
+        self, limiter, faults
+    ):
+        """The refund may have landed, so the state cached before it is
+        forgotten: the next request asks DynamoDB, which has the tokens."""
+        await limiter.set_limits("e", [Limit.per_minute("rpm", 10)], resource="r")
+        async with limiter.acquire("e", "r", {"rpm": 1}):
+            pass
+
+        with pytest.raises(RuntimeError, match="the work failed"):
+            async with limiter.acquire("e", "r", {"rpm": 9}):
+                faults.lose("UpdateItem", match=is_bucket)
+                raise RuntimeError("the work failed")
+
+        async with limiter.acquire("e", "r", {"rpm": 5}) as lease:
+            assert lease.consumed == {"rpm": 5}
 
 
 class TestWhatIsStillRetried:
@@ -179,16 +196,16 @@ class TestWhatIsStillRetried:
         """A throttle is a refusal: nothing was written, so re-sending is safe."""
         before = await _warm(limiter, "rpm")
         faults.sends.clear()
-        faults.lose("UpdateItem", match=_is_bucket, status=400, code=code, land=False)
+        faults.lose("UpdateItem", match=is_bucket, status=400, code=code, land=False)
 
         async with limiter.acquire("e", "r", {"rpm": 10}):
             pass
 
-        assert faults.count("UpdateItem", _is_bucket) == 2
+        assert faults.count("UpdateItem", is_bucket) == 2
         assert await _consumed(limiter, "rpm") == before + 10
 
     async def test_a_config_write_is_sent_again(self, limiter, faults):
-        """A config item is a full-replace `PutItem`: the same item twice."""
+        """A config item is not a bucket item: its writes keep the SDK's retries."""
         faults.lose("PutItem")
 
         await limiter.set_limits("e", [RATE], resource="r")
@@ -197,12 +214,56 @@ class TestWhatIsStillRetried:
         assert await limiter.get_limits("e", resource="r") == [RATE]
 
     async def test_a_read_is_sent_again(self, limiter, faults):
-        await limiter.set_limits("e", [RATE], resource="r")
+        await _warm(limiter, "rpm")
         faults.sends.clear()
-        faults.lose("GetItem")
+        faults.lose("GetItem", match=is_bucket)
 
-        assert await _warm(limiter, "rpm") == 2
-        assert faults.count("GetItem") >= 2
+        assert await _consumed(limiter, "rpm") == 2
+        assert faults.count("GetItem", is_bucket) == 2
+
+
+class TestAStampIsStillRetried:
+    """A stamp cannot be applied twice, and its callers count on the retries.
+
+    Without them one transient 5xx on a sibling's shard-count stamp left that
+    shard on its old count, and so on too large a share, for good.
+    """
+
+    async def test_a_shard_count_stamp_that_got_a_500_is_sent_again(self, limiter, faults):
+        await _warm(limiter, "rpm")
+        repo = limiter._repository
+        client = await repo._get_client()
+        for shard in (0, 1):
+            sibling = {**await _bucket(limiter), **_key(repo, shard), "shard_count": {"N": "2"}}
+            await client.put_item(TableName=repo.table_name, Item=sibling)
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=is_bucket, status=500, land=False)
+
+        assert await repo._propagate_shard_count("e", "r", 2, 4) == 1
+
+        assert faults.count("UpdateItem", is_bucket) == 2
+        assert (await _bucket(limiter, shard=1))["shard_count"] == {"N": "4"}
+
+    async def test_a_limit_change_that_got_a_500_still_reaches_the_bucket(self, limiter, faults):
+        await _warm(limiter, "rpm")
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=is_bucket, status=500, land=False)
+
+        await limiter.set_limits("e", [Limit.per_minute("rpm", 500)], resource="r")
+
+        first, resent = [body for name, body in faults.sends if is_bucket(body)][:2]
+        assert first == resent
+        assert (await _bucket(limiter))["b_rpm_cp"] == {"N": "500000"}
+
+    async def test_a_disable_stamp_whose_reply_is_lost_is_sent_again(self, limiter, faults):
+        await _warm(limiter, "rpm")
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=is_bucket)
+
+        await limiter._repository.disable_entity("e", resource="r")
+
+        assert faults.count("UpdateItem", is_bucket) == 2
+        assert (await _bucket(limiter))["disabled"] == {"BOOL": True}
 
 
 class TestTransactionIsIdempotent:
@@ -220,12 +281,12 @@ class TestTransactionIsIdempotent:
         """A new bucket's commit is its `Put` and the owner check. The re-send
         carries the same token, so DynamoDB answers it without applying it."""
         await limiter.set_limits("e", [LIMITS[name]], resource="r")
-        faults.lose("TransactWriteItems", match=_commits_a_bucket)
+        faults.lose("TransactWriteItems", match=commits_a_bucket)
 
         async with limiter.acquire("e", "r", {name: 10}) as lease:
             assert lease.consumed == {name: 10}
 
-        first, resent = faults.tokens(_commits_a_bucket)
+        first, resent = faults.tokens(commits_a_bucket)
         assert first is not None and first == resent
         assert await _consumed(limiter, name) == 10
 
@@ -237,7 +298,7 @@ class TestTransactionIsIdempotent:
             async with limiter.acquire(entity, "r", {"rpm": 1}):
                 pass
 
-        tokens = faults.tokens(_commits_a_bucket)
+        tokens = faults.tokens(commits_a_bucket)
         assert len(tokens) == 3 and None not in tokens
         assert len(set(tokens)) == 3
 
@@ -252,93 +313,70 @@ class TestTheRetryHook:
 
     BUCKET = {"Key": {"PK": {"S": "ns/BUCKET#e#r#0"}, "SK": {"S": "#STATE"}}}
     CONFIG = {"Item": {"PK": {"S": "ns/ENTITY#e"}, "SK": {"S": "#CONFIG#r"}}}
-    OPERATION = SimpleNamespace(name="UpdateItem")
+    LOST = ReadTimeoutError(endpoint_url="https://dynamodb")
 
-    def _request(self, params):
+    @staticmethod
+    def _request(params):
         context = {}
         _mark_bucket_write(params=params, context=context)
         return {"context": context}
 
-    def _decide(self, params, response=None, caught_exception=None, attempts=1):
-        return _stop_ambiguous_resend(
-            request_dict=self._request(params),
+    async def _decide(self, request, response=None, caught_exception=None):
+        return await _stop_ambiguous_resend(
+            request_dict=request,
             response=response,
             caught_exception=caught_exception,
-            operation=self.OPERATION,
-            attempts=attempts,
+            operation=SimpleNamespace(name="UpdateItem"),
+            error_for=lambda code: ClientError,
         )
 
-    @staticmethod
-    def _answer(status, code):
-        return SimpleNamespace(status_code=status), {"Error": {"Code": code, "Message": "x"}}
-
-    def test_a_lost_reply_raises_the_transport_error(self):
-        error = ReadTimeoutError(endpoint_url="https://dynamodb")
+    async def test_a_lost_reply_raises_the_transport_error(self):
         with pytest.raises(ReadTimeoutError) as raised:
-            self._decide(self.BUCKET, caught_exception=error)
-        assert raised.value is error
+            await self._decide(self._request(self.BUCKET), caught_exception=self.LOST)
+        assert raised.value is self.LOST
 
-    @pytest.mark.parametrize(
-        ("status", "code"),
-        [
-            (500, "InternalServerError"),
-            (503, "ServiceUnavailable"),
-            (408, "RequestTimeout"),
-            (400, "RequestTimeoutException"),
-        ],
-    )
-    def test_an_unknown_outcome_raises_the_service_error(self, status, code):
+    @pytest.mark.parametrize("code", ["RequestTimeoutException", "PriorRequestNotComplete"])
+    async def test_a_code_the_sdk_re_sends_on_leaves_the_outcome_unknown(self, code):
+        """Whatever HTTP status carries it."""
+        answer = SimpleNamespace(status_code=400), {"Error": {"Code": code, "Message": "x"}}
         with pytest.raises(ClientError) as raised:
-            self._decide(self.BUCKET, response=self._answer(status, code), attempts=1)
+            await self._decide(self._request(self.BUCKET), response=answer)
         assert raised.value.response["Error"]["Code"] == code
         assert raised.value.operation_name == "UpdateItem"
 
-    @pytest.mark.parametrize(
-        ("status", "code"),
-        [
-            (200, None),
-            (400, "ConditionalCheckFailedException"),
-            (400, "ProvisionedThroughputExceededException"),
-            (400, "ThrottlingException"),
-            (400, "TransactionConflictException"),
-        ],
-    )
-    def test_a_known_outcome_is_left_to_the_sdk(self, status, code):
-        response = (
-            (SimpleNamespace(status_code=status), {})
-            if code is None
-            else self._answer(status, code)
-        )
-        assert self._decide(self.BUCKET, response=response) is None
-
-    def test_a_put_of_a_bucket_item_is_marked(self):
+    async def test_a_put_of_a_bucket_item_is_marked(self):
         put = {"Item": self.BUCKET["Key"]}
         with pytest.raises(ReadTimeoutError):
-            self._decide(put, caught_exception=ReadTimeoutError(endpoint_url="https://d"))
+            await self._decide(self._request(put), caught_exception=self.LOST)
 
-    def test_another_item_is_left_to_the_sdk(self):
-        error = ReadTimeoutError(endpoint_url="https://dynamodb")
-        assert self._decide(self.CONFIG, caught_exception=error) is None
-        assert self._decide(self.CONFIG, response=self._answer(500, "InternalServerError")) is None
+    async def test_another_item_is_left_to_the_sdk(self):
+        assert await self._decide(self._request(self.CONFIG), caught_exception=self.LOST) is None
 
-    def test_an_entity_named_like_a_bucket_is_not_a_bucket(self):
+    async def test_an_entity_named_like_a_bucket_is_not_a_bucket(self):
         config = {"Key": {"PK": {"S": "ns/ENTITY#x/BUCKET#y"}, "SK": {"S": "#META"}}}
-        error = ReadTimeoutError(endpoint_url="https://dynamodb")
-        assert self._decide(config, caught_exception=error) is None
+        assert await self._decide(self._request(config), caught_exception=self.LOST) is None
+
+    async def test_a_stamp_is_left_to_the_sdk(self):
+        with _resendable():
+            request = self._request(self.BUCKET)
+        assert await self._decide(request, caught_exception=self.LOST) is None
+        with pytest.raises(ReadTimeoutError):
+            await self._decide(self._request(self.BUCKET), caught_exception=self.LOST)
 
 
 class TestSyncClient:
     """The generated sync repository registers the same hook on boto3."""
 
+    @pytest.fixture
+    def faults(self, sync_limiter):
+        faults = ReplyFaults(sync_limiter._repository._get_client(), idempotent_transactions=True)
+        yield faults
+        faults.restore()
+
     def _consumed(self, limiter):
         repo = limiter._repository
         item = repo._get_client().get_item(
-            TableName=repo.table_name,
-            Key={
-                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e", "r", 0)},
-                "SK": {"S": schema.sk_state()},
-            },
-            ConsistentRead=True,
+            TableName=repo.table_name, Key=_key(repo), ConsistentRead=True
         )
         return int(item["Item"]["b_rpm_tc"]["N"]) // 1000
 
@@ -350,43 +388,90 @@ class TestSyncClient:
         return self._consumed(limiter)
 
     @pytest.mark.parametrize("fault", FAULTS)
-    def test_a_speculative_debit_is_applied_once(self, sync_limiter: SyncRateLimiter, fault):
+    def test_a_speculative_debit_is_applied_once(self, sync_limiter, faults, fault):
         before = self._warm(sync_limiter)
-        faults = ReplyFaults(sync_limiter._repository._get_client())
-        faults.lose("UpdateItem", match=_is_bucket, **fault)
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=is_bucket, **fault)
 
         with pytest.raises(RateLimiterUnavailable):
             with sync_limiter.acquire("e", "r", {"rpm": 10}):
                 pass
 
-        faults.restore()
-        assert faults.count("UpdateItem", _is_bucket) == 1
+        assert faults.count("UpdateItem", is_bucket) == 1
         assert self._consumed(sync_limiter) == before + 10
 
-    def test_a_rollback_is_applied_once(self, sync_limiter: SyncRateLimiter):
+    @pytest.mark.parametrize("fault", FAULTS)
+    def test_a_rollback_is_applied_once(self, sync_limiter, faults, fault):
         before = self._warm(sync_limiter)
-        faults = ReplyFaults(sync_limiter._repository._get_client())
 
         with pytest.raises(RuntimeError, match="the work failed"):
             with sync_limiter.acquire("e", "r", {"rpm": 10}):
                 faults.sends.clear()
-                faults.lose("UpdateItem", match=_is_bucket)
+                faults.lose("UpdateItem", match=is_bucket, **fault)
                 raise RuntimeError("the work failed")
 
-        faults.restore()
-        assert faults.count("UpdateItem", _is_bucket) == 1
+        assert faults.count("UpdateItem", is_bucket) == 1
         assert self._consumed(sync_limiter) == before
 
-    def test_a_throttled_bucket_write_is_sent_again(self, sync_limiter: SyncRateLimiter):
+    def test_a_one_item_commit_is_applied_once(self, sync_limiter, faults):
         before = self._warm(sync_limiter)
-        faults = ReplyFaults(sync_limiter._repository._get_client())
+        slow = SyncRateLimiter(repository=sync_limiter._repository, speculative_writes=False)
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=is_bucket)
+
+        with pytest.raises(RateLimiterUnavailable):
+            with slow.acquire("e", "r", {"rpm": 10}):
+                pass
+
+        assert faults.count("UpdateItem", is_bucket) == 1
+        assert self._consumed(sync_limiter) == before + 10
+
+    def test_a_commit_whose_reply_is_lost_debits_once(self, sync_limiter, faults):
+        sync_limiter.set_limits("e", [RATE], resource="r")
+        faults.lose("TransactWriteItems", match=commits_a_bucket)
+
+        with sync_limiter.acquire("e", "r", {"rpm": 10}) as lease:
+            assert lease.consumed == {"rpm": 10}
+
+        first, resent = faults.tokens(commits_a_bucket)
+        assert first is not None and first == resent
+        assert self._consumed(sync_limiter) == 10
+
+    def test_a_throttled_bucket_write_is_sent_again(self, sync_limiter, faults):
+        before = self._warm(sync_limiter)
+        faults.sends.clear()
         faults.lose(
-            "UpdateItem", match=_is_bucket, status=400, code="ThrottlingException", land=False
+            "UpdateItem", match=is_bucket, status=400, code="ThrottlingException", land=False
         )
 
         with sync_limiter.acquire("e", "r", {"rpm": 10}):
             pass
 
-        faults.restore()
-        assert faults.count("UpdateItem", _is_bucket) == 2
+        assert faults.count("UpdateItem", is_bucket) == 2
         assert self._consumed(sync_limiter) == before + 10
+
+    def test_a_stamp_is_sent_again(self, sync_limiter, faults):
+        self._warm(sync_limiter)
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=is_bucket)
+
+        sync_limiter._repository.disable_entity("e", resource="r")
+
+        assert faults.count("UpdateItem", is_bucket) == 2
+
+    def test_the_client_is_guarded_before_another_thread_can_take_it(
+        self, sync_limiter, monkeypatch
+    ):
+        repo = sync_limiter._repository
+        repo._client = None
+        published_while_guarding = []
+        guard = sync_repository._guard_bucket_writes
+
+        def watched(client):
+            published_while_guarding.append(repo._client)
+            guard(client)
+
+        monkeypatch.setattr(sync_repository, "_guard_bucket_writes", watched)
+        repo._get_client()
+
+        assert published_while_guarding == [None]

@@ -42,22 +42,33 @@ Infrastructure errors that trigger on_unavailable:
 ## A lost reply is not retried
 
 Most infrastructure errors are retried by the AWS SDK before the limiter sees them. One kind
-of request is not: a write to a single bucket item (a debit, a refund or an adjustment) whose
-outcome is unknown, because no reply arrived or the reply was a 408 or a 5xx. Such a write
-adds to or subtracts from a balance, so sending it again after it landed would apply it twice,
+of request is not: a write to a single bucket item that moves a balance (a debit, a refund or
+an adjustment) and whose outcome is unknown, because no reply arrived, the reply was a 408 or
+a 5xx, or its body failed the checksum. Sending it again after it landed would apply it twice,
 and a refund applied twice admits more than the limit.
 
 The limiter sends that write once and reports the error:
 
 | Write whose reply is lost | `BLOCK` | `ALLOW` |
 |---------------------------|---------|---------|
-| The debit of `acquire()` or `lease.consume()` | `RateLimiterUnavailable`. If the debit landed it is not refunded | The request is admitted on a degraded lease |
+| The debit of `acquire()` | `RateLimiterUnavailable`. If the debit landed it is not refunded | The request is admitted on a degraded lease |
+| The debit of `lease.consume()` | `RateLimiterUnavailable` from the call. The lease stays open | The call returns without recording its amount on the lease, which stays open and enforced |
 | The refund after your block raised | Logged at WARNING and not sent again; your exception propagates as usual | Same |
 | An `adjust()` or `release()`, written on exit | The SDK's error is raised from the `async with` block | Same |
 
-The cost is at most one request's tokens counted against the entity (under-admission), never
-tokens handed back twice. Throttling is a refusal, so a throttled write is still retried, and
-so are reads and multi-item transactions, which DynamoDB deduplicates by request token.
+What this costs depends on whether the write landed, which the limiter cannot know:
+
+- **It landed.** A debit stays counted against the entity with no request served
+  (under-admission by that request's tokens). For a cascading entity the child and the parent
+  are written together, and the one that landed is not refunded when the other's reply is
+  lost.
+- **It did not land.** Nothing was counted: under `ALLOW` the request is admitted uncounted,
+  and a positive `adjust()` is not recorded.
+
+Either way no tokens are handed back twice. Throttling is a refusal, so a throttled write is
+still retried, and so are reads, multi-item transactions (DynamoDB deduplicates them by request
+token) and writes that only stamp a bucket (a limit change, a disable, a shard count), which
+cannot be applied twice.
 
 ## ALLOW never covers permission errors
 

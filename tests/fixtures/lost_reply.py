@@ -25,6 +25,17 @@ def _any(_body: dict[str, Any]) -> bool:
     return True
 
 
+def is_bucket(body: dict[str, Any]) -> bool:
+    """A single-item request (or one write of a transaction) on a bucket item."""
+    key = body.get("Key") or body.get("Item") or {}
+    return "/BUCKET#" in key.get("PK", {}).get("S", "")
+
+
+def commits_a_bucket(body: dict[str, Any]) -> bool:
+    """A ``TransactWriteItems`` that writes a bucket item: a lease commit."""
+    return any(is_bucket(write) for item in body["TransactItems"] for write in item.values())
+
+
 def _response(request: Any, status: int) -> AWSResponse:
     """An already-read, empty-bodied reply, as moto's own replies are."""
     http = AWSResponse(request.url, status, HTTPHeaders(), None)
@@ -39,6 +50,7 @@ class _Fault:
     land: bool
     status: int | None
     code: str
+    corrupt: bool
     remaining: int
 
 
@@ -74,6 +86,7 @@ class ReplyFaults:
         status: int | None = None,
         code: str = "InternalServerError",
         land: bool = True,
+        corrupt: bool = False,
         times: int = 1,
         match: Callable[[dict[str, Any]], bool] | None = None,
     ) -> None:
@@ -86,10 +99,12 @@ class ReplyFaults:
             code: The error code of an answered fault.
             land: Whether the request reaches DynamoDB before its reply is
                 replaced. False models a refusal that wrote nothing.
+            corrupt: The request lands and its own reply comes back, but with
+                an ``x-amz-crc32`` header its body does not match.
             times: How many matching sends to fault.
             match: Narrows the fault to requests whose JSON body it accepts.
         """
-        self._faults.append(_Fault(operation, match or _any, land, status, code, times))
+        self._faults.append(_Fault(operation, match or _any, land, status, code, corrupt, times))
 
     def count(self, operation: str, match: Callable[[dict[str, Any]], bool] | None = None) -> int:
         return sum(
@@ -136,34 +151,46 @@ class ReplyFaults:
         }
         return (http, parsed), None
 
-    def _faulted(self, request: Any, fault: _Fault) -> tuple[Any, Any]:
-        if fault.status is None:
-            return None, ReadTimeoutError(endpoint_url=request.url)
-        return self._reply(request, fault.status, fault.code)
-
     @staticmethod
     def _ok(request: Any) -> tuple[Any, None]:
         http = _response(request, 200)
         return (http, {"ResponseMetadata": {"HTTPStatusCode": 200, "HTTPHeaders": {}}}), None
 
+    def _finish(
+        self,
+        request: Any,
+        operation_model: Any,
+        body: dict[str, Any],
+        fault: _Fault | None,
+        result: Any,
+    ) -> Any:
+        """What the SDK is handed for one send: ``result`` is DynamoDB's own
+        answer, or None when the request never reached it."""
+        if result is not None:
+            self._note_landed(operation_model, body, result)
+        if fault is None:
+            return result
+        if fault.corrupt:
+            result[0][0].headers["x-amz-crc32"] = "1"
+            return result
+        if fault.status is None:
+            return None, ReadTimeoutError(endpoint_url=request.url)
+        return self._reply(request, fault.status, fault.code)
+
     async def _async_send(self, request: Any, operation_model: Any, context: Any) -> Any:
         body, fault = self._record(request, operation_model)
         if self._repeated(operation_model, body):
             return self._ok(request)
+        result = None
         if fault is None or fault.land:
             result = await self._real(request, operation_model, context)
-            self._note_landed(operation_model, body, result)
-            if fault is None:
-                return result
-        return self._faulted(request, fault)
+        return self._finish(request, operation_model, body, fault, result)
 
     def _sync_send(self, request: Any, operation_model: Any, context: Any) -> Any:
         body, fault = self._record(request, operation_model)
         if self._repeated(operation_model, body):
             return self._ok(request)
+        result = None
         if fault is None or fault.land:
             result = self._real(request, operation_model, context)
-            self._note_landed(operation_model, body, result)
-            if fault is None:
-                return result
-        return self._faulted(request, fault)
+        return self._finish(request, operation_model, body, fault, result)

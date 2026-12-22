@@ -8,13 +8,15 @@ import re
 import secrets
 import time
 import warnings
-from collections.abc import Callable, Sequence
+from binascii import crc32
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 from aiobotocore.session import AioSession, get_session
-from botocore.exceptions import ClientError
+from botocore.exceptions import ChecksumError, ClientError
 from ulid import ULID
 
 from . import bucket_ops, fill_instant, fill_sync, schedule, schema, shard_lower, shard_raise
@@ -207,40 +209,72 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
 # (#731). The context key marks such a request for the retry hook below; the
 # error codes leave the outcome unknown whatever HTTP status carries them.
 _BUCKET_WRITE_MARK = "zae_bucket_write"
-_UNKNOWN_OUTCOME_CODES = frozenset({"RequestTimeout", "RequestTimeoutException"})
+_UNKNOWN_OUTCOME_CODES = frozenset(
+    {"RequestTimeout", "RequestTimeoutException", "PriorRequestNotComplete"}
+)
+_CRC32_HEADER = "x-amz-crc32"
+
+# True while a stamp is on its way: the one kind of bucket write the SDK may
+# send again (see `_resendable`).
+_RESENDABLE: ContextVar[bool] = ContextVar("zae_resendable_write", default=False)
+
+
+@contextmanager
+def _resendable(stamp: bool = True) -> Iterator[None]:
+    """Leave the bucket writes sent inside the block to the SDK's retries (#731).
+
+    For a **stamp** only: a write that SETs or REMOVEs values which do not
+    depend on what the item holds (a shard count, a disable or soft stamp, a
+    raise marker, a limit's parameters), under a condition that a second send
+    either passes with the same result or fails as a no-op. Sent again after
+    it landed, it leaves the item as it was, and its callers were written
+    against the SDK's retries: without them one transient 5xx left a sibling
+    shard on its old count for good. Never for a write that moves a balance
+    or a counter, or creates an item.
+    """
+    token = _RESENDABLE.set(stamp)
+    try:
+        yield
+    finally:
+        _RESENDABLE.reset(token)
 
 
 def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any) -> None:
     """Mark an ``UpdateItem`` / ``PutItem`` of a bucket item for the retry hook (#731).
 
-    A ``before-parameter-build`` handler. The request context it writes to is
-    the one botocore hands every later event of the same call.
+    A ``before-parameter-build`` handler, run in the caller's own context, so
+    it sees :func:`_resendable`. The request context it writes to is the one
+    botocore hands every later event of the same call.
     """
+    if _RESENDABLE.get():
+        return
     key = params.get("Key") or params.get("Item") or {}
     pk = key.get("PK", {}).get("S", "")
     if pk.partition("/")[2].startswith(schema.BUCKET_PREFIX):
         context[_BUCKET_WRITE_MARK] = True
 
 
-def _stop_ambiguous_resend(
+async def _stop_ambiguous_resend(
     request_dict: dict[str, Any],
     response: Any,
     caught_exception: Exception | None,
     operation: Any,
     attempts: int = 1,
     *,
-    error_for: Callable[[str], type[ClientError]] | None = None,
+    error_for: Callable[[str], type[ClientError]],
     **_: Any,
 ) -> None:
     """Stop the SDK re-sending a bucket write whose outcome is unknown (#731).
 
     A ``needs-retry`` handler. Debits, refunds and adjustments are ``ADD``s,
     so one that landed and is sent again is applied twice: a refund twice
-    over-admits. When no reply arrived, or the reply is a 408 or a 5xx, the
-    write may have landed, and the error the SDK would raise after its last
-    attempt is raised now instead. Every missing reply counts: aiobotocore
-    reports a connection reset mid-request as ``EndpointConnectionError``, so
-    even that one does not prove nothing was sent.
+    over-admits. When no reply arrived, the reply is a 408 or a 5xx, or its
+    body fails the ``x-amz-crc32`` check (the SDK re-sends on that too, though
+    a 200 says the write landed), the write may have landed, and the error
+    the SDK would raise after its last attempt is raised now instead. Every
+    missing reply counts: aiobotocore reports a connection reset mid-request
+    as ``EndpointConnectionError``, so even that one does not prove nothing
+    was sent.
 
     It raises, and does not return ``False``, because botocore honours a
     ``False`` from this event only in recent releases; older ones within this
@@ -264,8 +298,14 @@ def _stop_ambiguous_resend(
     status = http_response.status_code
     if status >= 500 or status == 408 or code in _UNKNOWN_OUTCOME_CODES:
         parsed.setdefault("ResponseMetadata", {})["RetryAttempts"] = attempts - 1
-        error_class = error_for(code) if error_for is not None else ClientError
-        raise error_class(parsed, operation.name)
+        raise error_for(code)(parsed, operation.name)
+    expected = http_response.headers.get(_CRC32_HEADER)
+    if expected is not None:
+        actual = crc32(await http_response.content) & 0xFFFFFFFF
+        if actual != int(expected):
+            raise ChecksumError(
+                checksum_type="crc32", expected_checksum=expected, actual_checksum=str(actual)
+            )
 
 
 def _guard_bucket_writes(client: Any) -> None:
@@ -939,12 +979,15 @@ class Repository:
         """Get or create the DynamoDB client."""
         if self._client is None:
             self._session = get_session()
-            self._client = await self._session.create_client(
+            client = await self._session.create_client(
                 "dynamodb",
                 region_name=self.region,
                 endpoint_url=self.endpoint_url,
             ).__aenter__()
-            _guard_bucket_writes(self._client)
+            # Guarded before it is published: another thread of the sync
+            # twin must never be handed a client without the handlers (#731).
+            _guard_bucket_writes(client)
+            self._client = client
         return self._client
 
     async def namespace(
@@ -4845,13 +4888,28 @@ class Repository:
         }
         return {"Update": update}
 
-    async def _update_item_retrying_conflict(self, client: Any, **kwargs: Any) -> Any:
+    async def _update_stamp(self, client: Any, **kwargs: Any) -> Any:
+        """``UpdateItem`` of a stamp, which the SDK may send again (#731).
+
+        See :func:`_resendable` for what counts as a stamp.
+        """
+        with _resendable():
+            return await client.update_item(**kwargs)
+
+    async def _update_item_retrying_conflict(
+        self, client: Any, *, stamp: bool = False, **kwargs: Any
+    ) -> Any:
         """``UpdateItem``, retried with full jitter on a transaction conflict (#724).
 
         A conflict means the write did not apply, so re-sending it is safe for
         any write, conditional or not. The last attempt's error, a conflict
         included, propagates; every other error propagates on the first one.
+        ``stamp`` leaves an unknown outcome to the SDK's retries as well
+        (:func:`_resendable`, #731).
         """
+        if stamp:
+            with _resendable():
+                return await self._update_item_retrying_conflict(client, **kwargs)
         for attempt in range(_ITEM_CONFLICT_MAX_RETRIES):
             try:
                 return await client.update_item(**kwargs)
@@ -5026,7 +5084,7 @@ class Repository:
         update = self.build_stamp_fix(entity_id, resource, shard_id, bypass=bypass, soft=soft)
         client = await self._get_client()
         try:
-            await self._update_item_retrying_conflict(client, **update["Update"])
+            await self._update_item_retrying_conflict(client, stamp=True, **update["Update"])
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
                 raise
@@ -5096,17 +5154,22 @@ class Repository:
         results: list[dict[str, Any]] = []
         for item in items:
             response: dict[str, Any] = {}
-            if "Put" in item:
-                await client.put_item(**item["Put"])
-            elif "Update" in item:
-                # Refunds, compensation and adjustments: an item a transaction
-                # is writing is contention, never a reason to fail the acquire
-                # or lose a refund (#724), so the write is retried.
-                response = await self._update_item_retrying_conflict(client, **item["Update"])
-            elif "Delete" in item:
-                await client.delete_item(**item["Delete"])
+            try:
+                if "Put" in item:
+                    await client.put_item(**item["Put"])
+                elif "Update" in item:
+                    # Refunds, compensation and adjustments: an item a
+                    # transaction is writing is contention, never a reason to
+                    # fail the acquire or lose a refund (#724), so the write
+                    # is retried.
+                    response = await self._update_item_retrying_conflict(client, **item["Update"])
+                elif "Delete" in item:
+                    await client.delete_item(**item["Delete"])
+            finally:
+                # Also when it raised: a write whose reply was lost may have
+                # landed (#731), and a cached state must not hide its tokens.
+                self._forget_written_bucket(item)
             results.append(response.get("Attributes", {}))
-            self._forget_written_bucket(item)
         return results
 
     def _forget_written_bucket(self, item: dict[str, Any]) -> None:
@@ -6870,23 +6933,30 @@ class Repository:
                 counter=counter,
             )
             request["ReturnValuesOnConditionCheckFailure"] = "ALL_OLD"
+            image: dict[str, Any] | None = None
+            refused = False
             try:
                 await self._update_item_retrying_conflict(client, **request)
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
                     raise
                 image = cast(dict[str, Any] | None, e.response.get("Item"))
-                if await self._wait_out_raise(image):
-                    # A raise held the item (ADR-156): rebuilt from what it left.
-                    image = await self._read_bucket_item(entity_id, resource, shard_id)
-                rebuilt = self._returns_against(image, returns)
-                if rebuilt is None:
-                    logger.debug("Fill-instant return dropped: the item no longer carries it")
-                    return False
-                returns, expressed_ms, shard_count = rebuilt
-                continue
-            self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
-            return True
+                refused = True
+            finally:
+                # Also when it raised: a return whose reply was lost may have
+                # landed (#731), and a cached state must not hide its tokens.
+                if not refused:
+                    self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
+            if not refused:
+                return True
+            if await self._wait_out_raise(image):
+                # A raise held the item (ADR-156): rebuilt from what it left.
+                image = await self._read_bucket_item(entity_id, resource, shard_id)
+            rebuilt = self._returns_against(image, returns)
+            if rebuilt is None:
+                logger.debug("Fill-instant return dropped: the item no longer carries it")
+                return False
+            returns, expressed_ms, shard_count = rebuilt
         logger.debug("Fill-instant return dropped: its pins kept moving")
         return False
 
@@ -7179,6 +7249,7 @@ class Repository:
         try:
             await self._update_item_retrying_conflict(
                 client,
+                stamp=True,
                 TableName=self.table_name,
                 Key={
                     "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
@@ -7313,6 +7384,7 @@ class Repository:
             try:
                 response = await self._update_item_retrying_conflict(
                     client,
+                    stamp=True,
                     TableName=self.table_name,
                     Key=key(shard),
                     ReturnValues="ALL_NEW",
@@ -7336,7 +7408,9 @@ class Repository:
 
             async def one(shard: int) -> None:
                 try:
-                    await client.update_item(TableName=self.table_name, Key=key(shard), **undo)
+                    await self._update_stamp(
+                        client, TableName=self.table_name, Key=key(shard), **undo
+                    )
                 except ClientError:
                     pass  # gone already, or lapses at its deadline
 
@@ -7418,6 +7492,7 @@ class Repository:
                 # single-item write on the acquire path.
                 await self._update_item_retrying_conflict(
                     client,
+                    stamp=True,
                     TableName=self.table_name,
                     Key={
                         "PK": {
@@ -7565,7 +7640,8 @@ class Repository:
         async def stamp(target_shard: int, name: str, window: tuple[int, int]) -> int:
             new_ws, rsa = window
             try:
-                await client.update_item(
+                await self._update_stamp(
+                    client,
                     TableName=self.table_name,
                     Key={
                         "PK": {
@@ -8273,7 +8349,8 @@ class Repository:
                     "ExpressionAttributeValues": values,
                 }
             try:
-                await client.update_item(
+                await self._update_stamp(
+                    client,
                     TableName=self.table_name,
                     Key={"PK": {"S": pk}, "SK": {"S": schema.sk_state()}},
                     ReturnValuesOnConditionCheckFailure="ALL_OLD",
@@ -10980,7 +11057,7 @@ class Repository:
             kwargs["UpdateExpression"] = "REMOVE #disabled, #byp"
 
         try:
-            await client.update_item(**kwargs)
+            await self._update_stamp(client, **kwargs)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
                 raise
@@ -11219,6 +11296,7 @@ class Repository:
                 # contended 429.
                 await self._update_item_retrying_conflict(
                     client,
+                    stamp=True,
                     **self._build_quota_count_freeze(
                         entity_id, resource, shard_id, new_count, quota_grants
                     ),
@@ -11311,14 +11389,15 @@ class Repository:
         if current <= created_count:
             return False
         try:
-            await client.update_item(
+            await self._update_stamp(
+                client,
                 **self._build_quota_count_freeze(
                     entity_id,
                     resource,
                     shard_id,
                     current,
                     [(name, created_count) for name in quota_names],
-                )
+                ),
             )
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
@@ -11722,7 +11801,8 @@ class Repository:
                 condition += " AND (attribute_not_exists(#pg) OR #pg <= :pg)"
         update = "SET " + ", ".join(sets) + ("" if parent_id is not None else " REMOVE #p")
         try:
-            await client.update_item(
+            await self._update_stamp(
+                client,
                 TableName=self.table_name,
                 Key={"PK": {"S": pk}, "SK": {"S": schema.sk_state()}},
                 UpdateExpression=update,
@@ -12111,7 +12191,7 @@ class Repository:
         if values:
             params["ExpressionAttributeValues"] = values
         try:
-            await client.update_item(**params)
+            await self._update_stamp(client, **params)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
                 raise
