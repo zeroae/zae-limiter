@@ -14961,8 +14961,8 @@ class TestSelfTrimmingRefunds:
         spend = await r1.speculative_consume("low", "r", {"q": 55}, shard_id=0)
         assert not spend.success
 
-    async def test_a_cascade_compensation_trims_the_child_too(self, two):
-        """`_compensate_child` hands the child's image through to the same credit."""
+    async def test_a_speculative_compensation_trims_itself(self, two):
+        """A fast-path refund is the same self-trimming credit, from its debit's image."""
         l1, _, now = two
         r1 = l1._repository
         async with l1.acquire("solo", "budget", {"q": 2}):
@@ -14982,7 +14982,7 @@ class TestSelfTrimmingRefunds:
             ExpressionAttributeValues={":full": {"N": "10000"}},
         )
 
-        await l1._compensate_child("solo", "budget", {"q": 5}, 0, result.buckets)
+        await l1._compensate_speculative("solo", "budget", {"q": 5}, 0, result.buckets)
 
         item = await self._raw(r1, "solo")
         assert item[tk]["N"] == "15000"
@@ -17586,3 +17586,20 @@ class TestAmountBounds:
             with pytest.raises(RateLimiterUnavailable, match="exact range"):
                 async with limiter.acquire("e1", "gpt-4", {"rpm": 1}, on_unavailable=mode) as lease:
                     assert not lease.degraded  # never reached
+
+    def test_an_overflow_is_found_beside_an_explicit_cause(self):
+        """An error raised ``from`` another while an overflow was being handled
+        keeps the overflow in ``__context__``. Following ``__cause__`` alone lost
+        it, and ALLOW admitted the request (#887)."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+        from zae_limiter.limiter import _overflow_in
+
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        try:
+            try:
+                raise overflow
+            except FillInstantOverflowError:
+                raise RuntimeError("cleanup failed") from ValueError("unrelated")
+        except RuntimeError as wrapped:
+            assert _overflow_in(wrapped) is overflow
+        assert _overflow_in(RuntimeError("no overflow anywhere")) is None

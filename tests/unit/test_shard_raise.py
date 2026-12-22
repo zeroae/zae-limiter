@@ -18,6 +18,7 @@ from tests.unit.test_fill_instant_fast_path import RESOURCE, T0, Clock
 from zae_limiter import (
     Limit,
     OnUnavailable,
+    PermissionDenied,
     RateLimiter,
     RateLimiterUnavailable,
     RateLimitExceeded,
@@ -877,15 +878,27 @@ async def two_shards(limiter, clock):
     return repo
 
 
+def _is_the_raise(kwargs: dict[str, Any]) -> bool:
+    """Whether a ``TransactWriteItems`` is a raise's: only it pins a marker's deadline."""
+    return any(
+        ":rxd" in item.get("Update", {}).get("ExpressionAttributeValues", {})
+        for item in kwargs["TransactItems"]
+    )
+
+
 async def _fail_the_transaction(repo, monkeypatch, error) -> list[dict[str, Any]]:
     """Make the raise's ``TransactWriteItems`` fail with ``error``; nothing lands.
 
-    Returns the list each refused call is appended to.
+    Any other transaction (a slow path's commit) is sent as it is. Returns the
+    list each refused call is appended to.
     """
     client = await repo._get_client()
+    real = client.transact_write_items
     refused: list[dict[str, Any]] = []
 
     async def fail(**kwargs):
+        if not _is_the_raise(kwargs):
+            return await real(**kwargs)
         refused.append(kwargs)
         raise error
 
@@ -912,6 +925,31 @@ async def _fail_the_marker_write(repo, monkeypatch, shard: int, error) -> list[d
 
     monkeypatch.setattr(client, "update_item", fail)
     return refused
+
+
+async def _before_soft_debits(repo, monkeypatch, entity_id: str, *steps) -> None:
+    """Run ``steps[n]`` just ahead of the n-th soft debit write to ``entity_id``'s shard 0.
+
+    A soft limit is debited after admission by a fill-instant write of its
+    own: the one that carries a stamp and none of the admission's guards.
+    Writes past the last step are sent as they are.
+    """
+    client = await repo._get_client()
+    real = client.update_item
+    target = _key(repo, entity_id, 0)
+    pending = list(steps)
+
+    async def update_item(**kwargs):
+        soft_debit = (
+            kwargs["Key"] == target
+            and ":zs0" in kwargs.get("ExpressionAttributeValues", {})
+            and "#disabled" not in kwargs.get("ExpressionAttributeNames", {})
+        )
+        if soft_debit and pending:
+            await pending.pop(0)()
+        return await real(**kwargs)
+
+    monkeypatch.setattr(client, "update_item", update_item)
 
 
 async def _assert_left_at_two_shards(repo) -> None:
@@ -1091,45 +1129,721 @@ class TestACancelledRaiseIsNotAlwaysALostRace:
         else:
             throttle = _cancelled("ThrottlingError", "None", "None")
             refused = await _fail_the_transaction(repo, monkeypatch, throttle)
-        admitted = 1
-        for _ in range(4):
-            await _drain_wcu(repo, "e1", clock.now)  # hot: every write tries to raise
-            try:
-                async with limiter.acquire(
-                    "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
-                ) as lease:
-                    assert not lease.degraded
-                    admitted += 400
-            except RateLimitExceeded:
-                pass
+        admitted = await _four_hot_requests(limiter, repo, clock, mode)
         assert len(refused) == 2  # each admitted request tried the raise and was throttled
         assert admitted == 801  # the third and fourth were rejected: 199 left of 1000
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [199_000]
         assert (await _item(repo, "e1", 0))["shard_count"] == {"N": "1"}
 
 
-class TestAFailedParentRaiseRefundsTheChild:
-    """A cascading child is debited before its parent's shard is raised (#865)."""
+def _denied(operation: str = "TransactWriteItems"):
+    """An IAM denial as DynamoDB reports it, for a single write or an item of a transaction."""
+    from botocore.exceptions import ClientError
 
-    async def test_the_child_gets_its_tokens_back(self, limiter, clock, monkeypatch) -> None:
+    # A transaction is denied for the action of one of its items.
+    action = "ConditionCheckItem" if operation == "TransactWriteItems" else operation
+    return ClientError(
+        {
+            "Error": {
+                "Code": "AccessDeniedException",
+                "Message": "User: arn:aws:sts::123456789012:assumed-role/app/x is not "
+                f"authorized to perform: dynamodb:{action} on resource: "
+                "arn:aws:dynamodb:us-east-1:123456789012:table/t",
+            }
+        },
+        operation,
+    )
+
+
+def _assert_failures_logged(caplog, *names: str, count: int = 1) -> None:
+    """One error per failed split, naming the resource and what failed, never the entity."""
+    records = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(records) == count
+    for record in records:
+        message = record.getMessage()
+        assert RESOURCE in message
+        for name in names:
+            assert name in message
+        for entity_id in ("e1", "org"):  # never the entity id: it is routinely an API key
+            assert entity_id not in message
+        assert record.exc_info is None  # a traceback would carry DynamoDB's own message
+
+
+def test_a_failure_is_logged_by_its_codes_alone() -> None:
+    """DynamoDB's own text can name the item, whose key holds the entity id."""
+    from botocore.exceptions import ClientError
+
+    from zae_limiter.limiter import _failure_codes
+
+    key = {"PK": {"S": "ns/BUCKET#e1#gpt-4#0"}, "SK": {"S": "#STATE"}}
+    cancelled = ClientError(
+        {
+            "Error": {
+                "Code": "TransactionCanceledException",
+                "Message": "Transaction cancelled for ns/BUCKET#e1#gpt-4#0 [None, ValidationError]",
+            },
+            "CancellationReasons": [
+                {"Code": "None"},
+                {"Code": "ValidationError", "Message": "item e1 is too large", "Item": key},
+                {"Code": ""},
+                {},
+            ],
+        },
+        "TransactWriteItems",
+    )
+    assert _failure_codes(cancelled) == "ClientError TransactionCanceledException [ValidationError]"
+    assert _failure_codes(ClientError({"Error": {}}, "UpdateItem")) == "ClientError Unknown"
+    assert _failure_codes(RuntimeError("e1 could not be reached")) == "RuntimeError"
+
+
+async def _four_hot_requests(limiter, repo, clock, mode) -> int:
+    """Four requests of 400 on ``e1``'s hot shard: tokens admitted, the 1 already spent included."""
+    admitted = 1
+    for _ in range(4):
+        await _drain_wcu(repo, "e1", clock.now)  # hot: every write tries to raise
+        try:
+            async with limiter.acquire(
+                "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
+            ) as lease:
+                assert not lease.degraded
+                admitted += 400
+        except RateLimitExceeded:
+            pass
+    return admitted
+
+
+async def _a_child_and_its_parent(limiter) -> Repository:
+    """A cascading child ``e1`` under ``org``, both buckets created and on the fast path."""
+    repo = limiter._repository
+    await repo.create_entity("org")
+    await repo.create_entity("e1", parent_id="org", cascade=True)
+    await repo.set_limits("org", [RPM], resource=RESOURCE)
+    await repo.set_limits("e1", [RPM], resource=RESOURCE)
+    for _ in range(2):  # the first creates both buckets; the second is on the fast path
+        await _spend_on(limiter, "e1", 0, rpm=1)
+    return repo
+
+
+class TestARaiseThatFailsForGoodStillLimits:
+    """A raise is an optimisation: its failure never decides the request (#868).
+
+    Since #860 a raise that fails for a reason that is neither a lost race nor
+    a throttle raises. Out of ``acquire()`` that read as an outage: ALLOW
+    admitted the request on a degraded lease, which debits nothing, for as long
+    as the failure lasted, and BLOCK refused a bucket that still works. The
+    limiter logs the failure as an error and the slow path decides the request
+    on the shard it has.
+    """
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize(
+        ("step", "names"),
+        [
+            ("marker", ("ClientError", "InternalServerError")),
+            ("transaction", ("TransactionCanceledException", "ValidationError")),
+            ("unexplained", ("TransactionCanceledException",)),
+        ],
+    )
+    async def test_the_slow_path_decides_the_request_on_its_shard(
+        self, limiter, clock, monkeypatch, caplog, mode, step, names
+    ) -> None:
+        from botocore.exceptions import ClientError
+
         repo = limiter._repository
-        await repo.create_entity("org")
-        await repo.create_entity("e1", parent_id="org", cascade=True)
-        await repo.set_limits("org", [RPM], resource=RESOURCE)
         await repo.set_limits("e1", [RPM], resource=RESOURCE)
-        for _ in range(2):  # the first creates both buckets; the second is on the fast path
-            await _spend_on(limiter, "e1", 0, rpm=1)
-        await _drain_wcu(repo, "org", clock.now)  # the parent is hot: its write tries to raise
-        refused = await _fail_the_transaction(repo, monkeypatch, _call_error("InternalServerError"))
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        if step == "marker":
+            broken = _call_error("InternalServerError", "UpdateItem")
+            refused = await _fail_the_marker_write(repo, monkeypatch, 0, broken)
+        elif step == "transaction":
+            refused = await _fail_the_transaction(
+                repo, monkeypatch, _cancelled("ValidationError", "None", "None")
+            )
+        else:
+            no_reason = ClientError(
+                {"Error": {"Code": "TransactionCanceledException"}}, "TransactWriteItems"
+            )
+            refused = await _fail_the_transaction(repo, monkeypatch, no_reason)
+        admitted = await _four_hot_requests(limiter, repo, clock, mode)
+        assert len(refused) == 2  # each admitted request tried the raise, and it failed
+        _assert_failures_logged(caplog, *names, count=2)
+        assert admitted == 801  # the third and fourth were rejected: 199 left of 1000
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [199_000]
+        item = await _item(repo, "e1", 0)
+        assert item["shard_count"] == {"N": "1"} and schema.BUCKET_FIELD_RAISE not in item
 
-        with pytest.raises(RateLimiterUnavailable, match="InternalServerError"):
-            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}):
+    async def test_a_cascading_child_is_still_held_to_its_parent(
+        self, limiter, clock, monkeypatch, caplog
+    ) -> None:
+        """#868's reproduction: a hot child with tokens to spare, a parent with none."""
+        repo = await _a_child_and_its_parent(limiter)
+        await _spend_on(limiter, "org", 0, rpm=998)  # the parent is spent
+        repo._rejection_cache.clear()  # or the parent's cached state rejects with no write
+        await _drain_wcu(repo, "e1", clock.now)  # the child is hot: its write tries to raise
+        refused = await _fail_the_transaction(
+            repo, monkeypatch, _cancelled("ValidationError", "None", "None")
+        )
+
+        with pytest.raises(RateLimitExceeded) as rejected:
+            async with limiter.acquire(
+                "e1", RESOURCE, consume={"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+            ):
+                pass
+
+        assert not rejected.value.contended
+        assert len(refused) == 1 and "BUCKET#e1#" in str(refused[0]["TransactItems"])
+        _assert_failures_logged(caplog, "ValidationError")
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [998_000]
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [0]
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_parents_failed_raise_leaves_the_request_to_its_slow_path(
+        self, limiter, clock, monkeypatch, caplog, mode
+    ) -> None:
+        """The other caller of the raise: a hot cascade parent, its child already debited."""
+        repo = await _a_child_and_its_parent(limiter)
+        await _drain_wcu(repo, "org", clock.now)  # the parent is hot: its write tries to raise
+        refused = await _fail_the_transaction(
+            repo, monkeypatch, _cancelled("ValidationError", "None", "None")
+        )
+
+        async with limiter.acquire(
+            "e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode
+        ) as lease:
+            assert not lease.degraded
+
+        assert len(refused) == 1 and "BUCKET#org#" in str(refused[0]["TransactItems"])
+        _assert_failures_logged(caplog, "ValidationError")
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [958_000]
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [958_000]
+
+    async def test_a_connection_failure_is_not_an_admission_either(
+        self, limiter, clock, monkeypatch, caplog
+    ) -> None:
+        """An error that is no ``ClientError`` leaves the markers to lapse: contended, not open."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        down = EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+        refused = await _fail_the_transaction(repo, monkeypatch, down)
+
+        with pytest.raises(RateLimitExceeded) as rejected:
+            async with limiter.acquire(
+                "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=OnUnavailable.ALLOW
+            ):
+                pass
+
+        assert rejected.value.contended  # the slow path met the raise's own live marker
+        assert len(refused) == 1
+        _assert_failures_logged(caplog, "EndpointConnectionError")
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
+
+
+class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
+    """Two failures are refused under every mode, out of a raise too (#751, #824).
+
+    Both can come out of one: IAM can deny a marker write or an item of the
+    transaction, and the planner re-expresses and splits fill instants, which
+    is where an overflow is computed. Neither heals, so neither is left to the
+    slow path: the catch that keeps a failed raise from deciding the request
+    (#868) lets them through.
+    """
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("step", ["marker", "transaction"])
+    async def test_an_access_denial_is_a_permission_error_under_every_mode(
+        self, limiter, clock, monkeypatch, mode, step
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        if step == "marker":
+            await _fail_the_marker_write(repo, monkeypatch, 0, _denied("UpdateItem"))
+        else:
+            await _fail_the_transaction(repo, monkeypatch, _denied())
+
+        with pytest.raises(PermissionDenied, match="not authorized to perform: dynamodb:"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode):
+                pass
+
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_an_overflow_is_unavailable_under_every_mode(
+        self, limiter, clock, monkeypatch, mode
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _drain_wcu(repo, "e1", clock.now)
+
+        def overflow(*args, **kwargs):
+            raise fi.FillInstantOverflowError("fill instant value 10**40 is outside the range")
+
+        monkeypatch.setattr(shard_raise, "plan_raise", overflow)
+
+        with pytest.raises(RateLimiterUnavailable, match="refused under every on_unavailable"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode):
+                pass
+
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("denied_shard", [0, 1])
+    @pytest.mark.parametrize("other", ["an error reply", "no reply"])
+    async def test_a_denial_is_not_hidden_behind_another_shards_failure(
+        self, limiter, two_shards, clock, monkeypatch, mode, denied_shard, other
+    ) -> None:
+        """Each shard's marker write fails on its own; the denial is the one raised (#887)."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        broken: Exception = _call_error("InternalServerError", "UpdateItem")
+        if other == "no reply":
+            broken = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 1 - denied_shard, broken)
+        await _fail_the_marker_write(repo, monkeypatch, denied_shard, _denied("UpdateItem"))
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("denied_shard", [0, 1])
+    async def test_a_wrapped_denial_is_not_hidden_behind_a_write_with_no_reply(
+        self, limiter, two_shards, clock, monkeypatch, mode, denied_shard
+    ) -> None:
+        """A client wrapper that raises its own error keeps the denial behind it."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        wrapped = RuntimeError("an instrumented client's own error")
+        wrapped.__cause__ = _denied("UpdateItem")
+        unreachable = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 1 - denied_shard, unreachable)
+        await _fail_the_marker_write(repo, monkeypatch, denied_shard, wrapped)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_wrapped_denial_survives_a_caller_that_is_handling_an_error(
+        self, limiter, two_shards, clock, monkeypatch, mode
+    ) -> None:
+        """The denial itself is raised, not the wrapper that only holds it as context.
+
+        A wrapper raised without ``from`` keeps the denial in ``__context__``,
+        and raising it again while another error is being handled replaces
+        that: the request then went to the slow path as if nothing was denied.
+        """
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        wrapped = RuntimeError("an instrumented client's own error")
+        wrapped.__context__ = _denied("UpdateItem")
+        await _fail_the_marker_write(repo, monkeypatch, 1, wrapped)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            try:
+                raise KeyError("nothing to do with the limiter")
+            except KeyError:
+                async with limiter.acquire(
+                    "e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode
+                ):
+                    pass
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("outer", ["InternalServerError", "ThrottlingException"])
+    async def test_a_reply_raised_from_a_denial_is_a_denial(
+        self, limiter, two_shards, clock, monkeypatch, mode, outer
+    ) -> None:
+        """What a reply was raised ``from`` counts, beside a write with no reply too."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        reply = _call_error(outer, "UpdateItem")
+        reply.__cause__ = _denied("UpdateItem")
+        unreachable = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 0, unreachable)
+        await _fail_the_marker_write(repo, monkeypatch, 1, reply)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
+
+    async def test_a_throttled_reply_is_no_denial_for_its_implicit_context(
+        self, two_shards, monkeypatch, caplog
+    ) -> None:
+        """A reply's ``__context__`` can be an error its caller was handling (#891).
+
+        Read as the write's own denial, a throttled marker write there would
+        refuse a request the bucket can still decide.
+        """
+        repo = two_shards
+        throttle = _call_error("ThrottlingException", "UpdateItem")
+        throttle.__context__ = _denied("GetItem")  # the caller's, not this write's
+        await _fail_the_marker_write(repo, monkeypatch, 1, throttle)
+
+        with caplog.at_level("WARNING", logger="zae_limiter.repository"):
+            assert await repo.raise_shards("e1", RESOURCE, 2) == 2
+        _assert_one_throttle_warning(caplog)
+        await _assert_left_at_two_shards(repo)
+
+    async def test_a_marker_write_with_no_reply_removes_the_markers_taken(
+        self, two_shards, monkeypatch
+    ) -> None:
+        """Raised from the gather it left the other shards marked until their deadline."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        unreachable = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 1, unreachable)
+
+        with pytest.raises(EndpointConnectionError):
+            await repo.raise_shards("e1", RESOURCE, 2)
+
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_denial_survives_a_marker_removal_that_cannot_connect(
+        self, limiter, two_shards, clock, monkeypatch, mode
+    ) -> None:
+        """Removing the markers set is best effort: its failure never replaces the denial (#887)."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        await _fail_the_marker_write(repo, monkeypatch, 1, _denied("UpdateItem"))
+        client = await repo._get_client()
+        real = client.update_item
+        removal = shard_raise.release_write(0)["UpdateExpression"]
+        removals: list[dict[str, Any]] = []
+
+        async def fail(**kwargs):
+            if kwargs.get("UpdateExpression") != removal:
+                return await real(**kwargs)
+            removals.append(kwargs)
+            raise EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+
+        monkeypatch.setattr(client, "update_item", fail)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
+        assert len(removals) == 1  # shard 0's marker, which lapses at its deadline
+
+
+class TestADoublingThatFailsForGoodStillLimits:
+    """A quota-only bucket is doubled, not raised, and its failure took the same way out (#885).
+
+    ``bump_shard_count`` raises whatever is neither a lost condition nor a
+    conflict, inside ``acquire()``: ALLOW admitted on a degraded lease and
+    BLOCK refused a bucket that still works.
+    """
+
+    @staticmethod
+    async def _a_hot_quota_bucket(limiter, clock, monkeypatch, error) -> list[dict[str, Any]]:
+        """One quota-only shard about to double; the doubling's write fails with ``error``."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpd=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        client = await repo._get_client()
+        real = client.update_item
+        refused: list[dict[str, Any]] = []
+
+        async def fail(**kwargs):
+            if kwargs.get("UpdateExpression") != "SET shard_count = :new":
+                return await real(**kwargs)
+            refused.append(kwargs)
+            raise error
+
+        monkeypatch.setattr(client, "update_item", fail)
+        return refused
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_the_slow_path_decides_the_request_on_its_shard(
+        self, limiter, clock, monkeypatch, caplog, mode
+    ) -> None:
+        broken = _call_error("InternalServerError", "UpdateItem")
+        refused = await self._a_hot_quota_bucket(limiter, clock, monkeypatch, broken)
+
+        async with limiter.acquire(
+            "e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode
+        ) as lease:
+            assert not lease.degraded
+
+        assert len(refused) == 1
+        _assert_failures_logged(caplog, "InternalServerError")
+        item = await _item(limiter._repository, "e1", 0)
+        assert item["shard_count"] == {"N": "1"}
+        assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "99000"}
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_throttled_doubling_is_a_warning_not_an_error(
+        self, limiter, clock, monkeypatch, caplog, mode
+    ) -> None:
+        """A throttle clears: the count is kept and logged as a throttled raise is (#860)."""
+        throttle = _call_error("ThrottlingException", "UpdateItem")
+        refused = await self._a_hot_quota_bucket(limiter, clock, monkeypatch, throttle)
+
+        async with limiter.acquire(
+            "e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode
+        ) as lease:
+            assert not lease.degraded
+
+        assert len(refused) == 1
+        _assert_one_throttle_warning(caplog)
+        item = await _item(limiter._repository, "e1", 0)
+        assert item["shard_count"] == {"N": "1"}
+        assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "99000"}
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_an_access_denial_is_a_permission_error_under_every_mode(
+        self, limiter, clock, monkeypatch, mode
+    ) -> None:
+        refused = await self._a_hot_quota_bucket(limiter, clock, monkeypatch, _denied("UpdateItem"))
+
+        with pytest.raises(PermissionDenied, match="not authorized to perform: dynamodb:"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode):
+                pass
+
+        assert len(refused) == 1
+        item = await _item(limiter._repository, "e1", 0)
+        assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "499000"}
+
+
+class TestAFailedParentRaiseRefundsTheChild:
+    """A cascading child is debited before its parent's shard is raised (#865).
+
+    Since #868 only a failure ``acquire()`` refuses under every mode still
+    propagates out of the raise, so that is what the refund is pinned on.
+    """
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_the_child_gets_its_tokens_back(self, limiter, clock, monkeypatch, mode) -> None:
+        repo = await _a_child_and_its_parent(limiter)
+        await _drain_wcu(repo, "org", clock.now)  # the parent is hot: its write tries to raise
+        refused = await _fail_the_transaction(repo, monkeypatch, _denied())
+
+        with pytest.raises(PermissionDenied):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
                 pass
 
         assert len(refused) == 1  # the parent's raise, after the child's write had landed
         assert "BUCKET#org#" in str(refused[0]["TransactItems"])
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [998_000]
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [998_000]
+
+
+class TestAnOverrideReachesTheCascadeParent:
+    """A ``limits=`` override plans the parent too, whatever path the parent takes (#886).
+
+    The parent-only slow path resolves the parent's stored config. A request
+    carrying an override that got there (a hot parent whose raise was throttled
+    or failed) was admitted with the parent not debited for a limit only the
+    override declares, or refused with a ``ValidationError`` when the parent has
+    no stored config at all.
+    """
+
+    async def _a_hot_parent_under_an_override(self, limiter, clock, stored: bool) -> Repository:
+        """``e1`` cascades to a hot ``org``; only ``limits=[RPM]`` declares ``rpm``."""
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        if stored:  # config that never names the override's limit
+            await repo.set_limits("org", [TPM], resource=RESOURCE)
+            await repo.set_limits("e1", [TPM], resource=RESOURCE)
+            async with limiter.acquire("e1", RESOURCE, consume={"tpm": 1}):
+                pass
+        for _ in range(3):  # the override's limit lands on both items; then the fast path
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}, limits=[RPM]):
+                pass
+        await _drain_wcu(repo, "org", clock.now)  # the parent is hot: its write tries to raise
+        return repo
+
+    @pytest.mark.parametrize("code", ["ThrottlingError", "ValidationError"])
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_the_parent_is_debited_for_the_overrides_limit(
+        self, limiter, clock, monkeypatch, code, stored
+    ) -> None:
+        repo = await self._a_hot_parent_under_an_override(limiter, clock, stored)
+        refused = await _fail_the_transaction(repo, monkeypatch, _cancelled(code, "None", "None"))
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, limits=[RPM]) as lease:
+            assert not lease.degraded
+
+        assert len(refused) == 1 and "BUCKET#org#" in str(refused[0]["TransactItems"])
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
+
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_it_reaches_the_parent_when_the_slow_commit_loses_its_race(
+        self, limiter, clock, monkeypatch, stored
+    ) -> None:
+        """The redo of a lost slow-path commit is the fast path again (ADR-155)."""
+        repo = await self._a_hot_parent_under_an_override(limiter, clock, stored)
+        client = await repo._get_client()
+        real = client.transact_write_items
+        commits: list[dict[str, Any]] = []
+
+        async def lose_the_first_commit(**kwargs):
+            if _is_the_raise(kwargs):
+                raise _cancelled("ThrottlingError", "None", "None")
+            commits.append(kwargs)
+            if len(commits) == 1:  # another writer moved an item since the read
+                raise _cancelled(*["ConditionalCheckFailed"] * len(kwargs["TransactItems"]))
+            return await real(**kwargs)
+
+        monkeypatch.setattr(client, "transact_write_items", lose_the_first_commit)
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, limits=[RPM]) as lease:
+            assert not lease.degraded
+
+        assert commits  # the slow path was taken, and its first commit lost
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
+
+    async def _a_soft_child_under_a_hard_parent(self, limiter, *limits: Limit) -> Repository:
+        """Config makes ``limits`` soft on ``e1``; an override then declares them hard."""
+        from dataclasses import replace
+
+        limits = limits or (RPM,)
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        await repo.set_limits("org", list(limits), resource=RESOURCE)
+        await repo.set_limits("e1", [replace(x, soft=True) for x in limits], resource=RESOURCE)
+        for _ in range(3):  # both buckets exist, the child's stamped soft; then the fast path
+            async with limiter.acquire("e1", RESOURCE, consume={x.name: 1 for x in limits}):
+                pass
+        return repo
+
+    async def test_a_soft_stamped_child_is_debited_once(self, limiter, clock, monkeypatch) -> None:
+        """The child's fast-path debit goes back whole before the slow path debits it again.
+
+        A soft limit is debited after admission, and a refund used to leave
+        that debit: only its reporting was at stake. An override that declares
+        the limit hard enforces the balance, so the debit left there was a
+        second charge for one request.
+        """
+        repo = await self._a_soft_child_under_a_hard_parent(limiter)
+        await _drain_wcu(repo, "org", clock.now)
+        await _fail_the_transaction(repo, monkeypatch, _cancelled("ThrottlingError", "None"))
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, limits=[RPM]) as lease:
+            assert not lease.degraded
+
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
+
+    async def test_a_rejection_debits_nothing_on_a_soft_stamped_child(self, limiter, clock) -> None:
+        """Write-on-enter: what a rejected request asked for is never left debited."""
+        repo = await self._a_soft_child_under_a_hard_parent(limiter)
+        async with limiter.acquire("org", RESOURCE, consume={"rpm": 500}):
+            pass  # the parent cannot fit the request below, the child can
+
+        with pytest.raises(RateLimitExceeded):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}, limits=[RPM]):
+                pass
+
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [497_000]
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
+
+    async def test_a_soft_debit_that_never_landed_is_not_returned(
+        self, limiter, clock, monkeypatch, caplog
+    ) -> None:
+        """Nothing of it goes back: returned, it would mint the request's tokens.
+
+        Nor its ``tc``, which the debit never counted, nor a ``tk`` credit,
+        which wrote a balance beside the fill instant and ``vu = 0``.
+        """
+        repo = await self._a_soft_child_under_a_hard_parent(limiter)
+        async with limiter.acquire("org", RESOURCE, consume={"rpm": 500}):
+            pass
+        before = await _item(repo, "e1", 0)
+
+        async def no_reply() -> None:
+            raise _call_error("InternalServerError", "UpdateItem")
+
+        await _before_soft_debits(repo, monkeypatch, "e1", no_reply)
+        with pytest.raises(RateLimitExceeded):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}, limits=[RPM]):
+                pass
+
+        assert "soft debit failed" in caplog.text
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
+        after = await _item(repo, "e1", 0)
+        assert after is not None and before is not None
+        for attr in (
+            bucket_attr("rpm", BUCKET_FIELD_TC),
+            bucket_attr("rpm", schema.BUCKET_FIELD_TK),
+            schema.BUCKET_FIELD_VU,
+        ):
+            assert after.get(attr) == before.get(attr), attr
+
+    async def test_a_soft_debit_that_landed_in_part_returns_only_that_part(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """The debit skips a limit the item no longer holds (#839) and debits the rest.
+
+        The item got ``rpm`` back before the write that debited ``tpm`` alone,
+        so that write's image holds both: the image cannot say which limits
+        were debited. Returned for both, ``rpm`` went from 997 to 1000.
+        """
+        repo = await self._a_soft_child_under_a_hard_parent(limiter, RPM, TPM)
+        async with limiter.acquire("org", RESOURCE, consume={"rpm": 500}):
+            pass
+        client = await repo._get_client()
+        before = await _item(repo, "e1", 0)
+        assert before is not None
+        rpm_fi = bucket_attr("rpm", BUCKET_FIELD_FI)
+        ran: list[str] = []
+
+        async def lose_rpm() -> None:  # another writer removes the limit...
+            ran.append("lost")
+            await client.update_item(
+                TableName=repo.table_name,
+                Key=_key(repo, "e1", 0),
+                UpdateExpression="REMOVE #f",
+                ExpressionAttributeNames={"#f": rpm_fi},
+            )
+
+        async def restore_rpm() -> None:  # ...and it is back before `tpm` is debited alone
+            ran.append("restored")
+            await client.update_item(
+                TableName=repo.table_name,
+                Key=_key(repo, "e1", 0),
+                UpdateExpression="SET #f = :f",
+                ExpressionAttributeNames={"#f": rpm_fi},
+                ExpressionAttributeValues={":f": before[rpm_fi]},
+            )
+
+        await _before_soft_debits(repo, monkeypatch, "e1", lose_rpm, restore_rpm)
+        with pytest.raises(RateLimitExceeded):
+            async with limiter.acquire(
+                "e1", RESOURCE, consume={"rpm": 600, "tpm": 40}, limits=[RPM, TPM]
+            ):
+                pass
+
+        assert ran == ["lost", "restored"]
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [997_000]
+        assert await _balances(repo, "e1", "tpm", 1, clock.now) == [99_997_000]
+        after = await _item(repo, "e1", 0)
+        assert after is not None
+        for name in ("rpm", "tpm"):
+            assert (
+                after[bucket_attr(name, BUCKET_FIELD_TC)]
+                == before[bucket_attr(name, BUCKET_FIELD_TC)]
+            ), name
+            assert bucket_attr(name, schema.BUCKET_FIELD_TK) not in after, name
 
 
 class TestTheAggregatorRaise:

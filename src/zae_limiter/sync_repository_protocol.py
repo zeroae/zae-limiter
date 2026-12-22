@@ -120,6 +120,13 @@ class SpeculativeResult:
         stale: On an ``UNDECIDED`` failure, the shard is a sibling of another
             bucket generation than shard 0's (ADR-157, #858): nothing was
             written, and its image says nothing about this bucket.
+        soft_debits_lost: On success, the request's soft fill instants whose
+            debit, sent after admission (ADR-154), is not known to have
+            landed: it gave up or failed (``buckets`` is then the image before
+            it), or it skipped a limit the item no longer held (#839). A
+            refund must leave these limits out: it would return a debit that
+            was never made. Empty when every debit landed, and for a backend
+            that debits every limit in its admission write.
     """
 
     success: bool
@@ -137,6 +144,7 @@ class SpeculativeResult:
     sgen: int | None = None
     debited_parent_id: str | None = None
     stale: bool = False
+    soft_debits_lost: frozenset[str] = frozenset()
 
     @property
     def stamp_is_policy(self) -> bool:
@@ -1065,7 +1073,14 @@ class SyncRepositoryProtocol(Protocol):
             current_count: Expected current shard_count
 
         Returns:
-            The new shard_count, or current_count if another client already doubled.
+            The new shard_count; the winner's count if another client already
+            doubled; or the count already known (current_count, or a larger
+            one the backend learned since) when nothing was doubled: the cap,
+            a write that stayed contended, or a throttle, which is not raised
+            (the caller is inside ``acquire()``, where it would read as an
+            outage, #885). Any other failure is raised; ``acquire()`` logs it
+            and decides the request on the shard it has, except an IAM
+            denial, which it raises as ``PermissionDenied`` (#751).
         """
         ...
 

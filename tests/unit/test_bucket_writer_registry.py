@@ -64,7 +64,7 @@ REPOSITORY = {
     "build_fill_write": (True, False),
     # ADR-155 (#820): the debit pair (positive adjustments, soft limits) and
     # the pinned re-expression a boundary since `xi` needs first.
-    "debit_fill_instants": (False, False),
+    "_debit_fill_pair": (False, False),
     "_reexpress_item": (False, False),
     "build_fill_return": (False, False),  # the exact return of a fill instant (ADR-155)
     "return_fill_instants": (False, False),
@@ -290,7 +290,7 @@ RAISE_MARKER = {
     "_speculative_consume_once": True,
     "_speculative_consume_fill": "build_fill_write",
     "build_fill_write": True,
-    "debit_fill_instants": "build_fill_write",
+    "_debit_fill_pair": "build_fill_write",
     "_reexpress_item": True,
     "build_fill_return": True,
     "return_fill_instants": "build_fill_return",

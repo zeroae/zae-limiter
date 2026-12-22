@@ -233,6 +233,47 @@ def _cancellation_reasons(error: ClientError) -> set[str]:
     return {code for code in codes if code and code != "None"}
 
 
+#: The DynamoDB error code for a call IAM refused (#751).
+_ACCESS_DENIED = "AccessDeniedException"
+
+
+def _error_chain(error: BaseException, *, context: bool = True) -> Iterator[BaseException]:
+    """``error`` and every error behind it, each once.
+
+    Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
+    another while a third was being handled keeps that third in
+    ``__context__`` only. Each link once, so a cycle ends. With
+    ``context=False`` only what each error was raised ``from`` is followed.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException] = [error]
+    while pending:
+        link = pending.pop()
+        if id(link) in seen:
+            continue
+        seen.add(id(link))
+        yield link
+        behind = (link.__cause__, link.__context__) if context else (link.__cause__,)
+        pending.extend(e for e in behind if e is not None)
+
+
+def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientError | None:
+    """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
+
+    The denial may arrive wrapped: a ``RateLimiterUnavailable`` raised from
+    it, or an error raised while handling it. DynamoDB reports a denied
+    single-item write and a denied item inside ``TransactWriteItems`` the same
+    way, as this code, never as ``TransactionCanceledException``.
+    """
+    for link in _error_chain(exc, context=context):
+        if (
+            isinstance(link, ClientError)
+            and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
+        ):
+            return link
+    return None
+
+
 def _is_lost_race(error: ClientError) -> bool:
     """Whether a failed write lost to another writer, and to nothing else.
 
@@ -257,6 +298,35 @@ def _is_throttled(error: ClientError) -> bool:
         return True
     reasons = _cancellation_reasons(error)
     return bool(reasons & _THROTTLE_REASONS) and reasons <= _THROTTLE_REASONS | _LOST_RACE_REASONS
+
+
+def _marker_denial(error: Exception) -> ClientError | None:
+    """The IAM denial behind a failed marker write, if any (#751, #887).
+
+    DynamoDB's own reply, or one behind another error: a client wrapper's own
+    error is searched whole, a reply only through what it was raised ``from``.
+    A reply's implicit context can be an error the caller of ``acquire()``
+    was handling (#891), and a throttled marker write there is no denial.
+    So a reply of another code that holds a denial only as its implicit
+    context is classified by its own code: telling that denial from the
+    caller's needs to know where it was raised (#891).
+    """
+    return _access_denied_in(error, context=not isinstance(error, ClientError))
+
+
+def _marker_failure_rank(error: Exception) -> int:
+    """Which failed marker write stands for all of a raise's: the lowest rank.
+
+    An IAM denial first (`_marker_denial`), since ``acquire()`` refuses one
+    under every mode. Then a write that got no reply, then an error reply
+    that is not a throttle. A throttle stands only when every failed marker
+    write was one.
+    """
+    if _marker_denial(error) is not None:
+        return 0
+    if not isinstance(error, ClientError):
+        return 1
+    return 3 if _is_throttled(error) else 2
 
 
 # A single-item bucket write is never sent twice when its outcome is unknown
@@ -406,7 +476,8 @@ _WRITE_BUDGET: ContextVar["fill_instant.WriteBudget | None"] = ContextVar(
 )
 
 # How many writes a soft limit's debit after admission may take before it is
-# given up (ADR-154): it never rejects, so losing it loses only the reporting.
+# given up (ADR-154): it never rejects, so losing it loses only the reporting
+# (and, under an override that declares the limit hard, that one debit: #871).
 _SOFT_DEBIT_ATTEMPTS = 4
 
 # How many writes one shard's parameter sync may take when a fill instant on it
@@ -6672,13 +6743,17 @@ class Repository:
             self._learn_bypass(bypass_key, new_item, now_ms)
             for name, write in writes.items():
                 self._fill_images.observe(fill_key, name, write.side is fill_instant.Side.NOT_FULL)
+            after_soft, soft_debited = new_states, frozenset[str]()
             if soft:
-                new_states = await self._debit_soft_fill(
-                    entity_id, resource, shard_id, soft, new_item, new_states
-                )
-            return self._image_result(
-                new_item, new_states, shard_id, success=True, bypassed=bypassed
+                landed = await self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
+                if landed is not None:
+                    after_soft, soft_debited = landed
+            result = self._image_result(
+                new_item, after_soft, shard_id, success=True, bypassed=bypassed
             )
+            # Said, so that a refund never returns a debit that was not made.
+            result.soft_debits_lost = frozenset(soft) - soft_debited
+            return result
 
     async def _debit_soft_fill(
         self,
@@ -6687,32 +6762,40 @@ class Repository:
         shard_id: int,
         soft: dict[str, int],
         item: dict[str, Any],
-        states: list[BucketState],
-    ) -> list[BucketState]:
+    ) -> tuple[list[BucketState], frozenset[str]] | None:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
-        By :meth:`debit_fill_instants`. It never rejects; given up after
-        :data:`_SOFT_DEBIT_ATTEMPTS` failed writes, it loses only the
-        reporting (``tc`` and the overdraw). Returns the states of the last
-        image.
+        By ADR-155's debit pair (:meth:`debit_fill_instants`). It never
+        rejects; given up after :data:`_SOFT_DEBIT_ATTEMPTS` attempts, or at
+        once on an error out of the pair, it loses the reporting (``tc`` and
+        the overdraw) and, for a request whose ``limits=`` override declares
+        the limit hard, that request's debit (#871). Returns the states of
+        the image the debit landed on and the limits it debited, or None
+        when it is not known to have landed: given up, or failed, which
+        includes a write whose reply was lost and that may have landed.
         """
         try:
-            landed = await self.debit_fill_instants(
-                entity_id, resource, shard_id, soft, item=item, attempts=_SOFT_DEBIT_ATTEMPTS
+            landed = await self._debit_fill_pair(
+                entity_id,
+                resource,
+                shard_id,
+                soft,
+                item=item,
+                attempts=_SOFT_DEBIT_ATTEMPTS,
+                generation=None,
             )
         except Exception:
             # The entity id is routinely an API key; never log it.
             logger.warning(
                 "soft debit failed for resource=%s shard=%d", resource, shard_id, exc_info=True
             )
-            return states
+            return None
         if landed is None:
             logger.warning(
-                "soft debit given up for resource=%s shard=%d: only its reporting is lost",
+                "soft debit given up for resource=%s shard=%d: its reporting is lost",
                 resource,
                 shard_id,
             )
-            return states
         return landed
 
     async def debit_fill_instants(
@@ -6763,6 +6846,35 @@ class Repository:
         collapsed shard from one that was swept or replaced; without it the
         generation of the first image is used, and a shard already gone with
         no image is skipped as above.
+        """
+        landed = await self._debit_fill_pair(
+            entity_id,
+            resource,
+            shard_id,
+            debits,
+            item=item,
+            attempts=attempts,
+            generation=generation,
+        )
+        return None if landed is None else landed[0]
+
+    async def _debit_fill_pair(
+        self,
+        entity_id: str,
+        resource: str,
+        shard_id: int,
+        debits: dict[str, int],
+        *,
+        item: dict[str, Any] | None,
+        attempts: int | None,
+        generation: int | None,
+    ) -> tuple[list[BucketState], frozenset[str]] | None:
+        """:meth:`debit_fill_instants`, saying also which limits it debited.
+
+        The second value names the limits the write that landed debited:
+        ``debits`` less those skipped because the item no longer held them. The
+        image cannot say it, since a limit skipped on one attempt can be back
+        on the item by the one that lands.
         """
         client = await self._get_client()
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
@@ -6879,7 +6991,7 @@ class Repository:
             new_item = response["Attributes"]
             self._fill_images.store(fill_key, new_item)
             self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
-            return self._deserialize_composite_bucket(new_item)
+            return self._deserialize_composite_bucket(new_item), frozenset(debits)
         if fresh:
             # The last write may have found the item gone or a limit removed.
             debits = self._skip_gone_fill_debits(
@@ -7664,7 +7776,17 @@ class Repository:
             doubled (ConditionalCheckFailedException) — the winner's count
             read from the failed write's ALL_OLD image, so the loser draws
             from the new shard range instead of caching its stale count and
-            landing back on the exhausted shard (issue #439).
+            landing back on the exhausted shard (issue #439). The count this
+            process already knows (``current_count``, or a larger one learned
+            since) when the write is throttled or still conflicts after its
+            retries: nothing was doubled, and a warning is logged for a
+            throttle (#885).
+
+        Raises:
+            ClientError: Any other failure of the write. Inside ``acquire()``
+                the limiter logs it and decides the request on the shard it
+                has (#885), except an IAM denial, which ``acquire()`` raises
+                as ``PermissionDenied`` under every mode (#751).
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -7750,6 +7872,17 @@ class Repository:
                 # path stays on the shard it has; the next wcu exhaustion
                 # doubles.
                 effective_count = current_count
+            elif _is_throttled(e):
+                # Not a race, but it clears, and the bucket still works: keep
+                # the count, as a throttled raise does (#860). The doubling
+                # runs inside acquire(), which decides the request on the
+                # shard it has. Never the entity id: it is routinely an API key.
+                logger.warning(
+                    "shard doubling for resource=%s throttled; left at %d",
+                    resource,
+                    current_count,
+                )
+                effective_count = current_count
             else:
                 raise
 
@@ -7822,9 +7955,19 @@ class Repository:
                 other reason, once this raise's markers were removed (#860).
                 That includes a cancellation with a ``ValidationError`` or
                 ``ItemCollectionSizeLimitExceeded`` reason, and one that gives
-                no reason. An error that is not a ``ClientError`` (a
-                connection failure) propagates as it is, and the markers
-                already set lapse at their deadline.
+                no reason. An IAM denial of a marker write on any shard is
+                the one raised, whatever the others failed with (#887): the
+                denial itself, also when it was behind a client wrapper's
+                own error or a reply raised ``from`` it. A reply of another
+                code holding a denial only as implicit context is classified
+                by its own code (#891).
+            Exception: A marker write got no reply at all (a connection
+                failure, not a ``ClientError``) and none was denied: raised
+                as it is once the markers the other shards took were
+                removed; its own marker, if it landed, lapses at its
+                deadline. The same failure on the transaction, or an error
+                out of the planner, propagates with the markers still set
+                (#889).
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -7851,7 +7994,7 @@ class Repository:
                 "SK": {"S": schema.sk_state()},
             }
 
-        failed: list[ClientError] = []
+        failed: list[Exception] = []
 
         async def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
             """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
@@ -7882,6 +8025,12 @@ class Repository:
                 # the markers the other shards did take still set (#860).
                 failed.append(e)
                 return shard, None, -1
+            except Exception as e:
+                # No reply at all (a connection error). Kept for the same
+                # reason, and so that it cannot end the gather ahead of an IAM
+                # denial on another shard (#887).
+                failed.append(e)
+                return shard, None, -1
             image = cast(dict[str, Any], response.get("Attributes") or {})
             return shard, image, shard_raise.stored_count(image)
 
@@ -7893,8 +8042,11 @@ class Repository:
                     await self._update_stamp(
                         client, TableName=self.table_name, Key=key(shard), **undo
                     )
-                except ClientError:
-                    pass  # gone already, or lapses at its deadline
+                except Exception:
+                    # Gone already, or lapses at its deadline. Best effort for
+                    # any failure: raised from here it would replace the error
+                    # the raise is giving up on, an IAM denial included (#887).
+                    pass
 
             await asyncio.gather(*[one(shard) for shard in stamped])
 
@@ -7927,8 +8079,16 @@ class Repository:
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
 
         if failed:
-            # A throttle is kept only when every failed marker write was one.
-            return await give_up(next((e for e in failed if not _is_throttled(e)), failed[0]))
+            # One error stands for them all (`_marker_failure_rank`).
+            standing = min(failed, key=_marker_failure_rank)
+            # The denial itself, not an error that only holds it as context:
+            # raised again while another error is handled, that context is
+            # replaced and the denial lost.
+            standing = _marker_denial(standing) or standing
+            if isinstance(standing, ClientError):
+                return await give_up(standing)
+            await release(stamped)  # no reply: nothing to classify
+            raise standing
         if any(count < 0 for _shard, _image, count in results) or seen > current_count:
             await release(stamped)
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
