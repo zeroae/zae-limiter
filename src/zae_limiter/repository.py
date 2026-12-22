@@ -7769,6 +7769,7 @@ class Repository:
             }
 
         failed: list[ClientError] = []
+        unanswered: list[Exception] = []
 
         async def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
             """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
@@ -7798,6 +7799,12 @@ class Repository:
                 # Kept, not raised: raised here it would end the gather with
                 # the markers the other shards did take still set (#860).
                 failed.append(e)
+                return shard, None, -1
+            except Exception as e:
+                # No reply at all (a connection error). Kept for the same
+                # reason, and so that it cannot end the gather ahead of an IAM
+                # denial on another shard (#887).
+                unanswered.append(e)
                 return shard, None, -1
             image = cast(dict[str, Any], response.get("Attributes") or {})
             return shard, image, shard_raise.stored_count(image)
@@ -7846,12 +7853,15 @@ class Repository:
                 raise error
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
 
+        # One error stands for them all: an IAM denial first, which acquire()
+        # refuses under every mode (#751, #887), then a write that got no
+        # reply, then any that is not a throttle. A throttle is kept only when
+        # every failed marker write was one.
+        failed.sort(key=lambda e: (not _is_access_denied(e), _is_throttled(e)))
+        if unanswered and not (failed and _is_access_denied(failed[0])):
+            await release(stamped)
+            raise unanswered[0]
         if failed:
-            # One error stands for them all: an IAM denial first, which
-            # acquire() refuses under every mode (#751, #887), then any that is
-            # not a throttle. A throttle is kept only when every failed marker
-            # write was one.
-            failed.sort(key=lambda e: (not _is_access_denied(e), _is_throttled(e)))
             return await give_up(failed[0])
         if any(count < 0 for _shard, _image, count in results) or seen > current_count:
             await release(stamped)

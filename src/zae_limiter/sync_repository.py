@@ -6603,6 +6603,7 @@ class SyncRepository:
             }
 
         failed: list[ClientError] = []
+        unanswered: list[Exception] = []
 
         def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
             """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
@@ -6628,6 +6629,9 @@ class SyncRepository:
                 if _is_item_transaction_conflict(e):
                     return (shard, None, -1)
                 failed.append(e)
+                return (shard, None, -1)
+            except Exception as e:
+                unanswered.append(e)
                 return (shard, None, -1)
             image = cast(dict[str, Any], response.get("Attributes") or {})
             return (shard, image, shard_raise.stored_count(image))
@@ -6661,8 +6665,11 @@ class SyncRepository:
                 raise error
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
 
+        failed.sort(key=lambda e: (not _is_access_denied(e), _is_throttled(e)))
+        if unanswered and (not (failed and _is_access_denied(failed[0]))):
+            release(stamped)
+            raise unanswered[0]
         if failed:
-            failed.sort(key=lambda e: (not _is_access_denied(e), _is_throttled(e)))
             return give_up(failed[0])
         if any((count < 0 for _shard, _image, count in results)) or seen > current_count:
             release(stamped)

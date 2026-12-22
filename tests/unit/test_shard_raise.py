@@ -1369,19 +1369,39 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
 
     @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
     @pytest.mark.parametrize("denied_shard", [0, 1])
+    @pytest.mark.parametrize("other", ["an error reply", "no reply"])
     async def test_a_denial_is_not_hidden_behind_another_shards_failure(
-        self, limiter, two_shards, clock, monkeypatch, mode, denied_shard
+        self, limiter, two_shards, clock, monkeypatch, mode, denied_shard, other
     ) -> None:
         """Each shard's marker write fails on its own; the denial is the one raised (#887)."""
+        from botocore.exceptions import EndpointConnectionError
+
         repo = two_shards
         await _drain_wcu(repo, "e1", clock.now)
-        broken = _call_error("InternalServerError", "UpdateItem")
+        broken: Exception = _call_error("InternalServerError", "UpdateItem")
+        if other == "no reply":
+            broken = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
         await _fail_the_marker_write(repo, monkeypatch, 1 - denied_shard, broken)
         await _fail_the_marker_write(repo, monkeypatch, denied_shard, _denied("UpdateItem"))
 
         with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
                 pass
+
+    async def test_a_marker_write_with_no_reply_removes_the_markers_taken(
+        self, two_shards, monkeypatch
+    ) -> None:
+        """Raised from the gather it left the other shards marked until their deadline."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        unreachable = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 1, unreachable)
+
+        with pytest.raises(EndpointConnectionError):
+            await repo.raise_shards("e1", RESOURCE, 2)
+
+        await _assert_left_at_two_shards(repo)
 
     @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
     async def test_a_denial_survives_a_marker_removal_that_cannot_connect(
