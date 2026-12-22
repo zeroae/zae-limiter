@@ -329,6 +329,10 @@ def _refusal_in(error: BaseException) -> Exception | None:
     An IAM denial (#751) or a fill-instant overflow (#824): neither heals, so
     neither is ever a lost race, a throttle or an outage, whatever error it
     sits behind (#887, #891).
+
+    A caller that finds one raises it, not the error holding it: raised again
+    while another error is handled, an error that holds the refusal only as
+    its context has that context replaced, and the refusal is lost.
     """
     return _access_denied_in(error) or _overflow_in(error)
 

@@ -384,6 +384,10 @@ def _refusal_in(error: BaseException) -> Exception | None:
     An IAM denial (#751) or a fill-instant overflow (#824): neither heals, so
     neither is ever a lost race, a throttle or an outage, whatever error it
     sits behind (#887, #891).
+
+    A caller that finds one raises it, not the error holding it: raised again
+    while another error is handled, an error that holds the refusal only as
+    its context has that context replaced, and the refusal is lost.
     """
     return _access_denied_in(error) or _overflow_in(error)
 
@@ -8263,12 +8267,7 @@ class Repository:
                 won = False
                 refusal = _refusal_in(e)
                 if refusal is not None:
-                    # An IAM denial or an overflow is never a lost race or a
-                    # throttle, whatever reply it sits behind (#891): acquire()
-                    # refuses both under every mode (#751, #824). Itself, not
-                    # the reply holding it: raised again while another error
-                    # is handled, a context is replaced and the refusal lost.
-                    raise refusal
+                    raise refusal  # never a lost race or a throttle (`_refusal_in`)
                 if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                     # Another client already doubled: adopt the winner's count —
                     # but never a lower one. Shard 0 can lag its siblings (a TTL
@@ -8500,11 +8499,7 @@ class Repository:
                 await release(stamped)
                 refusal = _refusal_in(error)
                 if refusal is not None:
-                    # Never a throttle or a lost race, whatever reply it sits
-                    # behind (#891). The denial or overflow itself, not an error
-                    # that only holds it as context: raised again while another
-                    # error is handled, that context is replaced and it is lost.
-                    raise refusal
+                    raise refusal  # never a throttle or a lost race (`_refusal_in`)
                 # Never the entity id in either message: it is routinely an API key.
                 if _is_throttled(error):
                     # Not a race, but it clears, and the bucket still works. The
@@ -8533,9 +8528,6 @@ class Repository:
                 if isinstance(standing, ClientError):
                     return await give_up(standing)
                 await release(stamped)  # no reply: nothing to classify
-                # The denial or overflow itself, not an error that only holds
-                # it as context: raised again while another error is handled,
-                # that context is replaced and it is lost.
                 raise _refusal_in(standing) or standing
             if any(count < 0 for _shard, _image, count in results) or seen > current_count:
                 await release(stamped)
