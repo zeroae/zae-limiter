@@ -208,9 +208,9 @@ def _failure_codes(error: BaseException) -> str:
         return type(error).__name__
     code = error.response.get("Error", {}).get("Code") or "Unknown"
     reasons = {
-        str(reason.get("Code"))
+        str(reason["Code"])
         for reason in error.response.get("CancellationReasons") or []
-        if reason.get("Code") not in (None, "None")
+        if reason.get("Code") and reason["Code"] != "None"
     }
     return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
 
@@ -1960,7 +1960,7 @@ class RateLimiter:
                 raise
             # Never the entity id: it is routinely an API key.
             logger.error(
-                "shard raise for resource=%s failed (%s); "
+                "shard split for resource=%s failed (%s); "
                 "the request is decided on the shard it has",
                 resource,
                 _failure_codes(error),

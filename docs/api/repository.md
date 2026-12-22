@@ -267,9 +267,11 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     raised once the markers are removed (#860). The limiter logs it as an
     error, with the resource and never the entity id, and lets the slow path
     decide the request on the shard it has (#868); it does the same when
-    `bump_shard_count` raises. Only an IAM denial or a fill-instant overflow
-    still reaches `acquire()`, which refuses both under every
-    `on_unavailable` mode. The removal is best effort: a marker that cannot be
+    `bump_shard_count` raises, which a throttled doubling does not: it keeps
+    the count and logs a warning. Only an IAM denial or a fill-instant
+    overflow still reaches `acquire()`, which refuses both under every
+    `on_unavailable` mode; when several marker writes fail, a denial is the
+    error raised (#887). The removal is best effort: a marker that cannot be
     removed, or one left by a connection error, lapses at its deadline. Every
     write that moves a fill instant, `xi` or the shard count must refuse a
     live marker (`schema.raise_guard`). It is optional: on a backend without

@@ -906,16 +906,14 @@ async def _fail_the_transaction(repo, monkeypatch, error) -> list[dict[str, Any]
     return refused
 
 
-async def _fail_the_marker_write(
-    repo, monkeypatch, shard: int, error, entity_id: str = "e1"
-) -> list[dict[str, Any]]:
+async def _fail_the_marker_write(repo, monkeypatch, shard: int, error) -> list[dict[str, Any]]:
     """Make the raise's marker write on ``shard`` fail with ``error``; the others land.
 
     Returns the list each refused call is appended to.
     """
     client = await repo._get_client()
     real = client.update_item
-    target = _key(repo, entity_id, shard)
+    target = _key(repo, "e1", shard)
     marker = shard_raise.marker_write(0, 0)["UpdateExpression"]
     refused: list[dict[str, Any]] = []
 
@@ -1106,17 +1104,7 @@ class TestACancelledRaiseIsNotAlwaysALostRace:
         else:
             throttle = _cancelled("ThrottlingError", "None", "None")
             refused = await _fail_the_transaction(repo, monkeypatch, throttle)
-        admitted = 1
-        for _ in range(4):
-            await _drain_wcu(repo, "e1", clock.now)  # hot: every write tries to raise
-            try:
-                async with limiter.acquire(
-                    "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
-                ) as lease:
-                    assert not lease.degraded
-                    admitted += 400
-            except RateLimitExceeded:
-                pass
+        admitted = await _four_hot_requests(limiter, repo, clock, mode)
         assert len(refused) == 2  # each admitted request tried the raise and was throttled
         assert admitted == 801  # the third and fourth were rejected: 199 left of 1000
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [199_000]
@@ -1127,12 +1115,14 @@ def _denied(operation: str = "TransactWriteItems"):
     """An IAM denial as DynamoDB reports it, for a single write or an item of a transaction."""
     from botocore.exceptions import ClientError
 
+    # A transaction is denied for the action of one of its items.
+    action = "ConditionCheckItem" if operation == "TransactWriteItems" else operation
     return ClientError(
         {
             "Error": {
                 "Code": "AccessDeniedException",
                 "Message": "User: arn:aws:sts::123456789012:assumed-role/app/x is not "
-                "authorized to perform: dynamodb:ConditionCheckItem on resource: "
+                f"authorized to perform: dynamodb:{action} on resource: "
                 "arn:aws:dynamodb:us-east-1:123456789012:table/t",
             }
         },
@@ -1140,16 +1130,61 @@ def _denied(operation: str = "TransactWriteItems"):
     )
 
 
-def _assert_one_failure_logged(caplog, *names: str) -> None:
-    """One error per failed raise, naming the resource and what failed, never the entity."""
-    [record] = [r for r in caplog.records if r.levelname == "ERROR"]
-    message = record.getMessage()
-    assert RESOURCE in message
-    for name in names:
-        assert name in message
-    for entity_id in ("e1", "org"):  # never the entity id: it is routinely an API key
-        assert entity_id not in message
-    assert record.exc_info is None  # a traceback would carry DynamoDB's own message
+def _assert_failures_logged(caplog, *names: str, count: int = 1) -> None:
+    """One error per failed split, naming the resource and what failed, never the entity."""
+    records = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(records) == count
+    for record in records:
+        message = record.getMessage()
+        assert RESOURCE in message
+        for name in names:
+            assert name in message
+        for entity_id in ("e1", "org"):  # never the entity id: it is routinely an API key
+            assert entity_id not in message
+        assert record.exc_info is None  # a traceback would carry DynamoDB's own message
+
+
+def test_a_failure_is_logged_by_its_codes_alone() -> None:
+    """DynamoDB's own text can name the item, whose key holds the entity id."""
+    from botocore.exceptions import ClientError
+
+    from zae_limiter.limiter import _failure_codes
+
+    key = {"PK": {"S": "ns/BUCKET#e1#gpt-4#0"}, "SK": {"S": "#STATE"}}
+    cancelled = ClientError(
+        {
+            "Error": {
+                "Code": "TransactionCanceledException",
+                "Message": "Transaction cancelled for ns/BUCKET#e1#gpt-4#0 [None, ValidationError]",
+            },
+            "CancellationReasons": [
+                {"Code": "None"},
+                {"Code": "ValidationError", "Message": "item e1 is too large", "Item": key},
+                {"Code": ""},
+                {},
+            ],
+        },
+        "TransactWriteItems",
+    )
+    assert _failure_codes(cancelled) == "ClientError TransactionCanceledException [ValidationError]"
+    assert _failure_codes(ClientError({"Error": {}}, "UpdateItem")) == "ClientError Unknown"
+    assert _failure_codes(RuntimeError("e1 could not be reached")) == "RuntimeError"
+
+
+async def _four_hot_requests(limiter, repo, clock, mode) -> int:
+    """Four requests of 400 on ``e1``'s hot shard: tokens admitted, the 1 already spent included."""
+    admitted = 1
+    for _ in range(4):
+        await _drain_wcu(repo, "e1", clock.now)  # hot: every write tries to raise
+        try:
+            async with limiter.acquire(
+                "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
+            ) as lease:
+                assert not lease.degraded
+                admitted += 400
+        except RateLimitExceeded:
+            pass
+    return admitted
 
 
 async def _a_child_and_its_parent(limiter) -> Repository:
@@ -1204,21 +1239,9 @@ class TestARaiseThatFailsForGoodStillLimits:
                 {"Error": {"Code": "TransactionCanceledException"}}, "TransactWriteItems"
             )
             refused = await _fail_the_transaction(repo, monkeypatch, no_reason)
-        admitted = 1
-        for attempt in range(4):
-            await _drain_wcu(repo, "e1", clock.now)  # hot: every write tries to raise
-            caplog.clear()
-            try:
-                async with limiter.acquire(
-                    "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
-                ) as lease:
-                    assert not lease.degraded
-                    admitted += 400
-            except RateLimitExceeded:
-                assert attempt >= 2
-            if attempt < 2:
-                _assert_one_failure_logged(caplog, *names)
+        admitted = await _four_hot_requests(limiter, repo, clock, mode)
         assert len(refused) == 2  # each admitted request tried the raise, and it failed
+        _assert_failures_logged(caplog, *names, count=2)
         assert admitted == 801  # the third and fourth were rejected: 199 left of 1000
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [199_000]
         item = await _item(repo, "e1", 0)
@@ -1244,7 +1267,7 @@ class TestARaiseThatFailsForGoodStillLimits:
 
         assert not rejected.value.contended
         assert len(refused) == 1 and "BUCKET#e1#" in str(refused[0]["TransactItems"])
-        _assert_one_failure_logged(caplog, "ValidationError")
+        _assert_failures_logged(caplog, "ValidationError")
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [998_000]
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [0]
 
@@ -1265,7 +1288,7 @@ class TestARaiseThatFailsForGoodStillLimits:
             assert not lease.degraded
 
         assert len(refused) == 1 and "BUCKET#org#" in str(refused[0]["TransactItems"])
-        _assert_one_failure_logged(caplog, "ValidationError")
+        _assert_failures_logged(caplog, "ValidationError")
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [958_000]
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [958_000]
 
@@ -1290,7 +1313,7 @@ class TestARaiseThatFailsForGoodStillLimits:
 
         assert rejected.value.contended  # the slow path met the raise's own live marker
         assert len(refused) == 1
-        _assert_one_failure_logged(caplog, "EndpointConnectionError")
+        _assert_failures_logged(caplog, "EndpointConnectionError")
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
 
 
@@ -1318,7 +1341,7 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
         else:
             await _fail_the_transaction(repo, monkeypatch, _denied())
 
-        with pytest.raises(PermissionDenied, match="dynamodb:ConditionCheckItem"):
+        with pytest.raises(PermissionDenied, match="not authorized to perform: dynamodb:"):
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode):
                 pass
 
@@ -1426,7 +1449,7 @@ class TestADoublingThatFailsForGoodStillLimits:
             assert not lease.degraded
 
         assert len(refused) == 1
-        _assert_one_failure_logged(caplog, "InternalServerError")
+        _assert_failures_logged(caplog, "InternalServerError")
         item = await _item(limiter._repository, "e1", 0)
         assert item["shard_count"] == {"N": "1"}
         assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "99000"}
@@ -1456,7 +1479,7 @@ class TestADoublingThatFailsForGoodStillLimits:
     ) -> None:
         refused = await self._a_hot_quota_bucket(limiter, clock, monkeypatch, _denied("UpdateItem"))
 
-        with pytest.raises(PermissionDenied, match="dynamodb:ConditionCheckItem"):
+        with pytest.raises(PermissionDenied, match="not authorized to perform: dynamodb:"):
             async with limiter.acquire("e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode):
                 pass
 
