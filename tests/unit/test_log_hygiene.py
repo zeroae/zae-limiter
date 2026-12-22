@@ -8,9 +8,12 @@ message, and DynamoDB quotes the item, whose key is
 with :func:`zae_limiter.write_errors.failure_codes`: the error's type and
 DynamoDB's codes.
 
-The first test reads the source, the generated sync twins included, so a new
-log line cannot bring the leak back. The rest make each line that used to
-leak fail with an error quoting the entity id.
+The first test reads the source, the generated sync twins included, and
+fails on the ways a log line here has leaked or plainly could: a traceback, a
+handler's error or a name assigned from it inside the handler, and an entity
+id passed by name. It is a guard, not a proof: an error kept and logged after
+its handler, or passed through a helper, is not seen. The rest make each line
+that used to leak fail with an error quoting the entity id.
 """
 
 import ast
@@ -45,6 +48,10 @@ MODULES = (
 _LEVELS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
 #: The calls an exception may pass through on its way into a log line.
 _SAFE = {"type", "failure_codes", "_failure_codes"}
+#: Calls that format the error being handled, whatever they are passed.
+_TRACEBACKS = {"format_exc", "format_exception", "exc_info"}
+#: Names that hold an entity id.
+_ENTITY_IDS = {"entity_id", "parent_id"}
 
 
 def _quoting(code: str = "ValidationException", operation: str = "UpdateItem") -> ClientError:
@@ -75,13 +82,32 @@ def _called_name(call: ast.Call) -> str | None:
     return func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
 
 
-def _passed_raw(node: ast.AST, name: str) -> bool:
-    """Whether ``name`` reaches ``node`` other than through a call in ``_SAFE``."""
+def _passed_raw(node: ast.AST, names: set[str]) -> bool:
+    """Whether one of ``names`` reaches ``node`` other than through a call in ``_SAFE``."""
     if isinstance(node, ast.Call) and _called_name(node) in _SAFE:
         return False
-    if isinstance(node, ast.Name) and node.id == name:
+    if isinstance(node, ast.Name) and node.id in names:
         return True
-    return any(_passed_raw(child, name) for child in ast.iter_child_nodes(node))
+    return any(_passed_raw(child, names) for child in ast.iter_child_nodes(node))
+
+
+def _holding_the_error(handler: ast.ExceptHandler) -> set[str]:
+    """The handler's error and every name assigned from it inside the handler."""
+    assert handler.name is not None
+    names = {handler.name}
+    while True:
+        found = {
+            target.id
+            for node in ast.walk(handler)
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr)
+            and node.value is not None
+            and _passed_raw(node.value, names)
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
+        }
+        if found <= names:
+            return names
+        names |= found
 
 
 def _leaks(source: str) -> list[str]:
@@ -96,11 +122,18 @@ def _leaks(source: str) -> list[str]:
             found.append(f"line {node.lineno}: logger.exception() logs a traceback")
         if any(keyword.arg in ("exc_info", "stack_info") for keyword in node.keywords):
             found.append(f"line {node.lineno}: exc_info logs a traceback")
+        for part in ast.walk(node):
+            if isinstance(part, ast.Call) and _called_name(part) in _TRACEBACKS:
+                found.append(f"line {node.lineno}: {_called_name(part)}() logs a traceback")
+            named = part.id if isinstance(part, ast.Name) else getattr(part, "attr", None)
+            if named in _ENTITY_IDS and not isinstance(part, ast.Call):
+                found.append(f"line {node.lineno}: logs the entity id {named!r}")
     for handler in ast.walk(tree):
         if not isinstance(handler, ast.ExceptHandler) or handler.name is None:
             continue
+        names = _holding_the_error(handler)
         for node in ast.walk(handler):
-            if _is_log_call(node) and _passed_raw(node, handler.name):
+            if _is_log_call(node) and _passed_raw(node, names):
                 found.append(f"line {node.lineno}: logs the error {handler.name!r} itself")
     return found
 
@@ -120,6 +153,10 @@ class TestTheSourceLogsNoExceptionText:
             ("logger.warning('x: %s', str(exc))", "the error 'exc' itself"),
             ("logger.warning(f'x: {exc}')", "the error 'exc' itself"),
             ("logger.error('x', extra={'error': exc.response})", "the error 'exc' itself"),
+            ("text = str(exc); logger.warning('x: %s', text)", "the error 'exc' itself"),
+            ("logger.warning('x: %s', traceback.format_exc())", "format_exc() logs a traceback"),
+            ("logger.warning('x for %s', entity_id)", "the entity id 'entity_id'"),
+            ("logger.warning('x for %s', entry.parent_id)", "the entity id 'parent_id'"),
         ],
     )
     def test_the_check_sees_each_way_an_error_reaches_a_log_line(self, line, why) -> None:
