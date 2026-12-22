@@ -39,6 +39,26 @@ Infrastructure errors that trigger on_unavailable:
     with one unreadable limit supplies none of its limits rather than silently dropping the
     one.
 
+## A lost reply is not retried
+
+Most infrastructure errors are retried by the AWS SDK before the limiter sees them. One kind
+of request is not: a write to a single bucket item (a debit, a refund or an adjustment) whose
+outcome is unknown, because no reply arrived or the reply was a 408 or a 5xx. Such a write
+adds to or subtracts from a balance, so sending it again after it landed would apply it twice,
+and a refund applied twice admits more than the limit.
+
+The limiter sends that write once and reports the error:
+
+| Write whose reply is lost | `BLOCK` | `ALLOW` |
+|---------------------------|---------|---------|
+| The debit of `acquire()` or `lease.consume()` | `RateLimiterUnavailable`. If the debit landed it is not refunded | The request is admitted on a degraded lease |
+| The refund after your block raised | Logged at WARNING and not sent again; your exception propagates as usual | Same |
+| An `adjust()` or `release()`, written on exit | The SDK's error is raised from the `async with` block | Same |
+
+The cost is at most one request's tokens counted against the entity (under-admission), never
+tokens handed back twice. Throttling is a refusal, so a throttled write is still retried, and
+so are reads and multi-item transactions, which DynamoDB deduplicates by request token.
+
 ## ALLOW never covers permission errors
 
 An `AccessDeniedException` from DynamoDB — a principal missing an IAM action that `acquire()`

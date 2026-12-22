@@ -993,6 +993,12 @@ class RepositoryProtocol(Protocol):
             client_request_token: Idempotency token for a multi-item
                 transaction (ADR-149); ignored for a single item.
 
+        A write must not be applied twice (#731): debits and refunds are
+        ``ADD``s. A backend that re-sends a request whose outcome it does not
+        know (no reply, a 5xx) must do so idempotently, as a
+        ``TransactWriteItems`` is under its ``ClientRequestToken``, or raise
+        instead, as the DynamoDB backend does for a single item.
+
         Returns:
             For a single-item update, the item's attributes after the write
             (``ALL_NEW``), which a later refund pins (#721); otherwise, or when

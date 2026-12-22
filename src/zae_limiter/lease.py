@@ -2144,6 +2144,13 @@ class Lease:
         them can let a conflict escape raw: under ``on_unavailable=ALLOW`` a
         raw error is an unlimited degraded lease.
 
+        Only an answer from DynamoDB is acted on (#731). A commit whose reply
+        is lost may have landed: a transaction is re-sent by the SDK under its
+        ``ClientRequestToken`` and answered without being applied twice, and a
+        one-item commit (a plain ``UpdateItem`` / ``PutItem``) is not re-sent
+        at all. Either way an error that is not an answer propagates
+        unchanged, and nothing here reads it as a lost condition.
+
         Returns:
             None when the transaction landed, or the exception when it failed
             a condition (checked first: a lost lock routes to the
@@ -2155,7 +2162,8 @@ class Lease:
                 ADR-145 move; nothing was written and the caller re-plans.
             RateLimitExceeded: Sustained contention otherwise — the contended
                 429 (#724); nothing was debited.
-            Exception: Any other error, unchanged.
+            Exception: Any other error, unchanged; one with no answer from
+                DynamoDB leaves it unknown whether the commit landed.
         """
         attempt = 0
         while True:

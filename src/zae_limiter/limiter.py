@@ -1036,9 +1036,11 @@ class RateLimiter:
             # slow path's commit surfaces exactly as one from the fast path
             # does -- `RateLimiterUnavailable`, or a degraded lease under
             # ALLOW -- rather than as a raw `ClientError` that bypasses
-            # `on_unavailable` (#634). The commit is a single transaction, so
-            # a failure here has written nothing a degraded lease would need
-            # to roll back. Its consumption-only retry still raises
+            # `on_unavailable` (#634). The commit is a single write, so a
+            # failure that DynamoDB answered wrote nothing. One it did not
+            # answer may have landed (#731): the lease is dropped without a
+            # refund either way, since refunding a debit that did not land
+            # would mint tokens. Its consumption-only retry still raises
             # `RateLimitExceeded`, which the clause below passes through.
             # A slow-path lease arrives committed already (`_slow_acquire`);
             # this is then a no-op.

@@ -259,6 +259,17 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     (`schema.raise_guard`). It is optional: on a backend without it the limiter
     calls `bump_shard_count`, as for a quota-only bucket.
 
+!!! warning "Changing in v0.19.0: a write is never applied twice (#731)"
+    Debits, refunds and adjustments add to or subtract from a balance, so a
+    write that landed and is sent again is applied twice. The DynamoDB backend
+    no longer lets the SDK re-send an `UpdateItem` / `PutItem` of a bucket item
+    when the outcome is unknown (no reply, a 408 or a 5xx): the error is raised
+    on the first attempt. A multi-item `transact_write` is still re-sent, under
+    its `ClientRequestToken`. A custom backend owes the same: re-send a write
+    whose outcome it does not know only if the re-send cannot apply it again,
+    and otherwise raise. The limiter treats the error as any backend error
+    (see [A lost reply is not retried](../guide/unavailability.md#a-lost-reply-is-not-retried)).
+
 ::: zae_limiter.repository_protocol.RepositoryProtocol
     options:
       show_root_heading: true

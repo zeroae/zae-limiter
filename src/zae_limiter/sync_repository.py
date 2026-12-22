@@ -160,6 +160,77 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
     return bool(exc.response.get("Error", {}).get("Code") == "TransactionConflictException")
 
 
+_BUCKET_WRITE_MARK = "zae_bucket_write"
+_UNKNOWN_OUTCOME_CODES = frozenset({"RequestTimeout", "RequestTimeoutException"})
+
+
+def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any) -> None:
+    """Mark an ``UpdateItem`` / ``PutItem`` of a bucket item for the retry hook (#731).
+
+    A ``before-parameter-build`` handler. The request context it writes to is
+    the one botocore hands every later event of the same call.
+    """
+    key = params.get("Key") or params.get("Item") or {}
+    pk = key.get("PK", {}).get("S", "")
+    if pk.partition("/")[2].startswith(schema.BUCKET_PREFIX):
+        context[_BUCKET_WRITE_MARK] = True
+
+
+def _stop_ambiguous_resend(
+    request_dict: dict[str, Any],
+    response: Any,
+    caught_exception: Exception | None,
+    operation: Any,
+    attempts: int = 1,
+    *,
+    error_for: Callable[[str], type[ClientError]] | None = None,
+    **_: Any,
+) -> None:
+    """Stop the SDK re-sending a bucket write whose outcome is unknown (#731).
+
+    A ``needs-retry`` handler. Debits, refunds and adjustments are ``ADD``s,
+    so one that landed and is sent again is applied twice: a refund twice
+    over-admits. When no reply arrived, or the reply is a 408 or a 5xx, the
+    write may have landed, and the error the SDK would raise after its last
+    attempt is raised now instead. Every missing reply counts: aiobotocore
+    reports a connection reset mid-request as ``EndpointConnectionError``, so
+    even that one does not prove nothing was sent.
+
+    It raises, and does not return ``False``, because botocore honours a
+    ``False`` from this event only in recent releases; older ones within this
+    package's supported range read it as "retry after 0 seconds", which would
+    re-send at once and, on a persistent 5xx, forever. An exception leaves
+    the retry loop on every release, whatever other handlers decide.
+
+    A reply that settles the outcome (a throttle, a failed condition, a
+    transaction conflict) is left to the SDK's own policy, as is every other
+    request: a transaction is re-sent under its ``ClientRequestToken``, which
+    DynamoDB answers without applying it twice.
+    """
+    if not request_dict.get("context", {}).get(_BUCKET_WRITE_MARK):
+        return
+    if caught_exception is not None:
+        raise caught_exception
+    if response is None:
+        return
+    http_response, parsed = response
+    code = parsed.get("Error", {}).get("Code")
+    status = http_response.status_code
+    if status >= 500 or status == 408 or code in _UNKNOWN_OUTCOME_CODES:
+        parsed.setdefault("ResponseMetadata", {})["RetryAttempts"] = attempts - 1
+        error_class = error_for(code) if error_for is not None else ClientError
+        raise error_class(parsed, operation.name)
+
+
+def _guard_bucket_writes(client: Any) -> None:
+    """Register the two handlers above on a DynamoDB client (#731)."""
+    events = client.meta.events
+    stop = functools.partial(_stop_ambiguous_resend, error_for=client.exceptions.from_code)
+    for operation in ("UpdateItem", "PutItem"):
+        events.register(f"before-parameter-build.dynamodb.{operation}", _mark_bucket_write)
+        events.register_first(f"needs-retry.dynamodb.{operation}", stop)
+
+
 def _conflict_backoff_s(attempt: int) -> float:
     """Full-jitter delay before retry ``attempt`` (0-based) of a conflicted write."""
     return random.uniform(0, _ITEM_CONFLICT_BASE_DELAY_S * 2**attempt)
@@ -705,6 +776,7 @@ class SyncRepository:
             self._client = self._session.client(
                 "dynamodb", region_name=self.region, endpoint_url=self.endpoint_url
             )
+            _guard_bucket_writes(self._client)
         return self._client
 
     def namespace(
@@ -4206,10 +4278,15 @@ class SyncRepository:
         Returns the item's ``ALL_NEW`` attributes for a single-item update
         (free on ``UpdateItem``; a refund pins the image, #721), else ``None``.
 
-        ``client_request_token`` makes a multi-item transaction idempotent for
-        ten minutes (``TransactWriteItems``' ``ClientRequestToken``), so an SDK
-        retry of one whose response was lost succeeds instead of failing its
-        conditions. A single item ignores it.
+        A multi-item transaction is idempotent for ten minutes under its
+        ``ClientRequestToken``: an SDK re-send of one whose reply was lost is
+        answered without being applied again, instead of failing its own
+        conditions. botocore fills in a fresh token for every call that omits
+        one; pass ``client_request_token`` only to choose it, and never reuse
+        one with a different payload. A single item goes out as a plain
+        ``UpdateItem`` / ``PutItem`` / ``DeleteItem``, which takes no token: a
+        bucket write among those is not re-sent when its outcome is unknown
+        (``_stop_ambiguous_resend``, #731).
         """
         if not items:
             return None
