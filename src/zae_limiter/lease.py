@@ -2946,9 +2946,10 @@ def _is_condition_check_failure(exc: Exception) -> bool:
     reason_codes = _get_cancellation_reason_codes(exc)
     if reason_codes is not None:
         return "ConditionalCheckFailed" in reason_codes
-    # botocore ClientError fallback (non-transaction)
+    # botocore ClientError fallback (non-transaction). A transport error (a
+    # read timeout, a closed connection) carries `response = None`.
     if hasattr(exc, "response"):
-        error_code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        error_code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
         if error_code == "ConditionalCheckFailedException":
             return True
     return False
@@ -2968,7 +2969,7 @@ def _is_transaction_conflict(exc: Exception) -> bool:
     # (`transact_write`), where the same collision surfaces as its own error
     # code rather than a cancellation reason (#724).
     if hasattr(exc, "response"):
-        error_code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        error_code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
         return bool(error_code == "TransactionConflictException")
     return False
 

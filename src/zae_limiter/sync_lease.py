@@ -2374,7 +2374,7 @@ def _is_condition_check_failure(exc: Exception) -> bool:
     if reason_codes is not None:
         return "ConditionalCheckFailed" in reason_codes
     if hasattr(exc, "response"):
-        error_code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        error_code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
         if error_code == "ConditionalCheckFailedException":
             return True
     return False
@@ -2391,7 +2391,7 @@ def _is_transaction_conflict(exc: Exception) -> bool:
     if reason_codes is not None:
         return "TransactionConflict" in reason_codes
     if hasattr(exc, "response"):
-        error_code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        error_code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
         return bool(error_code == "TransactionConflictException")
     return False
 
