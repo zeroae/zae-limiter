@@ -258,6 +258,50 @@ async def test_a_real_rejection_outranks_a_parent_shard_of_another_generation(
     assert [status.entity_id for status in exc.value.violations] == ["child"]
 
 
+@pytest.mark.parametrize(
+    ("other", "quoted"),
+    [(T0, {"child", "parent"}), (T0 + 1, {"child"})],
+    ids=["its-own", "another"],
+)
+async def test_a_rejection_quotes_no_balance_of_a_stray_parent_shard(limiter, clock, other, quoted):
+    """Child and parent are both short, the parent on a shard that is not its
+    bucket's: the 429 is the child's, with the child's wait. With the stray
+    shard's statuses left in, it named the parent as the limit to wait for and
+    quoted 173 s where the child needed 12."""
+    repo = limiter._repository
+    await limiter.create_entity("parent")
+    await limiter.create_entity("child", parent_id="parent", cascade=True)
+    await repo.set_limits("parent", [PER_DAY], resource=RESOURCE)
+    await repo.set_limits("child", [Limit.per_minute("rpm", 5)], resource=RESOURCE)
+    await _spend_on(limiter, "parent", 0, rpm=1)
+    assert await repo.raise_shards("parent", RESOURCE, 1) == 2
+    await _spend_on(limiter, "parent", 1, rpm=499)
+    with pinned_shard(0):
+        async with limiter.acquire("child", RESOURCE, {"rpm": 5}):
+            pass
+    row = await _item(repo, "parent", 1)
+    row["sgen"] = {"N": str(other)}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=row)
+    limiter._speculative_writes = False
+    drawn = repo.select_shard
+
+    def parent_on_shard_1(entity_id, resource, *args, **kwargs):
+        shard, count = drawn(entity_id, resource, *args, **kwargs)
+        return (1, count) if entity_id == "parent" else (shard, count)
+
+    with patch.object(repo, "select_shard", parent_on_shard_1):
+        with pytest.raises(RateLimitExceeded) as exc:
+            async with limiter.acquire("child", RESOURCE, {"rpm": 1}):
+                pass
+    assert not exc.value.contended
+    assert {status.entity_id for status in exc.value.violations} == quoted
+    assert {status.entity_id for status in exc.value.statuses} == quoted
+    if quoted == {"child"}:
+        assert exc.value.primary_violation.entity_id == "child"
+        assert exc.value.retry_after_seconds < 60
+
+
 @pytest.mark.parametrize("other", [T0, T0 + 1], ids=["its-own", "another"])
 async def test_a_planned_part_corrects_stamps_only_in_shard_0s_generation(
     limiter, short_sibling, clock, other

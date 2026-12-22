@@ -3501,9 +3501,12 @@ class SyncRateLimiter:
             )
         if violations:
             try:
-                settle_rejected_siblings(
+                stray = settle_rejected_siblings(
                     self._repository, entries, {v.entity_id for v in violations}, now_ms
                 )
+                if stray:
+                    statuses = [s for s in statuses if s.entity_id not in stray]
+                    violations = [v for v in violations if v.entity_id not in stray]
             except RateLimitExceeded:
                 raise
             except Exception as exc:

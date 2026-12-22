@@ -3966,7 +3966,7 @@ async def _check_sibling_generations(
 
 async def settle_rejected_siblings(
     repo: "RepositoryProtocol", entries: list[LeaseEntry], rejected: set[str], now_ms: int
-) -> None:
+) -> set[str]:
     """Settle a rejected pass's short siblings against shard 0 before it answers (#863).
 
     A rejection is quoted from the balance the pass read, and a rejected pass
@@ -3983,23 +3983,33 @@ async def settle_rejected_siblings(
     own generation settles it: a real "no" outranks a shard that is not this
     bucket's (#724), so a child out of its own allowance is not told to retry
     in 0.1 s for as long as its parent has a stray shard.
+
+    Returns:
+        The entities whose rejection was read off a shard that is not their
+        bucket's, when another entity's rejection stands: the caller leaves
+        their statuses out of the 429, or the wait it quotes could be a
+        balance's that is not the request's to wait for.
     """
     groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
     for entry in entries:
         if entry.entity_id in rejected:
             groups.setdefault((entry.entity_id, entry.resource, entry._shard_id), []).append(entry)
     lost: RateLimitExceeded | None = None
+    stray: set[str] = set()
+    real: set[str] = set()
     for group in groups.items():
         try:
             await _check_sibling_generations(repo, [group], entries, now_ms)
         except RateLimitExceeded as exc:
+            stray.add(group[0][0])
             # A lost shard guard (plan again) outranks contention, as in the check.
             if lost is None or isinstance(exc, ShardGuardLostError):
                 lost = exc
         else:
-            return
-    if lost is not None:
+            real.add(group[0][0])
+    if lost is not None and not real:
         raise lost
+    return stray - real
 
 
 def read_off_another_generation(repo: "RepositoryProtocol", entry: LeaseEntry) -> bool:

@@ -4540,9 +4540,14 @@ class RateLimiter:
                 # A short sibling of another generation than shard 0's quotes
                 # a balance that is not this bucket's (#863): contended, or
                 # planned again, as its commit would have been.
-                await settle_rejected_siblings(
+                stray = await settle_rejected_siblings(
                     self._repository, entries, {v.entity_id for v in violations}, now_ms
                 )
+                if stray:
+                    # Another entity's rejection stands: the 429 quotes no
+                    # balance read off a shard that is not its bucket's.
+                    statuses = [s for s in statuses if s.entity_id not in stray]
+                    violations = [v for v in violations if v.entity_id not in stray]
             except RateLimitExceeded:
                 raise
             except Exception as exc:
