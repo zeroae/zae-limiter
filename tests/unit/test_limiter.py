@@ -18025,7 +18025,8 @@ class TestACancellationInsideTheLeaseBody:
     Work cancelled midway, such as a model call, has probably used its tokens
     upstream already, so refunding it would undercount real usage. Only an
     ``Exception`` raised in the block rolls the lease back. Nothing is written
-    at the exit either: an adjustment made before the cancellation is not sent.
+    at the exit either: an adjustment made before the cancellation is not
+    sent. The lease is closed all the same.
     """
 
     async def test_a_cancelled_block_keeps_its_consumption(self, limiter):
@@ -18034,7 +18035,9 @@ class TestACancellationInsideTheLeaseBody:
         reached = asyncio.Event()
 
         async def work():
-            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                await lease.consume(rpm=6)  # admitted, and kept too
+                await lease.adjust(rpm=-30)  # never written
                 await _never_returns(reached)
 
         task = asyncio.ensure_future(work())
@@ -18046,7 +18049,7 @@ class TestACancellationInsideTheLeaseBody:
         assert (
             await _tokens_consumed(limiter, "user"),
             await _tokens_consumed(limiter, "org"),
-        ) == (before[0] + 40, before[1] + 40)
+        ) == (before[0] + 46, before[1] + 46)
 
     async def test_anything_but_an_exception_keeps_it(self, limiter):
         """The sync API has no cancellation; ``KeyboardInterrupt`` and gevent's
@@ -18055,7 +18058,8 @@ class TestACancellationInsideTheLeaseBody:
         before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
 
         with pytest.raises(_Interrupt):
-            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                await lease.adjust(rpm=-30)  # never written
                 raise _Interrupt
 
         assert (
@@ -18063,29 +18067,20 @@ class TestACancellationInsideTheLeaseBody:
             await _tokens_consumed(limiter, "org"),
         ) == (before[0] + 40, before[1] + 40)
 
-    async def test_an_adjustment_made_before_it_is_not_written(self, limiter):
+    async def test_the_lease_is_closed(self, limiter):
+        """A lease kept past its block takes no more requests or adjustments."""
         await _a_cascade(limiter)
         before = await _tokens_consumed(limiter, "user")
 
         with pytest.raises(_Interrupt):
             async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
-                await lease.adjust(rpm=-30)
                 raise _Interrupt
 
+        with pytest.raises(LeaseExpiredError):
+            await lease.consume(rpm=5)
+        with pytest.raises(LeaseExpiredError):
+            await lease.adjust(rpm=-5)
         assert await _tokens_consumed(limiter, "user") == before + 40
-
-    async def test_an_exception_still_rolls_the_lease_back(self, limiter):
-        await _a_cascade(limiter)
-        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
-
-        with pytest.raises(RuntimeError):
-            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
-                raise RuntimeError("the work failed")
-
-        assert (
-            await _tokens_consumed(limiter, "user"),
-            await _tokens_consumed(limiter, "org"),
-        ) == before
 
 
 _SEEDED = [

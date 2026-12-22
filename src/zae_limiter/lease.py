@@ -1082,8 +1082,9 @@ class Lease:
         can raise inside the caller's block.
 
         A rejected call debits nothing and leaves the lease open. A call that
-        landed is rolled back with the lease when the block raises, and
-        committed with it otherwise; ``lease.consumed`` includes it, and it is
+        landed is rolled back with the lease when the block raises an
+        ``Exception``, and kept with it otherwise (a normal exit, or a
+        cancellation, #869); ``lease.consumed`` includes it, and it is
         never written again at exit. Under ``on_unavailable=ALLOW`` a backend
         error lets the call through unwritten, as it lets ``acquire()``
         through. The amounts may land on another shard of the bucket than
@@ -2532,6 +2533,19 @@ class Lease:
                     expected,
                     resource,
                 )
+
+    def _close_keeping_consumption(self) -> None:
+        """Close a lease whose block ended on something that is not an ``Exception`` (#869).
+
+        A cancellation inside the block keeps what the lease consumed and
+        writes nothing at the exit, neither a rollback nor the block's
+        adjustments. The lease is over all the same: left open, a reference
+        kept past the block still admitted ``consume()`` calls and queued
+        adjustments nothing would ever write.
+        """
+        for inner in self._consumes:
+            inner._committed = True
+        self._committed = True
 
     async def _commit_adjustments(self) -> None:
         """Write post-enter adjustment deltas to DynamoDB on context exit (Issue #309).

@@ -886,10 +886,11 @@ class SyncRateLimiter:
         An ``Exception`` raised in the block rolls the lease back. A
         cancellation (``asyncio.CancelledError``; ``KeyboardInterrupt`` or
         gevent's ``Timeout`` in the sync API) is not one (#869): arriving
-        before the lease is yielded, the tokens already debited are returned;
-        arriving inside the block, the consumption stays and nothing is
-        written at the exit, since work cancelled midway has probably used
-        its tokens already.
+        before the lease is yielded, the debits known to have landed are
+        returned, best effort (a write still in flight may land and is not);
+        arriving inside the block, the consumption stays, nothing is written
+        at the exit and the lease is closed, since work cancelled midway has
+        probably used its tokens already.
 
         Raises:
             RateLimitExceeded: If any limit would be exceeded. With ``also``,
@@ -967,6 +968,9 @@ class SyncRateLimiter:
             lease._commit_adjustments()
         except Exception:
             lease._rollback()
+            raise
+        except BaseException:
+            lease._close_keeping_consumption()
             raise
 
     def _admit_one(

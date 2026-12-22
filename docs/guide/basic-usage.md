@@ -29,14 +29,24 @@ async with limiter.acquire(
     depends on when it arrives:
 
     - **While `acquire()` is still admitting the request**, before your block
-      starts: the request was never admitted, so the tokens it had already
-      debited are returned, and the cancellation propagates unchanged.
+      starts: the request was never admitted, so the debits known to have
+      landed are returned, and the cancellation propagates unchanged. The
+      refund is best effort. A write still in flight when the cancellation
+      arrives may land afterwards and is not returned, since its outcome is
+      unknown; the tokens come back as the bucket refills.
     - **Inside the block**: the consumption stays, including every
       `lease.consume()` call that was admitted. Nothing is written at the exit,
       so an `adjust()` or `release()` made in the block before the
-      cancellation is not applied. Work cancelled midway, such as a model
-      call, has probably used its tokens upstream already, and returning them
-      would undercount real usage.
+      cancellation is not applied. The lease is closed: `consume()`,
+      `adjust()` and `release()` on it raise `LeaseExpiredError`. Work
+      cancelled midway, such as a model call, has probably used its tokens
+      upstream already, and returning them would undercount real usage.
+
+    Where a timeout sits decides which of the two it is. Around the work
+    inside the block (`async with asyncio.timeout(5):` or
+    `asyncio.wait_for(...)` within it), the block ends on `TimeoutError`, an
+    `Exception`, and the lease is rolled back. Around the `acquire()` itself,
+    the block ends on the cancellation and the consumption stays.
 
 Limits are resolved automatically from stored config (Entity > Resource > System). See [Configuration Hierarchy](config-hierarchy.md) for details.
 
@@ -135,8 +145,9 @@ async with limiter.acquire(
 
 - A rejected `consume()` raises `RateLimitExceeded` (with `contended=True` when the bucket
   was busy rather than short), debits nothing, and leaves the lease usable.
-- A `consume()` that landed is refunded with the rest of the lease if the block raises, and
-  counts in `lease.consumed`. It is never written again when the block exits.
+- A `consume()` that landed is refunded with the rest of the lease if the block raises an
+  `Exception` (a cancellation keeps it, like the rest of the lease), and counts in
+  `lease.consumed`. It is never written again when the block exits.
 - It costs what an `acquire()` costs: one write when this process predicts it, else the slow
   path. It may land on a different shard of the bucket than the initial consumption.
 - Under `on_unavailable=ALLOW` a backend error lets it through unwritten, as it lets

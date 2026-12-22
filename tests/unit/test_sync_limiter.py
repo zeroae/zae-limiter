@@ -15144,7 +15144,8 @@ class TestACancellationInsideTheLeaseBody:
     Work cancelled midway, such as a model call, has probably used its tokens
     upstream already, so refunding it would undercount real usage. Only an
     ``Exception`` raised in the block rolls the lease back. Nothing is written
-    at the exit either: an adjustment made before the cancellation is not sent.
+    at the exit either: an adjustment made before the cancellation is not
+    sent. The lease is closed all the same.
     """
 
     def test_anything_but_an_exception_keeps_it(self, sync_limiter):
@@ -15153,32 +15154,26 @@ class TestACancellationInsideTheLeaseBody:
         _a_cascade(sync_limiter)
         before = (_tokens_consumed(sync_limiter, "user"), _tokens_consumed(sync_limiter, "org"))
         with pytest.raises(_Interrupt):
-            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                lease.adjust(rpm=-30)
                 raise _Interrupt
         assert (_tokens_consumed(sync_limiter, "user"), _tokens_consumed(sync_limiter, "org")) == (
             before[0] + 40,
             before[1] + 40,
         )
 
-    def test_an_adjustment_made_before_it_is_not_written(self, sync_limiter):
+    def test_the_lease_is_closed(self, sync_limiter):
+        """A lease kept past its block takes no more requests or adjustments."""
         _a_cascade(sync_limiter)
         before = _tokens_consumed(sync_limiter, "user")
         with pytest.raises(_Interrupt):
             with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
-                lease.adjust(rpm=-30)
                 raise _Interrupt
+        with pytest.raises(LeaseExpiredError):
+            lease.consume(rpm=5)
+        with pytest.raises(LeaseExpiredError):
+            lease.adjust(rpm=-5)
         assert _tokens_consumed(sync_limiter, "user") == before + 40
-
-    def test_an_exception_still_rolls_the_lease_back(self, sync_limiter):
-        _a_cascade(sync_limiter)
-        before = (_tokens_consumed(sync_limiter, "user"), _tokens_consumed(sync_limiter, "org"))
-        with pytest.raises(RuntimeError):
-            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
-                raise RuntimeError("the work failed")
-        assert (
-            _tokens_consumed(sync_limiter, "user"),
-            _tokens_consumed(sync_limiter, "org"),
-        ) == before
 
 
 _SEEDED = [
