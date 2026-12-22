@@ -278,6 +278,15 @@ refill across any window ([ADR-153](adr/153-admission-contract-for-dripping-limi
 raise splits each shard's balance at the new share in the same transaction that creates the
 new shards, so there is no transient above the configured capacity.
 
+**When a raise fails:** a raise that loses a race or is throttled is tried again at the next
+`wcu` exhaustion. One that DynamoDB refuses for any other reason is logged at `ERROR` by the
+client, as `shard raise for resource=<resource> failed (<error codes>); the request is decided
+on the shard it has`, and the request is admitted or rejected on that shard like any other
+(#868): the bucket keeps limiting, but its hot shard is not split while the failure lasts, so
+alert on that message. The entity id is never logged. A raise that IAM denies raises
+`PermissionDenied` instead, under both `on_unavailable` modes
+([ALLOW never covers permission errors](guide/unavailability.md#allow-never-covers-permission-errors)).
+
 A **quota** (`Limit.quota()`) never refills, so it is handled differently: a new shard is funded
 by an atomic move off the shard whose grant covers it — or, when no shard covers it, by a fresh
 share — and each shard's ceiling is the share it was granted, not the current share. A doubling

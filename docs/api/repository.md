@@ -264,8 +264,11 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     transaction lost a race (a lost condition or a conflict), or when a
     marker write or the transaction was throttled. Any other failure, such
     as a cancellation with a `ValidationError` reason or with no reason, is
-    raised once the markers are removed (#860), and the limiter treats it as
-    a backend error. The removal is best effort: a marker that cannot be
+    raised once the markers are removed (#860). The limiter logs it as an
+    error, with the resource and never the entity id, and lets the slow path
+    decide the request on the shard it has (#868). Only an IAM denial or a fill-instant overflow
+    still reaches `acquire()`, which refuses both under every
+    `on_unavailable` mode. The removal is best effort: a marker that cannot be
     removed, or one left by a connection error, lapses at its deadline. Every
     write that moves a fill instant, `xi` or the shard count must refuse a
     live marker (`schema.raise_guard`). It is optional: on a backend without

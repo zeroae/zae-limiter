@@ -167,6 +167,23 @@ def _access_denied_in(exc: BaseException) -> ClientError | None:
     return None
 
 
+def _failure_codes(error: BaseException) -> str:
+    """What failed, for a log line: the error's type and DynamoDB's codes.
+
+    Never its message or a traceback: the text is DynamoDB's own, and a
+    cancellation reason can carry the item, whose key holds the entity id.
+    """
+    if not isinstance(error, ClientError):
+        return type(error).__name__
+    code = error.response.get("Error", {}).get("Code") or "Unknown"
+    reasons = {
+        str(reason.get("Code"))
+        for reason in error.response.get("CancellationReasons") or []
+        if reason.get("Code") not in (None, "None")
+    }
+    return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
+
+
 def _item_overrules_debited_parent(result: "SpeculativeResult") -> bool:
     """Whether the child's item says the warm path's parent write was wrong.
 
@@ -1456,10 +1473,23 @@ class SyncRateLimiter:
         a hot cascade parent has to spread off its shard exactly like a hot
         child, or every one of its children keeps hammering the same partition.
 
+        A raise that fails does not decide the request (#868): it
+        is logged as an error and the slow path gets the shard it has. Since
+        #860 a raise fails for good on anything but a lost race or a throttle,
+        and out of ``acquire()`` that read as an outage: ALLOW admitted on a
+        degraded lease, which debits nothing, and BLOCK refused a bucket that
+        still works.
+
         Returns:
             ``(shard_id, shard_count)`` for the slow path — the same shard when
-            the exhaustion is not a hot partition, otherwise one of the shards
-            the doubling just added, with the new count.
+            the exhaustion is not a hot partition or the split failed,
+            otherwise one of the shards the doubling just added, with the new
+            count.
+
+        Raises:
+            Exception: A failed doubling, and a failed raise ``acquire()`` refuses under every
+                mode: an IAM denial (#751) or a fill-instant overflow (#824).
+                Neither heals, so neither is left to the slow path.
         """
         wcu_state = next(
             (b for b in result.old_buckets or [] if b.limit_name == WCU_LIMIT_NAME), None
@@ -1474,7 +1504,17 @@ class SyncRateLimiter:
         if raise_shards is not None and any(
             b.limit_name != WCU_LIMIT_NAME and b.is_dripping_state for b in result.old_buckets or []
         ):
-            new_count = raise_shards(entity_id, resource, result.shard_count)
+            try:
+                new_count = raise_shards(entity_id, resource, result.shard_count)
+            except Exception as error:
+                if _overflow_in(error) is not None or _access_denied_in(error) is not None:
+                    raise
+                logger.error(
+                    "shard raise for resource=%s failed (%s); the request is decided on the shard it has",
+                    resource,
+                    _failure_codes(error),
+                )
+                return (result.shard_id, result.shard_count)
         else:
             new_count = self._repository.bump_shard_count(entity_id, resource, result.shard_count)
         if new_count > result.shard_count:
