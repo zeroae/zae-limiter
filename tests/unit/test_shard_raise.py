@@ -19,6 +19,7 @@ from zae_limiter import (
     Limit,
     OnUnavailable,
     RateLimiter,
+    RateLimiterUnavailable,
     RateLimitExceeded,
     Repository,
     schema,
@@ -1114,6 +1115,29 @@ class TestACancelledRaiseIsNotAlwaysALostRace:
         assert admitted == 801  # the third and fourth were rejected: 199 left of 1000
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [199_000]
         assert (await _item(repo, "e1", 0))["shard_count"] == {"N": "1"}
+
+
+class TestAFailedParentRaiseRefundsTheChild:
+    """A cascading child is debited before its parent's shard is raised (#865)."""
+
+    async def test_the_child_gets_its_tokens_back(self, limiter, clock, monkeypatch) -> None:
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        await repo.set_limits("org", [RPM], resource=RESOURCE)
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        for _ in range(2):  # the first creates both buckets; the second is on the fast path
+            await _spend_on(limiter, "e1", 0, rpm=1)
+        await _drain_wcu(repo, "org", clock.now)  # the parent is hot: its write tries to raise
+        refused = await _fail_the_transaction(repo, monkeypatch, _call_error("InternalServerError"))
+
+        with pytest.raises(RateLimiterUnavailable, match="InternalServerError"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}):
+                pass
+
+        assert len(refused) == 1  # the parent's raise, after the child's write had landed
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [998_000]
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [998_000]
 
 
 class TestTheAggregatorRaise:
