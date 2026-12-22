@@ -93,6 +93,12 @@ BUCKET_FIELD_RAISE = "rx"
 #: write and one transaction; a raiser that dies leaves the bucket refusing
 #: writes for at most this long, and a writer that must land waits at most this.
 RAISE_MARKER_MS = 2_000
+#: The marker a collapse (ADR-157, #859) stamps on every shard it closes, and
+#: on shard 0 from its first write until its flip: a raise marker that never
+#: lapses, so every write `raise_guard` refuses stays refused until the
+#: collapse deletes the shard (or, on shard 0, lands the flip). The largest
+#: signed 64-bit integer, which is never a real deadline.
+COLLAPSE_FENCE = 2**63 - 1
 
 # Scheduled limits (#222, ADR-135). The compact encoding lives in
 # ``zae_limiter.schedule``; these are the attribute names it is stored under.
@@ -353,12 +359,29 @@ def shard_guard_condition(
     )
 
 
-def raise_guard(now_ms: int) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
+def raise_guard(
+    now_ms: int, *, through_fence: bool = False
+) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
     """The condition term refusing a live raise marker at ``now_ms`` (ADR-156).
 
     ``(term, names, values)``: ``#rx`` / ``:rxt``, which no other bucket write
     uses. A marker at or before ``now_ms`` has expired and passes.
+
+    ``through_fence`` also passes a collapse's fence (``:rxh``, ADR-157, #859):
+    for a write to shard 0 that admits nothing (a refund, a positive
+    adjustment, a parameter sync). The fence stops admissions; the collapse's
+    own write to shard 0 is pinned on what those writes move, so one landing
+    first makes the collapse plan again. On a shard N>0 only for a parameter
+    sync, which no request's balance rides on: a refund or a debit for a
+    closed shard goes to shard 0, since the closed one is read once and taken
+    in.
     """
+    if through_fence:
+        return (
+            "(attribute_not_exists(#rx) OR #rx <= :rxt OR #rx = :rxh)",
+            {"#rx": BUCKET_FIELD_RAISE},
+            {":rxt": {"N": str(now_ms)}, ":rxh": {"N": str(COLLAPSE_FENCE)}},
+        )
     return (
         "(attribute_not_exists(#rx) OR #rx <= :rxt)",
         {"#rx": BUCKET_FIELD_RAISE},
@@ -373,6 +396,20 @@ def raise_deadline(item: dict[str, Any] | None, now_ms: int) -> int | None:
         return None
     deadline = int(raw)
     return deadline if deadline > now_ms else None
+
+
+def collapse_fenced(item: dict[str, Any] | None) -> bool:
+    """Whether wire-format ``item`` carries a collapse's fence (ADR-157, #859).
+
+    A fenced shard N>0 is closed for good: no request debits or credits a
+    fill instant on it again (a lease on a pre-v0.18 ``tk`` item still can,
+    #896; a limit change still reaches it), the collapse's flip takes its
+    balance into shard 0 (one of an earlier generation is not counted: its
+    balance is dropped), and its drain deletes the shard. A fenced shard 0 is
+    closed from a collapse's first write until its flip.
+    """
+    raw: str | None = (item or {}).get(BUCKET_FIELD_RAISE, {}).get("N")
+    return raw == str(COLLAPSE_FENCE)
 
 
 def stamp_value(deadline_ms: int) -> dict[str, Any]:
@@ -424,6 +461,12 @@ BUCKET_FIELD_SGEN = "sgen"
 # follow the collapse: the debit it returns is still in shard 0's balance. A
 # fresh bucket at the same key carries none, so no refund follows a re-create.
 BUCKET_FIELD_COLLAPSED_FROM = "collapsed_from"
+
+# A collapse's unfinished drain (ADR-157, #859), written on shard 0 by the flip
+# and removed once every closed shard is deleted: the shard count the flip
+# replaced, so a re-run finds the shards by key (GSI3 is eventually consistent).
+# While it is there nothing raises the bucket's shard count.
+BUCKET_FIELD_DRAIN_COUNT = "drain_count"
 
 # Incarnation (ADR-150). A random token `create_entity` writes on META, and
 # every owner stamp copies onto the bucket beside `pgen`. A generation is only

@@ -124,8 +124,8 @@ zae-limiter entity list-over-sharded --name <name>
 Each line is `ENTITY_ID  RESOURCE  SHARD_COUNT`, largest first. The command scans the whole
 table (every item is read and billed, about 0.5 RCU per 4 KB) filtered to the namespace, so
 run it once and work from its output; add `-N <namespace>` for a namespace other than
-`default`, and `--threshold N` to list buckets above a smaller count. An orphan shard a
-stopped collapse left behind is listed too.
+`default`, and `--threshold N` to list buckets above a smaller count. A bucket whose collapse
+stopped part-way is listed too, whatever its count, with the count it had before the collapse.
 
 #### Repair
 
@@ -138,15 +138,34 @@ zae-limiter entity collapse-shards --all --name <name> --yes
 ```
 
 The collapse works on a live system; **no client has to be stopped** (see
-[ADR-157](../adr/157-collapse-over-sharded-buckets.md)). It stamps shard 0 with
-`shard_count = 1` under a new *bucket generation*, deletes every other shard, and folds each
-dripping limit's balance onto shard 0. Running clients adopt the single shard on their next
-request, because the generation is newer than the one they cached; a client still holding the
-old count can no longer recreate a shard at it.
+[ADR-157](../adr/157-collapse-over-sharded-buckets.md)). It runs in three steps:
+
+1. **Close.** Shard 0 and then every shard below its stored count are closed with a marker,
+   64 shards per transaction, so no request moves a balance while they are read.
+2. **Flip.** One write stamps shard 0 with `shard_count = 1` under a new *bucket generation*
+   and reopens it, holding, beside its own balance, what each closed shard of its generation
+   held or owed.
+3. **Drain.** The closed shards are deleted, up to 16 per transaction.
+
+**From the first write until the flip the bucket is closing:** a request on shard 0, or on a
+shard the close has reached, gets a short "contended" 429 (`retry_after_seconds` of 0.1), a
+shard not yet closed still serves, and from the last shard closed until the flip every
+request gets the 429. That is six round trips for a bucket of up to 65 shards, well under a
+second, and 77 for 2048 (one transaction per 64 shards and two reads per 100), a few seconds.
+The bucket was admitting almost nothing before, which is why it is being collapsed.
+
+After the flip, running clients adopt the single shard on their next request, because the
+generation is newer than the one they cached; a request drawn to a closed shard is served by
+shard 0, a lease still open on one settles on shard 0, and a client still holding the old
+count can no longer recreate a shard at it.
+
+Before it writes anything, the collapse checks that the bucket's limits fit the flip. A
+bucket carrying more limits than one write can pin is refused with "the bucket carries more
+limits than one collapse write can pin", unchanged.
 
 | Limit shape | What the collapse does |
 |-------------|------------------------|
-| Dripping (`rpm`, `tpm`, …) | Total balance kept exactly (each shard's balance, evaluated at the instant of the flip, is returned onto shard 0; a debt a shard still owes moves with it). Fewer than one unit per shard is lost to flooring |
+| Dripping (`rpm`, `tpm`, …) | Total balance kept, to within a thousandth of a token per shard: shard 0 ends up holding the sum of every shard's balance, less what any shard owed |
 | Calendar quota | Reset to a fresh period (as `entity reset`): **up to one allowance is granted again** for the current period |
 | Session quota | Its window ends; the next request opens a fresh one at its full share |
 | `wcu` | Starts full |
@@ -154,18 +173,51 @@ old count can no longer recreate a shard at it.
 Consumption counters (usage snapshots), `disabled` / bypass / soft stamps, owner stamps,
 entity metadata, stored limits and operation records are not touched.
 
-It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a shard held by a live
-shard raise), run the command again promptly to finish it; the command exits 1 and says so when
-shards remain. Until a leftover shard is deleted, a client that has not yet seen the new
-generation can spend that shard's refill on top of shard 0's, so the entity can exceed its limit
-by up to the refill of that time. A collapse of 2048 shards took about 5.5 seconds on AWS, so a
-run that completes can exceed a per-minute limit by at most about 9% of one minute's allowance,
-once. A bucket that is already one
-shard, or has no bucket, is left alone. Each collapse writes a `bucket_shards_collapsed` audit
-event, and the Python API is `Repository.collapse_shards(entity_id, resource)`.
+It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a lost reply, a shard
+held by a live shard raise), run the command again to finish it; the command exits 1 and says
+so when shards remain. Apart from the cases listed below, a stopped collapse does not let the
+entity exceed its limit and loses no balance. What it costs:
 
-**Cost.** A collapse from `S` shards is `S + 3` write units and four strongly consistent
-reads of shard 0 and the version record (plus two index queries), once; discovery with
+- **Stopped before the flip:** shard 0 and the shards already closed keep answering the
+  contended 429, and `entity reset` and `entity top-up` on it fail with "a shard collapse of
+  this bucket has not finished". A limit change still reaches every shard. The marker does not
+  time out, so **run the command again promptly**.
+- **Stopped after the flip:** the bucket works at its full limit; only the closed shard items
+  are left to delete. Raising the bucket's shard count is refused until they are.
+
+Smaller cases. These under-admit: a refund for a closed shard that arrives before the flip
+is capped at shard 0's own share; a shard an old process recreates after the collapse, or one
+left from an earlier bucket generation, is deleted with its balance dropped (what it owes is
+charged to shard 0); a refund for a lease on such a shard is dropped once the collapse
+has closed it, and a soft limit's debit for a request it admitted is not recorded; and a
+refund overtaken, within one of its round trips, by its collapse finishing, a raise and a
+second collapse closing the bucket is dropped (#907). These can also over-admit, by a
+bounded amount:
+
+- A lease opened on a bucket item still stored in the pre-v0.18 form does not follow its
+  shard to shard 0. What it returns after the collapse read its shard is lost, and so is
+  what it adds: a positive `adjust()` lost this way is spent again (#896).
+- A limit change that lands on a closed shard in the moment between the collapse's last read
+  of it and the flip is counted under the old parameters, never above the new capacity.
+- If shard 0 itself was deleted or expired while a collapse was stopped, the re-run deletes
+  the closed shards with what they held or owed, and the next request creates a full bucket.
+- A shard left from an earlier bucket generation at a slot at or above the stored count is
+  not closed with the rest. A client still using it keeps doing so, as it did before the
+  collapse, until the drain deletes it.
+- A limit change that reaches a closed shard still stored in the pre-v0.18 form applies the
+  new refill rate back to that shard's last refill, as it does on any such item (#905).
+- A positive `adjust()` on a lease whose shard was left from an earlier bucket generation,
+  made after the collapse has deleted that shard, is not charged (#906).
+- A positive `adjust()` on a lease that was open across two collapses of its bucket, made
+  after the second has deleted the shard at its key, is not charged (#915).
+
+A bucket that is already one shard, or has no bucket, is left alone. Each collapse writes a
+`bucket_shards_collapsed` audit event, and the Python API is
+`Repository.collapse_shards(entity_id, resource)`.
+
+**Cost.** A collapse from `S` shards is `4S + 4 + 2 × ceil((S − 1) / 16)` write units (14 at
+2 shards, 136 at 32; each batch of 64 after the first adds two, about 8,500 at 2048) and
+about `3S` strongly consistent read units (plus two index queries), once; discovery with
 `list-over-sharded` adds the one table scan.
 
 

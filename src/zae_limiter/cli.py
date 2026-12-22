@@ -5035,11 +5035,14 @@ def entity_collapse_shards(
 
     ENTITY_ID is the entity (e.g., 'user-123'); give --resource with it, or
     --all to find every bucket stored above --threshold shards and collapse
-    each. A dripping limit keeps its balance exactly (every shard's balance is
-    folded onto the one that remains); a quota is reset to a fresh period, as
-    ``entity reset`` does, so up to one allowance is granted again. Running
-    clients adopt the single shard on their next request. Safe to repeat: a
-    collapse that stopped part-way is finished by running it again.
+    each. A dripping limit keeps its balance exactly (the shard that remains
+    takes in what every other shard held or owed); a quota is reset to a fresh
+    period, as ``entity reset`` does, so up to one allowance is granted again.
+    While its shards are being closed the bucket answers 429 (retry shortly):
+    well under a second for a bucket of a few shards, longer for thousands.
+    Running clients adopt the single shard on their next request. Safe to
+    repeat: a collapse that stopped part-way is finished by running it again,
+    and one stopped while closing leaves the bucket answering 429 until then.
 
     \f
 

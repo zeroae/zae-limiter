@@ -40,6 +40,7 @@ from .bucket import (
     express_at,
     express_created,
     fill_params,
+    settle,
 )
 from .config_cache import CacheStats as CacheStats
 from .exceptions import (
@@ -426,7 +427,8 @@ _SPLIT_RETURN_ATTEMPTS = 8
 _SPLIT_RETURN_SHARDS = 100
 _COLLAPSE_ATTEMPTS = 3
 _COLLAPSE_PASSES = 3
-_COLLAPSE_WORKERS = 16
+_DRAIN_CHUNK = 16
+_FLIP_ATTEMPTS = 8
 _SEED_TOKEN = {
     schema.BUCKET_FIELD_TK: "t",
     schema.BUCKET_FIELD_TC: "c",
@@ -4954,8 +4956,14 @@ class SyncRepository:
         image is not written to and teaches this process nothing. A process
         that knows no generation for the bucket has not asked shard 0 yet, so
         no sibling agrees with it: unknown is not generation 0.
+
+        So is a sibling carrying a collapse's fence (#859), whatever its
+        generation: it is retired, and shard 0 says whether the collapse has
+        flipped yet.
         """
-        return shard_id != 0 and _stamped_sgen(item) != self._bucket_generations.get(key)
+        return shard_id != 0 and (
+            schema.collapse_fenced(item) or _stamped_sgen(item) != self._bucket_generations.get(key)
+        )
 
     def _recover_sibling(
         self,
@@ -4976,8 +4984,9 @@ class SyncRepository:
         the disagreement may be this process's own stale cache. Then, with the
         request's own clock reading and write budget:
 
-        - the sibling carries shard 0's generation after all and shard 0 still
-          counts it: the write is sent to it again;
+        - the sibling carries shard 0's generation after all, shard 0 still
+          counts it and no collapse has closed it: the write is sent to it
+          again;
         - shard 0 is now a single shard (a collapse landed, and the sibling is
           the orphan it has not deleted yet): the write goes to shard 0;
         - anything else, or a second disagreement in one request
@@ -4992,7 +5001,11 @@ class SyncRepository:
         target: int | None = None
         if not recovered:
             count = self.refresh_bucket_generation(entity_id, resource)
-            if _stamped_sgen(item) == self._bucket_generations[key] and shard_id < count:
+            if (
+                _stamped_sgen(item) == self._bucket_generations[key]
+                and shard_id < count
+                and (not schema.collapse_fenced(item))
+            ):
                 target = shard_id
             elif count == 1:
                 target = 0
@@ -5712,7 +5725,13 @@ class SyncRepository:
             if soft:
                 landed = self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
                 if landed is not None:
-                    after_soft, soft_debited = landed
+                    soft_states, soft_debited, followed = landed
+                    if not followed:
+                        after_soft = soft_states
+                    else:
+                        for state in new_states:
+                            if state.limit_name in soft_debited:
+                                settle(state, soft[state.limit_name] // 1000, now_ms)
             result = self._image_result(
                 new_item, after_soft, shard_id, success=True, bypassed=bypassed
             )
@@ -5726,7 +5745,7 @@ class SyncRepository:
         shard_id: int,
         soft: dict[str, int],
         item: dict[str, Any],
-    ) -> tuple[list[BucketState], frozenset[str]] | None:
+    ) -> tuple[list[BucketState], frozenset[str], bool] | None:
         """Debit the soft limits of an admitted request (ADR-154, ADR-151).
 
         By ADR-155's debit pair (:meth:`debit_fill_instants`). It never
@@ -5734,8 +5753,9 @@ class SyncRepository:
         once on an error out of the pair, it loses the reporting (``tc`` and
         the overdraw) and, for a request whose ``limits=`` override declares
         the limit hard, that request's debit (#871). Returns the states of
-        the image the debit landed on and the limits it debited, or None
-        when it is not known to have landed: given up, or failed, which
+        the image the debit landed on, the limits it debited and whether that
+        image is shard 0's, where the debit followed a collapse (ADR-157), or
+        None when it is not known to have landed: given up, or failed, which
         includes a write whose reply was lost and that may have landed.
         """
         try:
@@ -5746,7 +5766,7 @@ class SyncRepository:
                 soft,
                 item=item,
                 attempts=_SOFT_DEBIT_ATTEMPTS,
-                counter=True,
+                generation=None,
             )
         except Exception:
             logger.warning(
@@ -5770,7 +5790,7 @@ class SyncRepository:
         *,
         item: dict[str, Any] | None = None,
         attempts: int | None = None,
-        counter: bool = True,
+        generation: int | None = None,
     ) -> list[BucketState] | None:
         """Debit fill instants with no admission test (ADR-155): ADR-154's debit pair.
 
@@ -5794,16 +5814,33 @@ class SyncRepository:
         None; without, a debit the item still holds is never given up —
         dropping it would forgive the debt — and raises
         ``RateLimiterUnavailable`` after :data:`_DEBIT_ATTEMPTS`, as a
-        persistent backend error does (#682). ``counter=False`` leaves ``tc``
-        alone: a debt moved between shards (ADR-157) is not new consumption.
+        persistent backend error does (#682).
 
         Each write is pinned on the bucket generation of the image it was
         planned from (#858). A best-effort debit (``attempts`` with ``item``)
         whose bucket was replaced by one of another generation is given up:
         it belongs to the bucket that admitted the request.
+
+        A debit for a shard N>0 that a collapse has closed or deleted is
+        written to shard 0 instead (:meth:`_collapse_root`, ADR-157, #859):
+        the collapse's flip takes the shard's balance in there, so the debt is
+        kept; for a closed stray the flip does not count, shard 0 is charged
+        as the drain would charge it (a best-effort debit, ``attempts``, is
+        given up: its refund would have nowhere to go). A closed shard of
+        another generation at the key is not the debt's own. ``generation``
+        (v0.19.0) is the bucket generation the debt was made in, which tells a
+        collapsed shard from one that was swept or replaced; without it the
+        generation of the first image is used, and a shard already gone with
+        no image is skipped as above.
         """
         landed = self._debit_fill_pair(
-            entity_id, resource, shard_id, debits, item=item, attempts=attempts, counter=counter
+            entity_id,
+            resource,
+            shard_id,
+            debits,
+            item=item,
+            attempts=attempts,
+            generation=generation,
         )
         return None if landed is None else landed[0]
 
@@ -5816,19 +5853,21 @@ class SyncRepository:
         *,
         item: dict[str, Any] | None,
         attempts: int | None,
-        counter: bool,
-    ) -> tuple[list[BucketState], frozenset[str]] | None:
-        """:meth:`debit_fill_instants`, saying also which limits it debited.
+        generation: int | None,
+    ) -> tuple[list[BucketState], frozenset[str], bool] | None:
+        """:meth:`debit_fill_instants`, saying also which limits it debited, and where.
 
         The second value names the limits the write that landed debited:
         ``debits`` less those skipped because the item no longer held them. The
         image cannot say it, since a limit skipped on one attempt can be back
-        on the item by the one that lands.
+        on the item by the one that lands. The third says the write landed on
+        shard 0 behind a collapse, not on ``shard_id``.
         """
         client = self._get_client()
         fill_key = (self._namespace_id, entity_id, resource, shard_id)
         current = item
         fresh = item is not None
+        followed = False
         if current is None:
             cached = self._fill_images.get(fill_key)
             if cached is not None:
@@ -5836,11 +5875,30 @@ class SyncRepository:
             else:
                 current = self._read_bucket_item(entity_id, resource, shard_id)
                 fresh = True
+        if generation is None and current is not None:
+            generation = _stamped_sgen(current)
         for _attempt in range(attempts or _DEBIT_ATTEMPTS):
+            if (
+                shard_id != 0
+                and generation is not None
+                and (schema.collapse_fenced(current) or (current is None and fresh))
+            ):
+                owed = attempts is None
+                current = self._collapse_root(
+                    entity_id,
+                    resource,
+                    generation,
+                    gone=current is None or (not owed and _stamped_sgen(current) != generation),
+                    owed=owed,
+                )
+                shard_id, fresh = (0, True)
+                fill_key = (self._namespace_id, entity_id, resource, 0)
+                followed = True
             if (
                 attempts is not None
                 and item is not None
                 and (current is not None)
+                and (not followed)
                 and (_stamped_sgen(current) != _stamped_sgen(item))
             ):
                 return None
@@ -5880,7 +5938,7 @@ class SyncRepository:
                 resource,
                 shard_id,
                 writes,
-                dict(debits) if counter else {},
+                dict(debits),
                 {},
                 now_ms=t_ms,
                 ttl_seconds=None,
@@ -5909,7 +5967,7 @@ class SyncRepository:
             new_item = response["Attributes"]
             self._fill_images.store(fill_key, new_item)
             self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
-            return (self._deserialize_composite_bucket(new_item), frozenset(debits))
+            return (self._deserialize_composite_bucket(new_item), frozenset(debits), followed)
         if fresh:
             debits = self._skip_gone_fill_debits(
                 current, self._held_fill_instants(current), debits, resource, shard_id
@@ -5964,11 +6022,12 @@ class SyncRepository:
 
         A write that must land (a debit, a parameter sync, a reset) waits for a
         raise rather than fail (ADR-156): the raise is one transaction, done in
-        far less than ``schema.RAISE_MARKER_MS``, the most this waits.
+        far less than ``schema.RAISE_MARKER_MS``, the most this waits. A
+        collapse's fence (ADR-157) never lapses, so it is never waited for.
         """
         now_ms = self._now_ms()
         deadline = schema.raise_deadline(item, now_ms)
-        if deadline is None:
+        if deadline is None or schema.collapse_fenced(item):
             return False
         time.sleep(min(deadline - now_ms, schema.RAISE_MARKER_MS) / 1000)
         return True
@@ -6005,7 +6064,7 @@ class SyncRepository:
         names: dict[str, str] = {"#zxi": schema.BUCKET_FIELD_XI}
         values: dict[str, Any] = {":zxi": {"N": str(now_ms)}, ":zxir": {"N": str(xi)}}
         sets = ["#zxi = :zxi"]
-        guard, guard_names, guard_values = schema.raise_guard(now_ms)
+        guard, guard_names, guard_values = schema.raise_guard(now_ms, through_fence=shard_id == 0)
         conditions = ["attribute_exists(PK)", "#zxi = :zxir", guard]
         conditions.append(schema.generation_pin(_stamped_sgen(item), names, values))
         names.update(guard_names)
@@ -6159,7 +6218,9 @@ class SyncRepository:
             "(attribute_not_exists(#zsc) OR #zsc = :zsc)" if shard_count == 1 else "#zsc = :zsc"
         )
         conditions.append(schema.generation_pin(sgen, names, values))
-        guard, guard_names, guard_values = schema.raise_guard(now_ms)
+        guard, guard_names, guard_values = schema.raise_guard(
+            now_ms, through_fence=not guards and shard_id == 0
+        )
         conditions.append(guard)
         names.update(guard_names)
         values.update(guard_values)
@@ -6285,7 +6346,7 @@ class SyncRepository:
             "(attribute_not_exists(#zsc) OR #zsc = :zsc)" if shard_count == 1 else "#zsc = :zsc"
         )
         guard, guard_names, guard_values = schema.raise_guard(
-            self._now_ms() if now_ms is None else now_ms
+            self._now_ms() if now_ms is None else now_ms, through_fence=shard_id == 0
         )
         conditions.append(guard)
         names.update(guard_names)
@@ -6325,7 +6386,11 @@ class SyncRepository:
         (ADR-157, #858): the bucket was replaced, and the replacement never
         lent these tokens. The one generation change a return follows is a
         collapse of this very bucket (:func:`_follows_collapse`), whose shard 0
-        still holds the debit.
+        still holds the debit. A return to a shard N>0 that the collapse has
+        closed or deleted, or that a raise after the collapse created again,
+        goes to shard 0 instead (:meth:`_collapse_root`, #859): the flip takes
+        the shard's balance, the debit in it, in there. One for a closed stray
+        the flip does not count is dropped with the stray's balance.
 
         A return that finds its shard split since the debit, at a higher
         ``shard_count`` than the one passed in, is spread over that shard and
@@ -6368,6 +6433,18 @@ class SyncRepository:
                 return True
             if self._wait_out_raise(image):
                 image = self._read_bucket_item(entity_id, resource, shard_id)
+            if shard_id != 0 and generation is not None:
+                if image is not None and _stamped_sgen(image) != generation:
+                    root = self._collapse_root(
+                        entity_id, resource, generation, gone=True, owed=False
+                    )
+                    if root is not None:
+                        image, shard_id = (root, 0)
+                elif image is None or schema.collapse_fenced(image):
+                    image = self._collapse_root(
+                        entity_id, resource, generation, gone=image is None, owed=False
+                    )
+                    shard_id = 0
             if image and generation is not None and (_stamped_sgen(image) != generation):
                 if not _follows_collapse(image, shard_id, generation):
                     logger.debug("Fill-instant return dropped: the bucket was replaced")
@@ -6380,7 +6457,7 @@ class SyncRepository:
                 return False
             returns, expressed_ms, shard_count = rebuilt
             if shard_count > debit_count:
-                return self._return_after_raise(
+                landed = self._return_after_raise(
                     entity_id,
                     resource,
                     shard_id,
@@ -6390,8 +6467,49 @@ class SyncRepository:
                     reserved,
                     counter=counter,
                 )
+                if landed is not None:
+                    return landed
         logger.debug("Fill-instant return dropped: its pins kept moving")
         return False
+
+    def _collapse_root(
+        self, entity_id: str, resource: str, generation: int, *, gone: bool, owed: bool
+    ) -> dict[str, Any] | None:
+        """Shard 0's item, when a write to a shard N>0 of ``generation`` belongs there.
+
+        A collapse closes the shards below its count with a fence, takes the
+        balance of each one of its generation into shard 0 in its flip, then
+        deletes them (ADR-157, #859). No request may move a closed shard's
+        balance, so a refund or a debit for a lease on one is written to
+        shard 0, where that balance ends up: the total is the same.
+
+        ``gone`` says the write's own shard is not at the key: nothing is, or
+        a shard of another generation (closed or not; a debit that must be
+        kept is charged to whatever bucket is at the key, #858, so behind a
+        closed shard it is never ``gone``). Only a shard 0
+        recording the collapse of ``generation`` qualifies then: a shard swept,
+        deleted or replaced otherwise has nothing to follow. Not ``gone``, the
+        shard is there, closed: a shard 0 still at ``generation``, whose
+        collapse has not flipped yet, qualifies too.
+
+        A closed shard of a generation before shard 0's own is a stray the
+        flip does not count: its balance is dropped with it, and the drain
+        charges shard 0 only what it owes. So a debit that must be kept
+        (``owed``) is charged to shard 0, and a refund, or a debit nothing
+        would refund, has nowhere to go. Once the drain has deleted the stray
+        it is ``gone``, and a debit for it is skipped (#906).
+        None when the write has nowhere to go.
+        """
+        root = self._read_bucket_item(entity_id, resource, 0)
+        if root is None:
+            return None
+        if gone:
+            return root if _follows_collapse(root, 0, generation) else None
+        at = _stamped_sgen(root)
+        if at <= generation:
+            return root if at == generation else None
+        counted = _follows_collapse(root, 0, generation) and (not schema.collapse_fenced(root))
+        return root if counted or owed else None
 
     def _return_after_raise(
         self,
@@ -6404,7 +6522,7 @@ class SyncRepository:
         reserved: dict[str, int] | None,
         *,
         counter: bool,
-    ) -> bool:
+    ) -> bool | None:
         """Return debits made on ``shard_id`` when the bucket had ``debit_count`` shards (#857).
 
         ``image`` is the shard as a refused return found it, at a higher count.
@@ -6436,7 +6554,15 @@ class SyncRepository:
         and a raise in progress on the shard is waited out before either. A
         collapse of this very bucket landing under the plan is followed
         (:func:`_follows_collapse`), as :meth:`return_fill_instants` follows
-        one: shard 0 still holds the debit. Returns whether it landed.
+        one: shard 0 still holds the debit.
+
+        Nothing is spread over a bucket a collapse has closed (ADR-157, #859):
+        no request moves a closed shard N>0, and the flip takes every one of
+        them into shard 0. Nor from a shard N>0 that is gone or replaced,
+        which a collapse may have deleted. Both are left to the caller, which
+        sends the return whole and follows a collapse to shard 0.
+
+        Returns whether it landed, or None when it is the caller's to send.
         """
         client = self._get_client()
         generation = _stamped_sgen(image)
@@ -6448,6 +6574,10 @@ class SyncRepository:
             if current is not None and _follows_collapse(current, shard_id, generation):
                 generation = _stamped_sgen(current)
                 debit_count = 1
+            if schema.collapse_fenced(current) or (
+                shard_id != 0 and (current is None or _stamped_sgen(current) != generation)
+            ):
+                return None
             if current is None or _stamped_sgen(current) != generation:
                 logger.debug("Fill-instant return dropped: the bucket was replaced")
                 return False
@@ -6858,10 +6988,15 @@ class SyncRepository:
                     "SK": {"S": schema.sk_state()},
                 },
                 UpdateExpression="SET shard_count = :new",
-                ConditionExpression="shard_count = :old",
+                ConditionExpression="shard_count = :old AND attribute_not_exists(#dc) AND (attribute_not_exists(#rx) OR #rx < :fence)",
+                ExpressionAttributeNames={
+                    "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
+                    "#rx": schema.BUCKET_FIELD_RAISE,
+                },
                 ExpressionAttributeValues={
                     ":old": {"N": str(current_count)},
                     ":new": {"N": str(new_count)},
+                    ":fence": {"N": str(schema.COLLAPSE_FENCE)},
                 },
                 ReturnValuesOnConditionCheckFailure="ALL_OLD",
             )
@@ -12110,6 +12245,20 @@ class SyncRepository:
         ``shard_count`` the index did not list is probed by key too.
         """
         raw = self._read_shard_items(entity_id, resource, probe_below_count=True)
+        if 0 in raw:
+            generation = _stamped_sgen(raw[0])
+            raw = {
+                shard_id: item
+                for shard_id, item in raw.items()
+                if not shard_id or _stamped_sgen(item) >= generation
+            }
+        if any(schema.collapse_fenced(item) for item in raw.values()):
+            raise RateLimiterUnavailable(
+                "a shard collapse of this bucket has not finished; run it again, then retry",
+                stack_name=self.stack_name,
+                entity_id=entity_id,
+                resource=resource,
+            )
         shards = [
             bucket_ops.ReadShard(
                 shard_id=shard_id,
@@ -12258,9 +12407,10 @@ class SyncRepository:
         Returns ``(entity_id, resource, highest stored count)`` sorted by count,
         largest first. A bucket a pre-#745 aggregator walked past
         ``MAX_SHARD_COUNT`` is the target; the default threshold finds exactly
-        those, since nothing this version writes exceeds it. Orphan shards a
-        stopped collapse left behind are listed too (under the count they
-        store), which is how an interrupted collapse is found again.
+        those, since nothing this version writes exceeds it. A bucket whose
+        collapse stopped part-way is listed whatever its count, which is how
+        it is found again: a shard 0 still recording shards to drain (under
+        the count the flip replaced), and any shard the collapse closed.
 
         Cost: a **table scan** filtered to this namespace's bucket items
         (DynamoDB reads, and bills, every item scanned; ~0.5 RCU per 4 KB
@@ -12270,20 +12420,29 @@ class SyncRepository:
         found: dict[tuple[str, str], int] = {}
         params: dict[str, Any] = {
             "TableName": self.table_name,
-            "FilterExpression": "begins_with(PK, :ns) AND SK = :sk AND shard_count > :cap",
+            "FilterExpression": "begins_with(PK, :ns) AND SK = :sk AND (shard_count > :cap OR attribute_exists(#dc) OR #rx = :hold)",
+            "ExpressionAttributeNames": {
+                "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
+                "#rx": schema.BUCKET_FIELD_RAISE,
+            },
             "ExpressionAttributeValues": {
                 ":ns": {"S": f"{self._namespace_id}/BUCKET#"},
                 ":sk": {"S": schema.sk_state()},
                 ":cap": {"N": str(threshold)},
+                ":hold": {"N": str(schema.COLLAPSE_FENCE)},
             },
-            "ProjectionExpression": "PK, shard_count",
+            "ProjectionExpression": "PK, shard_count, #dc",
         }
         while True:
             response = client.scan(**params)
             for item in response.get("Items", []):
                 _, entity_id, resource, _shard = schema.parse_bucket_pk(item["PK"]["S"])
                 key = (entity_id, resource)
-                found[key] = max(found.get(key, 0), int(item["shard_count"]["N"]))
+                stored = max(
+                    int(item.get(name, {}).get("N", "1"))
+                    for name in ("shard_count", schema.BUCKET_FIELD_DRAIN_COUNT)
+                )
+                found[key] = max(found.get(key, 0), stored)
             last = response.get("LastEvaluatedKey")
             if not last:
                 break
@@ -12297,35 +12456,40 @@ class SyncRepository:
     def collapse_shards(
         self, entity_id: str, resource: str, *, principal: str | None = None
     ) -> ShardCollapseResult:
-        """Collapse an over-sharded bucket back to one shard (ADR-157, #747).
+        """Collapse an over-sharded bucket back to one shard (ADR-157, #747, #859).
 
         A bucket the pre-#745 aggregator walked past ``MAX_SHARD_COUNT`` admits
-        almost nothing and nothing lowered its ``shard_count``. This does, in
-        three steps:
+        almost nothing and nothing lowered its ``shard_count``. This does:
 
-        1. **Flip** shard 0 to ``shard_count = 1`` under a newer bucket
-           generation, so every client that learns the item learns the lower
-           count and no shard N>0 can be created beside it (the create is
-           guarded on shard 0). Its dripping limits keep their balance at the
-           whole capacity, ``wcu`` starts full, and each quota is **reset**
-           (an operator reset, ADR-149): a fresh period at one shard.
-        2. **Drain** every other shard by deleting it. A shard a hot entity
-           raised into existence after the flip carries the new generation and
-           is left alone.
-        3. **Fold** the balance each drained shard's dripping limits held,
-           evaluated at the flip's instant, onto shard 0 as an exact return, and
-           any debt it still owes as a debit (``counter=False``: usage is not
-           rewritten).
+        1. **Close.** Shard 0 and then every shard below its count are stamped
+           with a marker that never lapses, 64 shards a transaction, so no request
+           debits or credits a closed shard N>0 again and no shard is created
+           meanwhile. A closed shard answers the contended 429: shard 0 from
+           the first write, the whole bucket from the last shard closed until
+           the flip. A limit change still reaches every shard.
+        2. **Flip.** One write makes shard 0 the whole bucket
+           (``shard_count = 1`` under a newer bucket generation) and reopens
+           it, holding what every closed shard's dripping limits held, or
+           owed, beside its own: the bucket's balance is the sum it had.
+           ``wcu`` starts full, and each quota is **reset** (an operator
+           reset, ADR-149): a fresh period at one shard. Every client that
+           learns shard 0 learns the lower count, and no shard N>0 can be
+           created beside it (the create is guarded on shard 0).
+        3. **Drain.** The closed shards are deleted, up to 16 a transaction.
+           A shard the flip did not count (one an older process recreated)
+           loses its balance and has what it owes charged to shard 0.
 
-        A quota's balance on a drained shard is dropped, so a quota can admit
-        up to one extra allowance in the period the collapse runs. From the flip
-        until a shard is deleted, a client that has not yet read shard 0 can
-        spend that shard's refill while shard 0 already earns at the full rate:
-        at most the limit's refill over that time. A call that stops part-way
-        leaves that open, so call it again promptly; it finishes the drain
-        without folding refill shard 0 has earned since. Processes older than
-        the release that introduced this call can still recreate a drained
-        shard at the count they cached: restart them first. The ADR-149 operation records are kept.
+        A quota's balance on a closed shard is dropped, so a quota can admit
+        up to one extra allowance in the period the collapse runs.
+
+        **A call that stops part-way must be run again**: it resumes where the
+        last one stopped. Stopped before the flip, the bucket keeps answering
+        429 until it is; stopped after, the bucket works and only its shard
+        count cannot be raised until the drain is done. A lease opened before
+        the collapse returns its tokens to shard 0. Processes older than the
+        release that introduced this call can still recreate a closed shard at
+        the count they cached: restart them first. The ADR-149 operation
+        records are kept.
 
         Args:
             entity_id: Entity whose bucket to collapse.
@@ -12334,179 +12498,447 @@ class SyncRepository:
 
         Returns:
             What was found and done; see :class:`ShardCollapseResult`.
+            ``remaining`` above 0 means shards are still to delete: call again.
 
         Raises:
             VersionMismatchError: The stack's Lambdas predate the release.
-            RateLimiterUnavailable: Another writer kept changing shard 0
-                through every attempt.
+            RateLimiterUnavailable: Another writer kept changing the bucket
+                through every attempt, or the bucket carries more limits than
+                one write can pin.
         """
         validate_identifier(entity_id, "entity_id")
         validate_resource(resource)
         _validate_principal(principal)
         self._require_collapse_readers()
         client = self._get_client()
-        plan: shard_lower.FlipPlan | None = None
-        item: dict[str, Any] | None = None
-        for attempt in range(_COLLAPSE_ATTEMPTS):
-            item = self._read_bucket_item(entity_id, resource, 0)
-            if item is None:
-                return ShardCollapseResult(entity_id, resource, 0, 0, 0)
-            if self._wait_out_raise(item):
-                continue
-            plan = shard_lower.plan_flip(
-                self.table_name, self._namespace_id, entity_id, resource, item, self._now_ms()
-            )
-            if plan is None:
-                break
-            try:
-                client.update_item(**plan.update)
-            except ClientError as e:
-                if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
-                    raise
-                plan = None
-                time.sleep(random.uniform(0, 0.05 * 2**attempt))
-                continue
-            break
-        else:
-            raise RateLimiterUnavailable(
-                "shard 0 kept changing through every attempt of the collapse; retry it"
-            )
-        assert item is not None
-        from_count = plan.from_count if plan else shard_raise.stored_count(item)
-        prior_gen = shard_lower.stored_generation(item)
-        sgen = plan.sgen if plan else shard_lower.stored_generation(item)
-        t_flip = plan.t_flip if plan else self._now_ms()
-        self.refresh_bucket_generation(entity_id, resource)
+        found = self._fence_and_flip(entity_id, resource)
+        root = self._read_bucket_item(entity_id, resource, 0)
+        if root is None:
+            dropped, left = self._drop_closed_shards(client, entity_id, resource)
+            if dropped or left:
+                self._log_audit_event(
+                    action=AuditAction.BUCKET_SHARDS_COLLAPSED,
+                    entity_id=entity_id,
+                    principal=principal,
+                    resource=resource,
+                    details={"from_count": 0, "drained": dropped, "remaining": left},
+                )
+            return ShardCollapseResult(entity_id, resource, 0, dropped, left)
+        if found is None or shard_raise.stored_count(root) != 1:
+            raise self._collapse_interrupted(resource)
+        sgen = shard_lower.stored_generation(root)
+        self._adopt_bucket_generation(entity_id, resource, 1, sgen)
+        pending = schema.BUCKET_FIELD_DRAIN_COUNT in root
+        drain_count = int(root[schema.BUCKET_FIELD_DRAIN_COUNT]["N"]) if pending else 1
         drained = 0
         kept: set[int] = set()
         busy: set[int] = set()
+        tried: set[int] = set()
         for pass_number in range(_COLLAPSE_PASSES):
             listed = {
                 schema.parse_bucket_pk(pk)[3]
                 for pk in self._discover_entity_bucket_pks(entity_id, resource)
             }
-            slots = (set(range(1, from_count)) if pass_number == 0 else set()) | listed
+            slots = (set(range(1, drain_count)) if pass_number == 0 else busy) | listed
             slots -= {0} | kept
-            if not slots:
-                busy = set()
-                break
             busy = set()
+            if not slots:
+                break
             ordered = sorted(slots)
-            for start in range(0, len(ordered), _COLLAPSE_WORKERS):
-                chunk = ordered[start : start + _COLLAPSE_WORKERS]
-                outcomes = self._run_in_executor(
-                    *[
-                        lambda shard=shard: self._drain_shard(entity_id, resource, shard, sgen)
-                        for shard in chunk
-                    ]
-                )
-                images: list[dict[str, Any]] = []
-                for shard, outcome, image in outcomes:
-                    if outcome == "deleted":
-                        drained += 1
-                        assert image is not None
-                        images.append(image)
-                    elif outcome == "kept":
+            for start in range(0, len(ordered), _DRAIN_CHUNK):
+                chunk = ordered[start : start + _DRAIN_CHUNK]
+                images = self._read_slots(entity_id, resource, chunk)
+                ready: dict[int, dict[str, Any]] = {}
+                for shard in chunk:
+                    image = images.get(shard)
+                    if image is not None and shard_lower.retired_by(image, sgen):
+                        ready[shard] = image
+                        continue
+                    if image is not None:
                         kept.add(shard)
-                    elif outcome == "busy":
-                        busy.add(shard)
-                self._fold_drained(entity_id, resource, images, prior_gen, t_flip)
+                    if shard in tried:
+                        tried.discard(shard)
+                        drained += 1
+                if not ready:
+                    continue
+                if self._drain_shards(entity_id, resource, list(ready.values()), sgen):
+                    drained += len(ready)
+                    tried -= ready.keys()
+                else:
+                    busy |= ready.keys()
+                    tried |= ready.keys()
+        if busy:
+            there = self._read_slots(entity_id, resource, sorted(busy))
+            still = {shard for shard, image in there.items() if shard_lower.retired_by(image, sgen)}
+            drained += len(busy - still)
+            busy = still
+        if pending and (not busy):
+            self._finish_drain(client, root, sgen)
         self._log_audit_event(
             action=AuditAction.BUCKET_SHARDS_COLLAPSED,
             entity_id=entity_id,
             principal=principal,
             resource=resource,
-            details={"from_count": from_count, "drained": drained, "remaining": len(busy)},
+            details={"from_count": found, "drained": drained, "remaining": len(busy)},
         )
-        return ShardCollapseResult(entity_id, resource, from_count, drained, len(busy))
+        return ShardCollapseResult(entity_id, resource, found, drained, len(busy))
 
-    def _drain_shard(
-        self, entity_id: str, resource: str, shard: int, sgen: int
-    ) -> tuple[int, str, dict[str, Any] | None]:
-        """Delete one shard N>0 of a collapsed bucket: ``(shard, outcome, image it held)``.
+    def _collapse_interrupted(self, resource: str) -> RateLimiterUnavailable:
+        """The error of a collapse the bucket kept changing under."""
+        return RateLimiterUnavailable(
+            "the bucket kept changing through every attempt of the collapse; run it again (a collapse that stopped before its flip leaves the bucket answering 429 until it is run again)",
+            stack_name=self.stack_name,
+            resource=resource,
+        )
 
-        ``outcome`` is ``deleted``, ``absent`` (no item), ``kept`` (it carries the
-        flip's generation or a later one: raised into existence since, so the
-        new bucket's) or ``busy`` (a raise marker that outlasted the wait).
+    def _drop_closed_shards(self, client: Any, entity_id: str, resource: str) -> tuple[int, int]:
+        """Delete the shards a collapse closed, for a bucket whose shard 0 is gone.
+
+        With no shard 0 what they hold or owe has nowhere to go: it is dropped
+        with them, and the next request creates the bucket full. Left in
+        place nothing would ever remove them, and that shard 0 would start
+        empty beside them (ADR-156). Each transaction deletes up to
+        ``_DRAIN_CHUNK`` of the closed shards the index lists and checks
+        shard 0 is still absent: once it exists again, a collapse takes them
+        in instead. Returns how many were deleted and how many were not (a
+        transaction that loses a condition deletes nothing: they are left to
+        the next run).
+        """
+        listed = sorted(
+            {
+                schema.parse_bucket_pk(pk)[3]
+                for pk in self._discover_entity_bucket_pks(entity_id, resource)
+            }
+            - {0}
+        )
+        if not listed:
+            return (0, 0)
+        images = self._read_slots(entity_id, resource, listed)
+        closed = [image for image in images.values() if schema.collapse_fenced(image)]
+        now_ms = self._now_ms()
+        absent = {
+            "ConditionCheck": {
+                "TableName": self.table_name,
+                "Key": self._shard_keys(entity_id, resource, [0])[0],
+                "ConditionExpression": "attribute_not_exists(PK)",
+            }
+        }
+        dropped = 0
+        for start in range(0, len(closed), _DRAIN_CHUNK):
+            chunk = closed[start : start + _DRAIN_CHUNK]
+            deletes = [
+                shard_lower.drain_delete(
+                    self.table_name,
+                    image,
+                    shard_lower.stored_generation(image) + 1,
+                    now_ms,
+                    folded=True,
+                )
+                for image in chunk
+            ]
+            try:
+                client.transact_write_items(
+                    TransactItems=[absent, *({"Delete": delete} for delete in deletes)]
+                )
+            except ClientError as e:
+                if not _is_lost_race(e):
+                    raise
+                continue
+            dropped += len(chunk)
+        return (dropped, len(closed) - dropped)
+
+    def _shard_keys(
+        self, entity_id: str, resource: str, shards: Sequence[int]
+    ) -> list[dict[str, Any]]:
+        """The item keys of ``shards`` of one bucket."""
+        return [
+            {
+                "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, shard)},
+                "SK": {"S": schema.sk_state()},
+            }
+            for shard in shards
+        ]
+
+    def _read_slots(
+        self, entity_id: str, resource: str, shards: Sequence[int]
+    ) -> dict[int, dict[str, Any]]:
+        """The items at ``shards`` of one bucket, strongly consistent, by shard (ADR-157)."""
+        keys = self._shard_keys(entity_id, resource, shards)
+        rows: list[dict[str, Any]] = []
+        for start in range(0, len(keys), 100):
+            rows += self._batch_get_all(
+                keys[start : start + 100],
+                consistent_read=True,
+                context="collapse",
+                entity_id=entity_id,
+                resource=resource,
+            )
+        return {schema.parse_bucket_pk(row["PK"]["S"])[3]: row for row in rows}
+
+    def _fence_and_flip(self, entity_id: str, resource: str) -> int | None:
+        """Close every shard and flip shard 0 to one shard (ADR-157, #859).
+
+        Returns the shard count shard 0 stored when this call found it (1 when
+        an earlier collapse already flipped it), or None when the bucket does
+        not exist. A write that loses a condition (a raise, another collapse,
+        a shard swept under the walk) is planned again from what is there; a
+        run that finds shard 0 closed resumes the walk.
+        """
+        client = self._get_client()
+        found: int | None = None
+        for attempt in range(_COLLAPSE_ATTEMPTS):
+            root = self._read_bucket_item(entity_id, resource, 0)
+            if root is None:
+                return None
+            if not schema.collapse_fenced(root) and self._wait_out_raise(root):
+                continue
+            if found is None:
+                found = shard_raise.stored_count(root)
+            try:
+                if self._close_and_flip(client, entity_id, resource, root):
+                    return found
+            except ClientError as e:
+                code = e.response.get("Error", {}).get("Code")
+                if code != "ConditionalCheckFailedException" and (not _is_lost_race(e)):
+                    raise
+            time.sleep(random.uniform(0, 0.05 * 2**attempt))
+        raise self._collapse_interrupted(resource)
+
+    def _planned_flip(
+        self, entity_id: str, resource: str, root: dict[str, Any], siblings: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """The flip's ``Update`` for shard 0 as read (``root``, storing a count above 1).
+
+        Raises:
+            RateLimiterUnavailable: the write does not fit one expression.
+        """
+        plan = shard_lower.plan_flip(
+            self.table_name, self._namespace_id, entity_id, resource, root, siblings, self._now_ms()
+        )
+        assert plan is not None
+        if shard_lower.oversized(plan.update):
+            raise RateLimiterUnavailable(
+                "the bucket carries more limits than one collapse write can pin",
+                stack_name=self.stack_name,
+                resource=resource,
+            )
+        return plan.update
+
+    def _close_and_flip(
+        self, client: Any, entity_id: str, resource: str, root: dict[str, Any]
+    ) -> bool:
+        """One attempt at the close, the walk and the flip from shard 0 as read (``root``).
+
+        True once shard 0 stores one shard. False when the caller must read
+        again: a raise held a sibling (it was waited out), a shard without a
+        fence kept turning up, or shard 0 was no longer the closed bucket
+        this walked when the flip came. A lost condition raises
+        ``ClientError``.
+
+        Shard 0 is closed first (``shard_lower.close_root``, a marker that
+        refuses every admission and every shard create), so nothing appears
+        behind the walk. Its siblings of the same generation, or an earlier
+        one, are then fenced ``shard_lower.FENCE_BATCH`` a transaction, each
+        transaction checking shard 0 is still closed, until one strongly
+        consistent read shows all of them fenced. That read is what the flip
+        folds: no request debits or credits a fenced shard. A sibling of an
+        earlier generation is a stray: closed with the rest, never folded, and
+        removed by the drain. One of a later generation is not this bucket's:
+        the walk neither closes nor counts it. Only slots below the count are
+        walked; a stray at or above it is left to the drain.
+
+        The flip must fit one expression, which is checked before the first
+        write: found out after it, the bucket would stay closed for good.
+        """
+        count = shard_raise.stored_count(root)
+        if count <= 1:
+            return True
+        generation = shard_lower.stored_generation(root)
+        if not schema.collapse_fenced(root):
+            self._planned_flip(entity_id, resource, root, [])
+            response = self._update_stamp(
+                client,
+                **shard_lower.close_root(self.table_name, root, self._now_ms()),
+                ReturnValues="ALL_NEW",
+            )
+            root = cast(dict[str, Any], response["Attributes"])
+        for _ in range(_COLLAPSE_PASSES):
+            images = self._read_slots(entity_id, resource, range(1, count))
+            retiring = [
+                image
+                for _, image in sorted(images.items())
+                if shard_lower.stored_generation(image) <= generation
+            ]
+            unfenced = [image for image in retiring if not schema.collapse_fenced(image)]
+            if not unfenced:
+                counted = [
+                    image
+                    for image in retiring
+                    if shard_lower.stored_generation(image) == generation
+                ]
+                return self._flip_closed(client, entity_id, resource, count, generation, counted)
+            for image in unfenced:
+                if self._wait_out_raise(image):
+                    return False
+            for start in range(0, len(unfenced), shard_lower.FENCE_BATCH):
+                self._fence(client, root, unfenced[start : start + shard_lower.FENCE_BATCH])
+        return False
+
+    def _fence(self, client: Any, root: dict[str, Any], images: list[dict[str, Any]]) -> None:
+        """Close one batch of siblings behind a check of the closed shard 0 (``root``).
+
+        A transaction conflict (a request in flight on one of the shards, or
+        another transaction checking shard 0) changed nothing the batch was
+        planned from: it is sent again, with full jitter. A lost condition
+        raises its ``ClientError``, and the caller reads the bucket again.
+        """
+        batch = shard_lower.fence_batch(self.table_name, root, images, self._now_ms())
+        for attempt in range(_FLIP_ATTEMPTS):
+            try:
+                client.transact_write_items(TransactItems=batch)
+                return
+            except ClientError as e:
+                conflict = _is_item_transaction_conflict(e) or _cancellation_reasons(e) == {
+                    "TransactionConflict"
+                }
+                if not conflict or attempt == _FLIP_ATTEMPTS - 1:
+                    raise
+            time.sleep(random.uniform(0, 0.025 * 2**attempt))
+
+    def _flip_closed(
+        self,
+        client: Any,
+        entity_id: str,
+        resource: str,
+        count: int,
+        generation: int,
+        siblings: list[dict[str, Any]],
+    ) -> bool:
+        """Flip a closed shard 0 whose ``siblings`` are all fenced, folding them in.
+
+        Shard 0 is closed to admissions but still takes the writes that admit
+        nothing (a lease's return or debit, a parameter sync), and the flip is
+        pinned on its balances, so each attempt plans from a fresh read of it:
+        one round trip between the read and the write. The siblings are
+        closed and are not read again. A transaction, so the SDK re-sends it
+        under one token and it lands once.
+
+        False, with nothing written, when shard 0 is gone, open, or at
+        another count or generation than the walk closed: another run flipped
+        it, or the bucket was replaced, and the caller reads again. The last
+        lost attempt raises its ``ClientError``.
+        """
+        lost = 0
+        while True:
+            root = self._read_bucket_item(entity_id, resource, 0)
+            if (
+                root is None
+                or not schema.collapse_fenced(root)
+                or shard_raise.stored_count(root) != count
+                or (shard_lower.stored_generation(root) != generation)
+            ):
+                return False
+            flip = self._planned_flip(entity_id, resource, root, siblings)
+            try:
+                client.transact_write_items(TransactItems=[{"Update": flip}])
+                return True
+            except ClientError as e:
+                lost += 1
+                if lost == _FLIP_ATTEMPTS or not _is_lost_race(e):
+                    raise
+            time.sleep(random.uniform(0, 0.025 * 2**lost))
+
+    def _drain_shards(
+        self, entity_id: str, resource: str, images: list[dict[str, Any]], sgen: int
+    ) -> bool:
+        """Delete retired shards (``images``, as read) in one transaction with shard 0.
+
+        A shard the flip folded (``shard_lower.folded_by``) is only deleted.
+        Any other was never counted: its balance is dropped, and what its
+        dripping limits owe now (``shard_lower.fold_amounts``) is debited from
+        shard 0 by ``shard_lower.stray_debit`` in the same transaction as a
+        delete pinned on the image the debt was read from, so a debt is
+        charged once or its shard stays. Shard 0 is pinned on being the bucket
+        of generation ``sgen`` at one shard (ADR-157, #859, #874).
+
+        True when it committed. False when it lost a condition or a conflict:
+        nothing was written, and the caller reads the shards again. A
+        transaction that only shard 0 refused (an admission landed since the
+        read) is planned again from a fresh read of shard 0 first.
         """
         client = self._get_client()
         for attempt in range(_COLLAPSE_ATTEMPTS):
-            request = shard_lower.drain_delete(
-                self.table_name,
-                self._namespace_id,
-                entity_id,
-                resource,
-                shard,
-                sgen,
-                self._now_ms(),
-            )
+            root = self._read_bucket_item(entity_id, resource, 0)
+            if (
+                root is None
+                or shard_lower.stored_generation(root) != sgen
+                or shard_raise.stored_count(root) != 1
+            ):
+                return False
+            now_ms = self._now_ms()
+            debts: dict[str, int] = {}
+            deletes: list[dict[str, Any]] = []
+            for image in images:
+                folded = shard_lower.folded_by(image, root)
+                if not folded:
+                    for name, milli in shard_lower.fold_amounts(image, now_ms).items():
+                        if milli < 0:
+                            debts[name] = debts.get(name, 0) - milli
+                deletes.append(
+                    shard_lower.drain_delete(self.table_name, image, sgen, now_ms, folded=folded)
+                )
+            action = shard_lower.stray_debit(self.table_name, root, debts, now_ms)
+            if action is None:
+                self._reexpress_item(entity_id, resource, 0, root, now_ms)
+                continue
+            if any(shard_lower.oversized(write) for write in (*action.values(), *deletes)):
+                raise RateLimiterUnavailable(
+                    "the bucket carries more limits than one collapse write can pin",
+                    stack_name=self.stack_name,
+                    resource=resource,
+                )
             try:
-                response = client.delete_item(**request)
+                client.transact_write_items(
+                    TransactItems=[action, *({"Delete": delete} for delete in deletes)]
+                )
             except ClientError as e:
-                code = e.response.get("Error", {}).get("Code")
-                if code == "ConditionalCheckFailedException":
-                    held = cast(dict[str, Any], e.response.get("Item") or {})
-                    if shard_lower.stored_generation(held) >= sgen:
-                        return (shard, "kept", None)
-                    if self._wait_out_raise(held):
-                        continue
-                    return (shard, "busy", None)
-                if _is_item_transaction_conflict(e):
+                if not _is_lost_race(e):
+                    raise
+                reasons = e.response.get("CancellationReasons") or []
+                codes = [reason.get("Code") or "None" for reason in reasons]
+                if codes and codes[0] != "None" and all(code == "None" for code in codes[1:]):
                     time.sleep(random.uniform(0, 0.025 * 2**attempt))
                     continue
-                raise
-            old = cast(dict[str, Any] | None, response.get("Attributes"))
-            return (shard, "deleted" if old else "absent", old or None)
-        return (shard, "busy", None)
+                return False
+            if debts:
+                self._fill_images.forget((self._namespace_id, entity_id, resource, 0))
+                self._rejection_cache.forget_bucket(self._namespace_id, entity_id, resource)
+            return True
+        return False
 
-    def _fold_drained(
-        self,
-        entity_id: str,
-        resource: str,
-        images: list[dict[str, Any]],
-        prior_gen: int,
-        t_flip: int,
-    ) -> None:
-        """Move what drained shards' dripping limits held or owe onto shard 0 (ADR-157).
+    def _finish_drain(self, client: Any, root: dict[str, Any], sgen: int) -> None:
+        """Clear a finished drain's record from shard 0, so its count can be raised again.
 
-        Netted per limit for the whole chunk (``shard_lower.fold_amounts``,
-        each shard read at the instant it was orphaned), with
-        ``counter=False``: usage counters are never rewritten. A net balance is
-        an exact fill-instant return: one that loses its pins is rebuilt from
-        shard 0's image and re-sent, and dropped only after
-        ``_RETURN_ATTEMPTS`` (an under-admission). A net debt is the unbounded
-        debit pair, which is never dropped while shard 0 holds the limit.
+        A stamp: conditioned on shard 0 still being the collapsed bucket, and
+        a second send, or a later run's, finds nothing to remove.
         """
-        totals: dict[str, int] = {}
-        now_ms = self._now_ms()
-        for image in images:
-            orphaned_ms = shard_lower.orphaned_at(image, prior_gen, t_flip)
-            for name, milli in shard_lower.fold_amounts(image, orphaned_ms, now_ms).items():
-                totals[name] = totals.get(name, 0) + milli
-        if not totals:
-            return
-        first = self._read_bucket_item(entity_id, resource, 0)
-        if first is None or schema.BUCKET_FIELD_XI not in first:
-            return
-        states = {state.limit_name: state for state in self._deserialize_composite_bucket(first)}
-        returns = {
-            name: (milli, states[name])
-            for name, milli in totals.items()
-            if milli > 0 and name in states and (states[name].fill_instant is not None)
-        }
-        debts = {name: -milli for name, milli in totals.items() if milli < 0}
-        if debts:
-            self.debit_fill_instants(entity_id, resource, 0, debts, item=first, counter=False)
-        if returns:
-            self.return_fill_instants(
-                entity_id,
-                resource,
-                0,
-                returns,
-                expressed_ms=int(first[schema.BUCKET_FIELD_XI]["N"]),
-                shard_count=shard_raise.stored_count(first),
-                counter=False,
+        try:
+            self._update_stamp(
+                client,
+                TableName=self.table_name,
+                Key={"PK": root["PK"], "SK": root["SK"]},
+                UpdateExpression="REMOVE #dc",
+                ConditionExpression="attribute_exists(PK) AND #sg = :g AND #sc = :one",
+                ExpressionAttributeNames={
+                    "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
+                    "#sg": schema.BUCKET_FIELD_SGEN,
+                    "#sc": "shard_count",
+                },
+                ExpressionAttributeValues={":g": {"N": str(sgen)}, ":one": {"N": "1"}},
             )
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
 
     def _require_collapse_readers(self) -> None:
         """Refuse a collapse the stack's readers would undo (ADR-157, ADR-141 gate).

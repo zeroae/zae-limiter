@@ -1,30 +1,36 @@
-"""Collapsing an over-sharded bucket back to one shard (ADR-157, #747).
+"""Collapsing an over-sharded bucket back to one shard (ADR-157, #747, #859).
 
 A bucket the pre-#745 aggregator walked past ``MAX_SHARD_COUNT`` (2048 seen)
 admits almost nothing, and nothing lowered a ``shard_count``. The collapse is
 three steps, all of them built here as pure functions on wire-format items:
 
-1. **The flip** (:func:`plan_flip`): one ``UpdateItem`` on shard 0 that stores
-   ``shard_count = 1`` under a *newer bucket generation* (``sgen``). Every
+1. **Close** (:func:`close_root`, :func:`fence_batch`): shard 0 and then every
+   other shard of its generation, or an earlier one, are stamped with a raise
+   marker that never lapses (``schema.COLLAPSE_FENCE``). No request debits or
+   credits a fenced shard N>0 again, and nothing creates a shard while shard
+   0 is closed, so what the closed shards hold can be read once.
+2. **The flip** (:func:`plan_flip`): one ``Update`` on shard 0 stores
+   ``shard_count = 1`` under a *newer bucket generation* (``sgen``), reopens
+   it, and **folds in what every closed shard held or owed**, as one balance
+   at the flip's instant. Shard 0's own dripping limits are re-expressed from
+   their share to the whole capacity; ``wcu`` starts full; each quota is reset
+   the way ``reset_bucket`` resets it (an operator reset, ADR-149). Every
    client that learns the item learns the lower count (``_learn_shard_count``
    replaces a count on a newer generation only), and the guard every shard
-   N>0 create carries on shard 0 (``schema.shard_guard_condition``) refuses
-   to create a shard the count no longer covers. Shard 0's dripping limits are
-   re-expressed from its share to the whole capacity keeping their balance, so
-   nothing is minted; ``wcu`` starts full; each quota is reset the way
-   ``reset_bucket`` resets it (an operator reset, ADR-149), starting a fresh
-   period at one shard.
-2. **The drain** (:func:`drain_delete`): every other shard is deleted, the
-   item it held returned by the delete itself (``ALL_OLD``), conditioned on
-   not carrying the flip's generation, so a shard a hot entity legitimately
-   raised into existence afterwards is left alone.
-3. **The fold** (:func:`fold_amounts`): the balance each drained shard's
-   dripping limits held, evaluated at the flip's instant and no later (shard 0
-   already earns refill at the full rate since the flip; counting a drained
-   shard's refill after it would credit it twice), returned to shard 0 as an
-   exact fill-instant return. A debt a drained shard still owes moves too, as
-   a debit. A quota's balance on a drained shard is dropped: the flip's reset
-   already granted the new period.
+   N>0 create carries on shard 0 (``schema.shard_guard_condition``) refuses to
+   create a shard the count no longer covers. The flip records the count it
+   replaced (``drain_count``) until the drain is done, so a re-run finds every
+   closed shard by key.
+3. **The drain** (:func:`drain_delete`, :func:`stray_debit`): the closed
+   shards hold nothing the bucket still needs and are deleted. A shard the
+   flip did not fold (one an older process recreated, or left by another
+   generation) loses its balance, which nothing vouches for, and has what it
+   owes charged to shard 0 in the transaction that deletes it.
+
+The whole bucket moves in one write, so a collapse stopped anywhere, or one
+whose reply is lost, neither loses a balance nor applies one twice, and
+nothing that happens to shard 0 between the flip and the drain (a refund, a
+reset, a limit change) can be counted against a balance still to arrive.
 
 Pure: imports only ``schema``, ``schedule``, ``fill_instant``, ``fill_sync``
 and ``shard_raise`` (the helpers that read a wire-format item).
@@ -36,6 +42,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import fill_instant, fill_sync, schedule, schema, shard_raise
+
+#: Siblings one fence transaction closes: with shard 0's own action it stays
+#: well inside DynamoDB's 100 actions a transaction.
+FENCE_BATCH = 64
+
+#: DynamoDB's limit on one expression, in bytes.
+MAX_EXPRESSION_BYTES = 4096
 
 
 def _n(value: int) -> dict[str, str]:
@@ -61,7 +74,7 @@ def stored_generation(item: dict[str, Any]) -> int:
 
 @dataclass(frozen=True)
 class FlipPlan:
-    """The flip's write: ``UpdateItem`` kwargs, the generation it stamps and its instant."""
+    """The flip's ``Update``, the generation it stamps and its instant."""
 
     from_count: int
     sgen: int
@@ -80,32 +93,60 @@ def _quota_names(item: dict[str, Any]) -> list[str]:
     ]
 
 
+def _folded_in(z: int, milli: int, at_ms: int, params: fill_instant.ShardParams) -> int:
+    """Fill instant ``z`` after taking in ``milli`` millitokens: a balance, or a debt (negative).
+
+    A balance moves it back, never by more than the capacity (nothing above it
+    can be held). A debt is owed from ``at_ms`` at the earliest: a bucket that
+    has sat full since before then owes it from then, not from when it filled.
+    Several leases can leave more debt than one request may ask for, so it is
+    not held to that bound, only to what a fill instant can store: one at the
+    storable maximum admits nothing on any timescale, where refusing the flip
+    would leave the bucket closed for good.
+    """
+    if milli > 0:
+        return z - min(milli, params.capacity_milli) * params.units_per_milli
+    if milli < 0:
+        owed_from = max(z, fill_instant.stamp(at_ms, params))
+        return min(owed_from - milli * params.units_per_milli, schedule.MAX_STORED_MILLI)
+    return z
+
+
 def plan_flip(
     table_name: str,
     namespace_id: str,
     entity_id: str,
     resource: str,
     item: dict[str, Any],
+    siblings: list[dict[str, Any]],
     now_ms: int,
 ) -> FlipPlan | None:
-    """The write collapsing shard 0 (``item``, strongly consistent) to one shard.
+    """The ``Update`` collapsing a closed shard 0 (``item``, strongly consistent) to one shard.
 
     None when the item already stores a count of 1 (nothing to flip).
+    ``siblings`` are the closed shards of its generation, as a strongly
+    consistent read found them once every one was fenced: nothing moves their
+    balances after that, so they are read here once and for all.
 
     ``shard_count = 1`` and ``sgen = max(now, stored + 1)`` are stamped
-    together with ``xi = t_flip``; every dripping limit is re-expressed at
+    together with ``xi = t_flip``, the latest of ``now_ms`` and every instant
+    the items were expressed at. Every dripping limit is re-expressed at
     ``t_flip`` from its share at the stored count to the whole capacity, its
-    balance kept (``shard_raise._fill_at``, one count down); ``wcu`` is made
-    full; each quota is reset (calendar: its full effective capacity,
-    ``gc = 1``, ``rn`` bumped, ``tu`` dropped; session: its window ended and
-    applied, ``wtc`` dropped), and ``vu = 0`` sends the next acquire through
-    one materialising pass. ``collapsed_from`` records the generation the flip
-    replaced, so a refund of a debit shard 0 took before it can still land
-    (#858). Pinned on everything read: ``shard_count``,
-    ``sgen``, ``xi``, ``rf``, each fill instant (or the ``tk`` a pre-v0.18
-    item stores) with its ``cp`` / ``ra`` / ``rp`` / ``sched``, and a live
-    raise marker (``schema.raise_guard``) cancels it. Positional tokens
-    (#634): ``#sc`` / ``:sc`` / ``:scr``, ``#sg`` / ``:sg`` / ``:sgr``, ``#sgo`` / ``:sgo``,
+    balance kept (``shard_raise._fill_at``, one count down), and takes in the
+    net of what the siblings hold or owe for it then (:func:`fold_amounts`,
+    :func:`_folded_in`); ``wcu`` is made full; each quota is reset (calendar:
+    its full effective capacity, ``gc = 1``, ``rn`` bumped, ``tu`` dropped;
+    session: its window ended and applied, ``wtc`` dropped), and ``vu = 0``
+    sends the next acquire through one materialising pass. ``collapsed_from``
+    records the generation the flip replaced, so a refund of a debit the
+    bucket took before it can still land (#858, #859) and the drain can tell
+    the shards this flip folded; ``drain_count`` records the count replaced
+    until the drain is done. The fence :func:`close_root` stamped is required
+    and removed. Pinned on everything read: ``shard_count``, ``sgen``, ``xi``,
+    ``rf``, each fill instant (or the ``tk`` a pre-v0.18 item stores) with
+    its ``cp`` / ``ra`` / ``rp`` / ``sched``.
+    Positional tokens (#634): ``#sc`` / ``:sc`` / ``:scr``, ``#sg`` / ``:sg`` /
+    ``:sgr``, ``#sgo`` / ``:sgo``, ``#dc`` / ``:dc``, ``#rx`` / ``:hold``,
     ``#xi`` / ``:xi`` / ``:xir``, ``#rf`` / ``:rf`` / ``:rfr``, ``#vu``,
     ``#f{k}`` / ``:f{k}`` / ``:fb{k}`` and ``#c{f}{k}`` per dripping limit,
     ``#q{f}{m}`` / ``:q{f}{m}`` per quota.
@@ -113,27 +154,41 @@ def plan_flip(
     from_count = shard_raise.stored_count(item)
     if from_count <= 1:
         return None
-    t_flip = max(now_ms, shard_raise._expressed_at(item))
-    new_gen = max(now_ms, stored_generation(item) + 1)
+    t_flip = max(
+        now_ms,
+        shard_raise._expressed_at(item),
+        *(shard_raise._expressed_at(sibling) for sibling in siblings),
+    )
+    net: dict[str, int] = {}
+    for sibling in siblings:
+        for name, milli in fold_amounts(sibling, t_flip).items():
+            net[name] = net.get(name, 0) + milli
+    prior_gen = stored_generation(item)
+    new_gen = max(now_ms, prior_gen + 1)
+    # Shards an earlier collapse closed and did not delete are still found by
+    # key: the larger count stands until a drain finishes.
+    drain_count = max(from_count, _number(item, schema.BUCKET_FIELD_DRAIN_COUNT) or 0)
 
     names: dict[str, str] = {
         "#sc": "shard_count",
         "#sg": schema.BUCKET_FIELD_SGEN,
         "#xi": schema.BUCKET_FIELD_XI,
+        "#sgo": schema.BUCKET_FIELD_COLLAPSED_FROM,
+        "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
+        "#rx": schema.BUCKET_FIELD_RAISE,
     }
     values: dict[str, Any] = {
         ":sc": _n(1),
         ":sg": _n(new_gen),
         ":xi": _n(t_flip),
-        ":sgo": _n(stored_generation(item)),
+        ":sgo": _n(prior_gen),
+        ":dc": _n(drain_count),
+        ":hold": _n(schema.COLLAPSE_FENCE),
     }
-    names["#sgo"] = schema.BUCKET_FIELD_COLLAPSED_FROM
-    sets = ["#sc = :sc", "#sg = :sg", "#xi = :xi", "#sgo = :sgo"]
-    removes: list[str] = []
-    guard, guard_names, guard_values = schema.raise_guard(now_ms)
-    names.update(guard_names)
-    values.update(guard_values)
-    conditions = ["attribute_exists(PK)", guard]
+    sets = ["#sc = :sc", "#sg = :sg", "#xi = :xi", "#sgo = :sgo", "#dc = :dc"]
+    # Closed by this collapse (`close_root`): the flip reopens it.
+    removes = ["#rx"]
+    conditions = ["attribute_exists(PK)", "#rx = :hold"]
 
     def pin(token: str, attr: str, read: dict[str, Any] | None, alias: str) -> None:
         names[f"#{token}"] = attr
@@ -162,8 +217,12 @@ def plan_flip(
         fi_attr = schema.bucket_attr(name, schema.BUCKET_FIELD_FI)
         names[f"#f{k}"] = fi_attr
         # The partition's own budget starts full; every other limit keeps its
-        # balance at the whole capacity (the share it had, now the share).
-        values[f":f{k}"] = _n(fill_instant.created_full(t_flip, params) if is_wcu else z)
+        # balance at the whole capacity and takes in what the closed shards held.
+        values[f":f{k}"] = _n(
+            fill_instant.created_full(t_flip, params)
+            if is_wcu
+            else _folded_in(z, net.get(name, 0), t_flip, params)
+        )
         sets.append(f"#f{k} = :f{k}")
         stored_fi = item.get(fi_attr)
         if stored_fi is not None:
@@ -272,75 +331,360 @@ def plan_flip(
     )
 
 
-def drain_delete(
-    table_name: str,
-    namespace_id: str,
-    entity_id: str,
-    resource: str,
-    shard: int,
-    sgen: int,
-    now_ms: int,
-) -> dict[str, Any]:
-    """``DeleteItem`` kwargs removing one shard N>0 the flip left behind.
+def _root_pin(item: dict[str, Any], names: dict[str, str], values: dict[str, Any]) -> str:
+    """The condition that shard 0 is still closed at the count and generation ``item`` read."""
+    names.update(
+        {"#rx": schema.BUCKET_FIELD_RAISE, "#sc": "shard_count", "#sg": schema.BUCKET_FIELD_SGEN}
+    )
+    values[":hold"] = _n(schema.COLLAPSE_FENCE)
+    values[":scr"] = item["shard_count"]
+    stored = item.get(schema.BUCKET_FIELD_SGEN)
+    if stored is None:
+        generation = "attribute_not_exists(#sg)"
+    else:
+        values[":sgr"] = stored
+        generation = "#sg = :sgr"
+    return f"#sc = :scr AND {generation}"
 
-    Conditioned on the shard not carrying the flip's generation or a later one
-    (a shard raised into existence after the flip is the new bucket's, S4) and
-    on no live raise marker (``schema.raise_guard``); the item it held comes
-    back as ``ALL_OLD``, on success and on a failed condition alike. A shard
-    that does not exist deletes harmlessly and returns no image.
+
+def close_root(table_name: str, item: dict[str, Any], now_ms: int) -> dict[str, Any]:
+    """``UpdateItem`` kwargs closing shard 0 (``item``), a collapse's first write.
+
+    Stamps the fence on shard 0, which every write that moves a balance or the
+    shard count refuses, and every shard create with them (its guard on shard
+    0 refuses a live marker). So from here to the flip no shard of the bucket
+    is created, and the siblings are fenced a batch at a time with nothing
+    appearing behind the walk. Conditioned on the count and generation read
+    and on no live raise marker; one a collapse left is accepted, so a re-run
+    resumes. A stamp: sending it twice changes nothing.
     """
-    guard, guard_names, guard_values = schema.raise_guard(now_ms)
+    guard, names, values = schema.raise_guard(now_ms)
+    pin = _root_pin(item, names, values)
     return {
         "TableName": table_name,
-        "Key": _key(namespace_id, entity_id, resource, shard),
-        "ConditionExpression": f"(attribute_not_exists(#dg) OR #dg < :dg) AND {guard}",
-        "ExpressionAttributeNames": {"#dg": schema.BUCKET_FIELD_SGEN, **guard_names},
-        "ExpressionAttributeValues": {":dg": _n(sgen), **guard_values},
-        "ReturnValues": "ALL_OLD",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        "Key": {"PK": item["PK"], "SK": item["SK"]},
+        "UpdateExpression": "SET #rx = :hold",
+        "ConditionExpression": f"attribute_exists(PK) AND {pin} AND ({guard} OR #rx = :hold)",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
     }
 
 
-def orphaned_at(image: dict[str, Any], prior_gen: int, t_flip: int) -> int:
-    """The instant shard 0 took over the refill of the drained shard ``image``.
+def fence_batch(
+    table_name: str, root: dict[str, Any], images: list[dict[str, Any]], now_ms: int
+) -> list[dict[str, Any]]:
+    """The transaction closing one batch of siblings: ``TransactWriteItems`` actions.
 
-    ``prior_gen`` is the generation shard 0 stored when this call read it. A
-    shard of an older one was left behind by an earlier collapse that stopped:
-    shard 0 has earned its refill since *that* flip, whose instant is the
-    generation it stamped. Any other shard is orphaned by this call's flip.
+    ``root`` is the closed shard 0 as read and ``images`` siblings of its
+    generation, or an earlier one, that carry no fence yet. The first action
+    checks shard 0 is still closed by :func:`close_root` at the count and
+    generation read (nothing is created while it is); each sibling is then
+    fenced (``SET rx = COLLAPSE_FENCE``), pinned on the generation it was
+    read at. The fence is refused while a raise holds the sibling.
     """
-    return prior_gen if stored_generation(image) < prior_gen else t_flip
+    names: dict[str, str] = {}
+    values: dict[str, Any] = {}
+    pin = _root_pin(root, names, values)
+    actions: list[dict[str, Any]] = [
+        {
+            "ConditionCheck": {
+                "TableName": table_name,
+                "Key": {"PK": root["PK"], "SK": root["SK"]},
+                "ConditionExpression": f"{pin} AND #rx = :hold",
+                "ExpressionAttributeNames": names,
+                "ExpressionAttributeValues": values,
+            }
+        }
+    ]
+    for image in images:
+        fence_names = {"#rx": schema.BUCKET_FIELD_RAISE}
+        fence_values: dict[str, Any] = {":now": _n(now_ms), ":hold": _n(schema.COLLAPSE_FENCE)}
+        generation = schema.generation_pin(stored_generation(image), fence_names, fence_values)
+        actions.append(
+            {
+                "Update": {
+                    "TableName": table_name,
+                    "Key": {"PK": image["PK"], "SK": image["SK"]},
+                    "UpdateExpression": "SET #rx = :hold",
+                    "ConditionExpression": (
+                        f"attribute_exists(PK) AND {generation}"
+                        " AND (attribute_not_exists(#rx) OR #rx <= :now)"
+                    ),
+                    "ExpressionAttributeNames": fence_names,
+                    "ExpressionAttributeValues": fence_values,
+                }
+            }
+        )
+    return actions
 
 
-def fold_amounts(image: dict[str, Any], orphaned_ms: int, now_ms: int) -> dict[str, int]:
-    """Per dripping limit, the millitokens to move off a drained shard (signed).
+def retired_by(image: dict[str, Any], sgen: int) -> bool:
+    """Whether shard N>0 ``image`` belongs to a bucket generation before ``sgen``.
 
-    A **balance** is what the shard held at ``max(orphaned_ms, xi)``: every
-    debit it took up to its delete is in ``image`` (its fill instant), and
-    refill since it was orphaned is shard 0's, so counting it would mint it
-    twice. At most the shard's share (the balance of a fill instant never
-    exceeds it). A **debt** (negative) is what the shard still owes at
-    ``now_ms``, not what it owed then: a shard that kept spending its refill
-    since an old flip reads as owing all of it at that instant, and charging
-    that would lock the entity out. ``wcu`` is the partition's own budget and
-    is never folded. A quota is dropped.
+    A collapse stamping ``sgen`` on shard 0 retires exactly those. A shard
+    carrying ``sgen`` or a later generation was raised into existence after
+    the flip: it is the new bucket's and is left alone. An item with no
+    ``sgen`` (written before v0.19.0) is of the oldest generation.
     """
-    at = max(orphaned_ms, shard_raise._expressed_at(image))
+    return schema.BUCKET_FIELD_SGEN not in image or stored_generation(image) < sgen
+
+
+def folded_by(image: dict[str, Any], root: dict[str, Any]) -> bool:
+    """Whether the flip that made ``root`` one shard took in shard N>0 ``image``.
+
+    It folds every closed shard of the generation it replaced
+    (``collapsed_from``): closed, so nothing moved the shard's balance after
+    the flip read it. Any other shard a drain meets (one with no fence, which
+    an older process recreated or kept writing, or one closed under another
+    generation, beside a shard 0 created anew) was not counted.
+    """
+    replaced = _number(root, schema.BUCKET_FIELD_COLLAPSED_FROM)
+    return (
+        replaced is not None
+        and schema.collapse_fenced(image)
+        and stored_generation(image) == replaced
+    )
+
+
+def _folded_names(image: dict[str, Any]) -> list[str]:
+    """The limits on shard N>0 ``image`` a collapse reads: every dripping one but ``wcu``."""
+    return [
+        name
+        for name in shard_raise.limit_names(image)
+        if name != schema.WCU_LIMIT_NAME and shard_raise._drips(image, name)
+    ]
+
+
+def drain_delete(
+    table_name: str,
+    image: dict[str, Any],
+    sgen: int,
+    now_ms: int,
+    *,
+    folded: bool,
+) -> dict[str, Any]:
+    """``Delete`` kwargs removing the retired shard ``image``, as it was read.
+
+    Always pinned on the item existing and on a generation before ``sgen``
+    (:func:`retired_by`). A shard that is gone cancels the transaction:
+    another run has already deleted it.
+
+    ``folded`` (:func:`folded_by`): the flip already took in what the shard
+    held, and its fence has kept every balance where the flip read it, so the
+    fence is the only other pin. One size, whatever limits the shard carries.
+
+    Otherwise the delete rides with the debit of what the shard owes
+    (:func:`stray_debit`), so it must delete exactly the item that debt was
+    computed from: pinned on the marker read (a fence, or none: a live raise
+    marker cancels it) and on everything :func:`fold_amounts` reads, each
+    dripping limit's fill instant (or the ``tk`` a pre-v0.18 item stores, with
+    the item's ``rf``) and its ``cp`` / ``ra`` / ``rp`` / ``sched``, and the
+    item's ``xi``, ``shard_count``, ``sgen``, ``sched`` and ``sched_tz``.
+    Positional tokens (#634): ``#dg`` / ``:dg``, ``#rx`` / ``:rxt`` /
+    ``:hold``, ``#p{i}`` / ``:p{i}``.
+    """
+    guard, names, values = schema.raise_guard(now_ms)
+    names["#dg"] = schema.BUCKET_FIELD_SGEN
+    values[":dg"] = _n(sgen)
+    conditions = ["attribute_exists(PK)", "(attribute_not_exists(#dg) OR #dg < :dg)"]
+    if schema.collapse_fenced(image):
+        values[":hold"] = _n(schema.COLLAPSE_FENCE)
+        del values[":rxt"]
+        conditions.append("#rx = :hold")
+    else:
+        conditions.append(guard)
+    pinned: list[str] = []
+    if not folded:
+        pinned += [
+            schema.BUCKET_FIELD_XI,
+            "shard_count",
+            schema.BUCKET_FIELD_SGEN,
+            schema.BUCKET_FIELD_SCHED,
+            schema.BUCKET_FIELD_SCHED_TZ,
+        ]
+        for name in _folded_names(image):
+            fi_attr = schema.bucket_attr(name, schema.BUCKET_FIELD_FI)
+            pinned.append(fi_attr)
+            if fi_attr not in image:
+                # A pre-v0.18 balance: an amount as of the item's `rf`.
+                pinned.append(schema.bucket_attr(name, schema.BUCKET_FIELD_TK))
+                if schema.BUCKET_FIELD_RF not in pinned:
+                    pinned.append(schema.BUCKET_FIELD_RF)
+            pinned.extend(
+                schema.bucket_attr(name, field)
+                for field in (
+                    schema.BUCKET_FIELD_CP,
+                    schema.BUCKET_FIELD_RA,
+                    schema.BUCKET_FIELD_RP,
+                    schema.BUCKET_FIELD_SCHED,
+                )
+            )
+    for i, attr in enumerate(pinned):
+        names[f"#p{i}"] = attr
+        if attr in image:
+            values[f":p{i}"] = image[attr]
+            conditions.append(f"#p{i} = :p{i}")
+        else:
+            conditions.append(f"attribute_not_exists(#p{i})")
+    return {
+        "TableName": table_name,
+        "Key": {"PK": image["PK"], "SK": image["SK"]},
+        "ConditionExpression": " AND ".join(conditions),
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+
+
+def fold_amounts(image: dict[str, Any], at_ms: int) -> dict[str, int]:
+    """Per dripping limit, the millitokens shard N>0 ``image`` holds at ``at_ms`` (signed).
+
+    A balance, or a debt (negative), read at ``at_ms`` or the instant the item
+    was last expressed, whichever is later: every debit the shard took is in
+    its fill instant, and it refilled at its own share of the rate until then.
+    A balance is at most the shard's share (the balance of a fill instant
+    never exceeds it), so the shares of one bucket never sum past its
+    capacity. ``wcu`` is the partition's own budget and is never folded; a
+    quota is dropped (the flip resets it).
+    """
+    at = max(at_ms, shard_raise._expressed_at(image))
     own = shard_raise.stored_count(image)
     folded: dict[str, int] = {}
-    for name in shard_raise.limit_names(image):
-        if name == schema.WCU_LIMIT_NAME or not shard_raise._drips(image, name):
-            continue
+    for name in _folded_names(image):
         filled = shard_raise._fill_at(image, name, at, own)
         if filled is None:
             continue
         z, params = filled
         balance = fill_instant.balance_milli(z, at, params)
-        if balance <= 0:
-            later = max(now_ms, at)
-            owed = shard_raise._fill_at(image, name, later, own)
-            assert owed is not None  # the same parameters, read at a later instant
-            balance = min(0, fill_instant.balance_milli(owed[0], later, owed[1]))
         if balance:
             folded[name] = balance
     return folded
+
+
+def stray_debit(
+    table_name: str,
+    root: dict[str, Any],
+    debts: dict[str, int],
+    now_ms: int,
+) -> dict[str, Any] | None:
+    """The action on shard 0 (``root``) of one drain transaction: a ``TransactWriteItems`` action.
+
+    ``debts`` is the millitokens per dripping limit, as positive amounts, that
+    shards the flip did not fold owe at ``now_ms`` (what :func:`fold_amounts`
+    reads as negative).
+    Each is ADR-154's debit pair with no upper bound, stamped at ``now_ms``
+    and chosen from ``root``: ``ADD fi +span`` when shard 0 is below capacity,
+    ``SET fi = stamp + span`` when it has sat full, each under the side it was
+    chosen for. So it records ``max(z, now) + c / r``, never less than the
+    debt, and it commutes with the admissions shard 0 keeps taking. A debt is
+    not held to the bound on one request's amount (several leases can leave
+    more), only to what a fill instant can store. Usage counters never move:
+    the tokens were counted where they were spent. A limit shard 0 does not
+    store as a fill instant has nothing to charge and is skipped. With nothing
+    to charge it is a ``ConditionCheck``.
+
+    Pinned on shard 0 being the collapsed bucket still (``shard_count = 1``,
+    its generation), on ``xi``, the hoisted ``sched`` / ``sched_tz`` and each
+    charged limit's ``cp`` / ``ra`` / ``rp`` / ``sched`` as read, and it
+    refuses a live raise marker. None when a schedule boundary since ``xi``
+    must be re-expressed first (the caller does, and reads shard 0 again).
+
+    Positional tokens (#634): ``#fz{i}`` / ``:fd{i}`` / ``:fs{i}`` / ``:fv{i}``,
+    ``#fc{i}`` / ``#fa{i}`` / ``#fr{i}`` / ``#fh{i}`` with their values,
+    ``#fxi`` / ``:fxi``, ``#fsc`` / ``:fsc``, ``#fis`` / ``#fit``, and the
+    generation pin's ``#sg`` / ``:sg``.
+    """
+    names: dict[str, str] = {"#fsc": "shard_count"}
+    values: dict[str, Any] = {":fsc": _n(1)}
+    conditions = [
+        "attribute_exists(PK)",
+        "#fsc = :fsc",
+        schema.generation_pin(stored_generation(root), names, values),
+    ]
+    key = {"PK": root["PK"], "SK": root["SK"]}
+    xi = _number(root, schema.BUCKET_FIELD_XI)
+    sets: list[str] = []
+    adds: list[str] = []
+    i = 0
+    for name, milli in debts.items():
+        if xi is None:
+            continue  # shard 0 stores no fill instant at all (written before v0.18)
+        expressed = fill_sync.expressed_now(root, name, now_ms)
+        if expressed is None:
+            continue  # shard 0 does not hold the limit as a fill instant
+        if expressed != fill_sync.expressed_now(root, name, xi):
+            return None  # a boundary since `xi`: re-expressed first
+        z, params = expressed
+        at = fill_instant.stamp(now_ms, params)
+        fi_attr = schema.bucket_attr(name, schema.BUCKET_FIELD_FI)
+        names[f"#fz{i}"] = fi_attr
+        values[f":fs{i}"] = _n(at)
+        if z < at:
+            values[f":fv{i}"] = _n(_folded_in(z, -milli, now_ms, params))
+            sets.append(f"#fz{i} = :fv{i}")
+            conditions.append(f"#fz{i} < :fs{i}")
+        else:
+            values[f":fd{i}"] = _n(_folded_in(z, -milli, now_ms, params) - z)
+            adds.append(f"#fz{i} :fd{i}")
+            conditions.append(f"#fz{i} >= :fs{i}")
+        for token, field in (
+            ("fc", schema.BUCKET_FIELD_CP),
+            ("fa", schema.BUCKET_FIELD_RA),
+            ("fr", schema.BUCKET_FIELD_RP),
+            ("fh", schema.BUCKET_FIELD_SCHED),
+        ):
+            attr = schema.bucket_attr(name, field)
+            names[f"#{token}{i}"] = attr
+            if attr in root:
+                values[f":{token}{i}"] = root[attr]
+                conditions.append(f"#{token}{i} = :{token}{i}")
+            else:
+                conditions.append(f"attribute_not_exists(#{token}{i})")
+        i += 1
+    if not sets and not adds:
+        return {
+            "ConditionCheck": {
+                "TableName": table_name,
+                "Key": key,
+                "ConditionExpression": " AND ".join(conditions),
+                "ExpressionAttributeNames": names,
+                "ExpressionAttributeValues": values,
+            }
+        }
+    assert xi is not None
+    names["#fxi"] = schema.BUCKET_FIELD_XI
+    values[":fxi"] = _n(xi)
+    conditions.append("#fxi = :fxi")
+    for token, field in (("fis", schema.BUCKET_FIELD_SCHED), ("fit", schema.BUCKET_FIELD_SCHED_TZ)):
+        names[f"#{token}"] = field
+        if field in root:
+            values[f":{token}"] = root[field]
+            conditions.append(f"#{token} = :{token}")
+        else:
+            conditions.append(f"attribute_not_exists(#{token})")
+    guard, guard_names, guard_values = schema.raise_guard(now_ms)
+    names.update(guard_names)
+    values.update(guard_values)
+    conditions.append(guard)
+    expression: list[str] = []
+    if sets:
+        expression.append("SET " + ", ".join(sets))
+    if adds:
+        expression.append("ADD " + ", ".join(adds))
+    return {
+        "Update": {
+            "TableName": table_name,
+            "Key": key,
+            "UpdateExpression": " ".join(expression),
+            "ConditionExpression": " AND ".join(conditions),
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": values,
+        }
+    }
+
+
+def oversized(action: dict[str, Any]) -> bool:
+    """Whether a write's update or condition expression exceeds DynamoDB's 4 KB limit."""
+    return any(
+        len(action.get(field, "").encode()) > MAX_EXPRESSION_BYTES
+        for field in ("UpdateExpression", "ConditionExpression")
+    )

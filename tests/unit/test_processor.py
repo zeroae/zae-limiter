@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 
 from zae_limiter import fill_instant
 from zae_limiter.schedule import ScheduleEntry, decode, decode_reset
-from zae_limiter.schema import BUCKET_SCHED_NONE, MAX_SHARD_COUNT
+from zae_limiter.schema import BUCKET_SCHED_NONE, COLLAPSE_FENCE, MAX_SHARD_COUNT
 from zae_limiter_aggregator.processor import (
     WCU_PROACTIVE_MIN_WRITES_PER_SECOND,
     BucketRefillState,
@@ -1864,7 +1864,12 @@ class TestTryProactiveShard:
         call_kwargs = mock_table.update_item.call_args[1]
         assert call_kwargs["Key"]["PK"] == "ns1/BUCKET#user-1#gpt-4#0"
         assert call_kwargs["ExpressionAttributeValues"][":new"] == 2
-        assert call_kwargs["ConditionExpression"] == "shard_count = :old"
+        # Never while a collapse holds shard 0 closed or has shards to drain (#859).
+        assert call_kwargs["ConditionExpression"] == (
+            "shard_count = :old AND attribute_not_exists(drain_count)"
+            " AND (attribute_not_exists(rx) OR rx < :fence)"
+        )
+        assert call_kwargs["ExpressionAttributeValues"][":fence"] == COLLAPSE_FENCE
 
     def test_skips_above_threshold(self) -> None:
         """No sharding when wcu tokens >= 20% of capacity."""
