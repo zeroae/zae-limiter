@@ -18,11 +18,11 @@ running process forget the count.
 
 ## Decision
 
-A bucket carries a generation, an epoch-millisecond stamp that only goes up, written on shard 0
-when the bucket is created or collapsed and copied onto every shard created beside it. A client
-replaces its cached shard count only when it reads a newer generation on shard 0; at an equal
-generation the count stays monotonic. A shard N>0 must be created in a transaction that checks
-shard 0 still holds a count above N at the generation the creator knows.
+A bucket carries a generation, an epoch-millisecond stamp that only goes up, written on shard 0 when
+the bucket is created or collapsed and copied onto every shard created beside it. A client replaces
+its cached shard count only on a newer generation, or on shard 0's own answer to a consistent read;
+any other image of an equal generation only raises it. A shard N>0 must be created in a transaction
+that checks shard 0 still holds a count above N at the generation the creator knows.
 
 `Repository.collapse_shards` lowers a bucket to one shard in three steps (#859). It closes the
 bucket: shard 0, then every shard below its count of its generation or an earlier one, takes a
@@ -44,12 +44,12 @@ guarded create, or of an earlier generation) is deleted with its balance dropped
 charged to shard 0 in the same transaction; a lease's debit for a closed one is charged to shard 0
 and its refund dropped. A raise or doubling is refused while shard 0 is closed or still draining.
 
-Each write an acquire or its lease makes to an existing bucket item must be conditioned on the
-generation of the item it was planned against (#858). Only shard 0 says which generation a bucket
-is in: a sibling carrying another one than the client knows is not written and teaches nothing, and
-the client re-reads shard 0. A refund that finds another generation is dropped, except on shard 0
-after a collapse of its own bucket. A quota plan leaves out a sibling of another generation. An
-item with no `sgen` is generation 0.
+Each write an acquire or its lease makes to an existing bucket item, and each shard count written to
+a sibling (#876), must be pinned on the generation it was planned in (#858). Only shard 0 says a
+bucket's generation and count: a sibling of another generation is not written, teaches nothing and
+joins no quota plan; a plan above shard 0's count is made again and never raises shard 0 (#877); a
+fresh grant first reads every slot consistently (#878). A refund that finds another generation is
+dropped, except on shard 0 after its own bucket's collapse. An item with no `sgen` is generation 0.
 
 ## Consequences
 
@@ -70,10 +70,10 @@ item with no `sgen` is generation 0.
 - A refund sent to a closed shard 0 is capped at its share, not spread as after a raise; a lease
   on a pre-v0.18 item does not follow its shard (#896), a limit change landing between the walk's
   last read and the flip is not seen by it, and closed shards with no shard 0 are deleted.
-- A collapse costs about four write units a shard, a shard N>0 create 2 more WCU, and a sibling of
-  an unknown or another generation one consistent read of shard 0.
+- A collapse costs about four write units a shard, a shard N>0 create 2 more WCU, a sibling of an
+  unknown or another generation one consistent read of shard 0, a fresh quota grant one per slot.
 - A process without the guarded create can recreate drained shards, and a stray at or above the
-  count stays open until the drain; discovery is a CLI-only table scan; #880 to #882 stay open.
+  count stays open until the drain; discovery is a CLI-only table scan.
 
 ## Alternatives Considered
 
