@@ -124,8 +124,8 @@ zae-limiter entity list-over-sharded --name <name>
 Each line is `ENTITY_ID  RESOURCE  SHARD_COUNT`, largest first. The command scans the whole
 table (every item is read and billed, about 0.5 RCU per 4 KB) filtered to the namespace, so
 run it once and work from its output; add `-N <namespace>` for a namespace other than
-`default`, and `--threshold N` to list buckets above a smaller count. An orphan shard a
-stopped collapse left behind is listed too.
+`default`, and `--threshold N` to list buckets above a smaller count. A bucket whose collapse
+stopped part-way is listed too, whatever its count, with the count it had before the collapse.
 
 #### Repair
 
@@ -146,13 +146,18 @@ shard on their next request, because the generation is newer than the one they c
 request drawn to a closed shard is served by shard 0, a lease still open on one settles on
 shard 0, and a client still holding the old count can no longer recreate a shard at it.
 
-A bucket above 65 shards is closed 64 shards per transaction before shard 0 is flipped. While
-that runs, requests that land on shard 0 or on a shard already closed get a short "contended"
-429 (`retry_after_seconds` of 0.1) and the rest are served as before.
+A bucket above 65 shards, or one whose first attempt lost a race with live traffic, is closed
+in batches: shard 0 first, then 64 shards per transaction, then the flip. While that runs,
+requests that land on shard 0 or on a shard already closed get a short "contended" 429
+(`retry_after_seconds` of 0.1) and the rest are served as before.
+
+Before it writes anything, the collapse checks that the bucket's limits fit the writes it
+needs. A bucket carrying more limits than one write can pin is refused with "the bucket
+carries more limits than one collapse write can pin", unchanged.
 
 | Limit shape | What the collapse does |
 |-------------|------------------------|
-| Dripping (`rpm`, `tpm`, …) | Total balance kept exactly (each shard's balance, as it stood at the flip, moves onto shard 0; a debt a shard owed moves with it). Fewer than one unit per shard is lost to flooring |
+| Dripping (`rpm`, `tpm`, …) | Total balance kept: each shard's balance, as it stood at the flip, moves onto shard 0, and a debt a shard owed moves with it. A balance is reduced by the refill shard 0 was granted between the flip and the move (moments, unless the collapse stopped; see below). Fewer than one unit per shard is lost to flooring |
 | Calendar quota | Reset to a fresh period (as `entity reset`): **up to one allowance is granted again** for the current period |
 | Session quota | Its window ends; the next request opens a fresh one at its full share |
 | `wcu` | Starts full |
@@ -162,17 +167,29 @@ entity metadata, stored limits and operation records are not touched.
 
 It is safe to repeat. If a collapse stops part-way (a crash, a timeout, a lost reply, a shard
 held by a live shard raise), run the command again to finish it; the command exits 1 and says
-so when shards remain. A stopped collapse never lets the entity exceed its limit and never
-loses a balance: a closed shard admits nothing, and its balance stays on it until a run moves
-it. What it costs until the re-run:
+so when shards remain. A stopped collapse never lets the entity exceed its limit: a closed
+shard admits nothing, and its balance stays on it until a run moves it. What it costs:
 
 - **Stopped after the flip:** the balances on the shards not yet deleted are withheld, so the
   entity has less than its limit to spend. Raising the bucket's shard count is refused.
+  `entity reset` and `entity top-up` work.
 - **Stopped before the flip** (only a bucket closed in batches): requests on shard 0 and on
-  the shards already closed keep getting the contended 429. The marker does not time out, so
-  **run the command again promptly**.
-- In both cases `entity reset` and `entity top-up` on that bucket fail with "a shard collapse
-  of this bucket has not finished" until the re-run.
+  the shards already closed keep getting the contended 429, and `entity reset` and
+  `entity top-up` on that bucket fail with "a shard collapse of this bucket has not finished".
+  The marker does not time out, so **run the command again promptly**.
+- **A balance moved late is smaller.** Shard 0 refills at the whole bucket's rate from the
+  flip on, so a balance added to it later in full would be counted twice. The re-run moves
+  each withheld balance less the refill granted since the flip: after a full refill period
+  nothing is left to move (the bucket has refilled by itself), and a re-run seconds later
+  loses those seconds of refill. A balance is not moved at all when the limit or its schedule
+  changed, or a schedule window opened or closed, between the flip and the re-run. A debt is
+  always moved in full. The entity is back at its limit within one refill period either way.
+
+Three smaller cases, all under-admitting: a lease opened on a bucket item still stored in
+the pre-v0.18 form has its refund dropped once its shard is deleted; a refund for a closed
+shard that arrives before the flip of a collapse in batches is capped at shard 0's own share;
+and if shard 0 itself was deleted or expired while a collapse was stopped, the re-run deletes
+the closed shards without moving their balances (the next request creates a fresh bucket).
 
 A bucket that is already one shard, or has no bucket, is left alone. Each collapse writes a
 `bucket_shards_collapsed` audit event, and the Python API is

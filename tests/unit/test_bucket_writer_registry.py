@@ -75,9 +75,12 @@ REPOSITORY = {
     # ADR-157 (#747, #859): the flip resets every quota on shard 0 (tk, gc) and
     # fences the other shards; the drain deletes them, quotas included, in the
     # transaction that folds their dripping balances onto shard 0; the last
-    # write removes shard 0's drain bookkeeping.
+    # write removes shard 0's drain bookkeeping. After a walk in batches the
+    # flip goes alone; closed shards with no shard 0 are deleted unfolded.
     "_flip_from": (True, True),
+    "_flip_closed": (True, True),
     "_fold_drained": (True, False),
+    "_drop_closed_shards": (True, False),
     "_finish_drain": (False, False),
     "bump_shard_count": (False, False),  # shard_count on shard 0
     "_propagate_shard_count": (False, False),  # shard_count on siblings (R6 residual)
@@ -247,6 +250,7 @@ def test_only_grant_writers_write_gc():
         "repair_created_quota_shard",
         "raise_shards",
         "_flip_from",
+        "_flip_closed",
         "get_or_create_bucket",
         "purge_namespace",
         "try_refill_bucket",
@@ -291,7 +295,9 @@ RAISE_MARKER = {
     "return_fill_instants": "build_fill_return",
     "raise_shards": "the raise itself: its marker refuses another's",
     "_flip_from": "the flip and each fence refuse a live marker (plan_flip, fence_batch)",
+    "_flip_closed": "the flip refuses a live marker other than the collapse's fence (plan_flip)",
     "_fold_drained": "each delete is pinned on the fence, or on no live marker (drain_delete)",
+    "_drop_closed_shards": "each delete is pinned on the fence it read (drain_delete)",
     "_finish_drain": "removes only drain_count / drain_at, which no raise reads while they are set",
     "bump_shard_count": _NEVER_DRIPPING,
     "_propagate_shard_count": _NEVER_DRIPPING,

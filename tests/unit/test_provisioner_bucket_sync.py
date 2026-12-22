@@ -345,12 +345,17 @@ class TestSyncBucketParams:
         assert written == 2
         keys = {c.kwargs["Key"]["PK"]["S"] for c in client.update_item.call_args_list}
         assert keys == {_pk(shard=0), _pk(shard=1)}
+        conditions = {}
         for call in client.update_item.call_args_list:
             assert call.kwargs["Key"]["SK"] == {"S": sk_state()}
-            # A shard storing fill instants is refused and re-expressed (#820).
-            assert call.kwargs["ConditionExpression"] == (
-                "attribute_exists(PK) AND attribute_not_exists(#zsxi)"
-            )
+            conditions[call.kwargs["Key"]["PK"]["S"]] = call.kwargs["ConditionExpression"]
+        # A shard storing fill instants is refused and re-expressed (#820), and
+        # so is a shard N>0 a collapse has closed (ADR-157, #859).
+        plain = "attribute_exists(PK) AND attribute_not_exists(#zsxi)"
+        assert conditions == {
+            _pk(shard=0): plain,
+            _pk(shard=1): plain + " AND (attribute_not_exists(#zsrx) OR #zsrx < :zsrf)",
+        }
 
     def test_queries_gsi3_scoped_to_the_resource(self):
         client = _make_client()

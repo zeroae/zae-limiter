@@ -509,6 +509,20 @@ class TestCompositeBuilders:
             }
         )
 
+    def test_param_sync_plain_write(self) -> None:
+        """#859: the plan on a shard storing no fill instant, refused on a closed shard N>0."""
+        from zae_limiter import fill_sync
+
+        plan = (
+            "SET #c0 = :c0 REMOVE #s0",
+            {"#c0": f"b_{DOTTED}_cp", "#s0": "b_old.x_tk"},
+            {":c0": {"N": "50000"}},
+        )
+        for shard in (0, 1):
+            request = fill_sync.plain_write(f"ns/BUCKET#e#r#{shard}", *plan)
+            assert_expression_safe(request)
+            assert ("#zsrx" in request["ExpressionAttributeNames"]) == bool(shard)
+
     def test_reexpress_item(self) -> None:
         """#820: re-expressing every fill instant on an item, pinned (form 3)."""
         captured: dict[str, Any] = {}

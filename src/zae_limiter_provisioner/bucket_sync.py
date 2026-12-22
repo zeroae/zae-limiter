@@ -39,7 +39,6 @@ from zae_limiter.schema import (
     BUCKET_FIELD_TC,
     BUCKET_FIELD_TK,
     BUCKET_FIELD_VU,
-    BUCKET_FIELD_XI,
     BUCKET_SCHED_NONE,
     CONFIG_FIELD_SCHED_TZ,
     DEFAULT_RESOURCE,
@@ -469,12 +468,7 @@ def _update_one_shard(
             else None
         )
         if extended is None:
-            request = {
-                "UpdateExpression": update_expr,
-                "ConditionExpression": "attribute_exists(PK) AND attribute_not_exists(#zsxi)",
-                "ExpressionAttributeNames": {**expr_names, "#zsxi": BUCKET_FIELD_XI},
-                "ExpressionAttributeValues": expr_values,
-            }
+            request = fill_sync.plain_write(pk, update_expr, expr_names, expr_values)
         else:
             expression, names, values, condition = extended
             request = {

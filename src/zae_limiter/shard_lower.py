@@ -569,6 +569,116 @@ def fold_amounts(image: dict[str, Any], orphaned_ms: int, now_ms: int) -> dict[s
     return folded
 
 
+def refilled_since(
+    root: dict[str, Any],
+    images: list[dict[str, Any]],
+    name: str,
+    since_ms: int,
+    now_ms: int,
+) -> int | None:
+    """Millitokens of ``name`` refilled from ``since_ms`` to ``now_ms``, rounded up.
+
+    None when it cannot be told from the items: shard 0 (``root``) and a
+    retired shard in ``images`` store different parameters or schedules for
+    the limit (they were changed since the shard was closed, at a rate nothing
+    records), or one of its schedule's boundaries fell in between.
+    """
+    if now_ms <= since_ms:
+        return 0
+    pinned = [
+        *(
+            schema.bucket_attr(name, field)
+            for field in (
+                schema.BUCKET_FIELD_CP,
+                schema.BUCKET_FIELD_RA,
+                schema.BUCKET_FIELD_RP,
+                schema.BUCKET_FIELD_SCHED,
+            )
+        ),
+        schema.BUCKET_FIELD_SCHED,
+        schema.BUCKET_FIELD_SCHED_TZ,
+    ]
+    held = [image for image in images if name in _folded_names(image)]
+    if not held or any(image.get(attr) != root.get(attr) for image in held for attr in pinned):
+        return None
+    cp, ra, rp = (int(root[attr]["N"]) for attr in pinned[:3])
+    sched = fill_sync.limit_schedule(root, name)
+    if sched:
+        boundary = schedule.next_boundary(sched, now_ms=since_ms)
+        if boundary is not None and boundary <= now_ms:
+            return None
+    params = fill_instant.params_at(since_ms, cp, ra, rp, sched, 1)
+    moved = fill_instant.stamp(now_ms, params) - fill_instant.stamp(since_ms, params)
+    return -(-moved // params.units_per_milli)
+
+
+def without_refill(
+    root: dict[str, Any],
+    images: list[dict[str, Any]],
+    totals: dict[str, int],
+    since_ms: int,
+    now_ms: int,
+    forgone: dict[str, int],
+) -> tuple[dict[str, int], dict[str, int]]:
+    """``totals`` less the refill shard 0 has earned in the retired shards' place.
+
+    Shard 0 took the whole rate at the flip, against the whole capacity, while
+    the retired shards' balances waited outside it. One bucket holding both
+    would have stopped refilling at its capacity sooner, so a balance moved
+    late could sit on top of refill it would have displaced: 500 and 499 with
+    the fold a minute after the flip admitted 1000 and then 499 more. How much
+    was displaced depends on what shard 0 spent meanwhile, which nothing
+    records, but it is never more than the refill since ``since_ms`` (the
+    instant the shards were orphaned). So a balance moves less that refill
+    (:func:`refilled_since`), a lower bound that cannot over-admit: exact when
+    the drain follows the flip at once, and nothing of a balance moves once a
+    whole capacity has refilled, or when the refill cannot be told.
+
+    ``forgone`` is what earlier transactions of this run already gave up per
+    limit: the refill is taken once across them, not once each. A debt is
+    moved whole. Returns the amounts to move and what each limit gives up
+    here.
+    """
+    moved: dict[str, int] = {}
+    given_up: dict[str, int] = {}
+    for name, milli in totals.items():
+        if milli > 0:
+            refilled = refilled_since(root, images, name, since_ms, now_ms)
+            owed = milli if refilled is None else max(0, refilled - forgone.get(name, 0))
+            given_up[name] = min(milli, owed)
+            milli -= given_up[name]
+        if milli:
+            moved[name] = milli
+    return moved, given_up
+
+
+def collapse_fits(
+    table_name: str, root: dict[str, Any], images: list[dict[str, Any]], now_ms: int
+) -> bool:
+    """Whether a collapse's drain writes fit DynamoDB's expression limit.
+
+    Asked before the first write, beside the flip's own check: a refusal after
+    the fence would leave the bucket closed by a marker that never lapses,
+    with no run able to finish. ``root`` is shard 0 and ``images`` its
+    siblings as read. Their deletes are built as the drain builds them, and
+    the fold as it would be with every dripping limit of shard 0 moving, in
+    each direction.
+    """
+    sgen = stored_generation(root) + 1
+    after = dict(root)
+    after[schema.BUCKET_FIELD_XI] = _n(now_ms)
+    names = _folded_names(root)
+    for name in names:
+        # The flip leaves every dripping limit as a fill instant.
+        after.setdefault(schema.bucket_attr(name, schema.BUCKET_FIELD_FI), _n(now_ms))
+    writes = [drain_delete(table_name, image, sgen, now_ms) for image in images]
+    for sign in (1, -1):
+        fold = fold_update(table_name, after, dict.fromkeys(names, sign), now_ms, now_ms)
+        if fold is not None:
+            writes.extend(fold.values())
+    return not any(oversized(write) for write in writes)
+
+
 def fold_update(
     table_name: str,
     root: dict[str, Any],
@@ -578,21 +688,20 @@ def fold_update(
 ) -> dict[str, Any] | None:
     """The action on shard 0 (``root``) of one drain transaction: a ``TransactWriteItems`` action.
 
-    ``totals`` is the signed millitokens per dripping limit the transaction's
-    retired shards held (:func:`fold_amounts`). A balance is an exact return
-    (``ADD fi -span``, ADR-155), which cannot lift shard 0 above its capacity.
-    A debt is ADR-154's debit pair with no upper bound, stamped at
-    ``debt_at`` (the instant the shards were orphaned) and chosen from
-    ``root``: ``ADD fi +span`` when shard 0 was below capacity then or has
-    admitted since, ``SET fi = stamp + span`` when it has sat full since
-    before, each under the side it was chosen for. So it records
-    ``max(z, debt_at) + c / r``, the debt as shard 0 would hold it had it been
-    there from the flip (refill since then repays it, exactly as it would
-    have on the retired shard), never less, and it commutes with the
-    admissions shard 0 keeps taking. Usage counters never move: the tokens
-    were counted where they were spent. A limit shard 0 no longer stores as a
-    fill instant has nothing to fold onto and is skipped. With nothing to move
-    it is a ``ConditionCheck``.
+    ``totals`` is the signed millitokens per dripping limit to move
+    (:func:`fold_amounts`, then :func:`without_refill`). A balance is an exact
+    return (``ADD fi -span``, ADR-155), which cannot lift shard 0 above its
+    capacity. A debt is ADR-154's debit pair with no upper bound, stamped at
+    ``debt_at`` and chosen from ``root``: ``ADD fi +span`` when shard 0 was
+    below capacity then or has admitted since, ``SET fi = stamp + span`` when
+    it has sat full since before, each under the side it was chosen for. So it
+    records ``max(z, debt_at) + c / r``, never less than the debt, and it
+    commutes with the admissions shard 0 keeps taking. A debt is not held to
+    the bound on one request's amount (several leases can leave more), only to
+    what a fill instant can store. Usage counters never move: the tokens were
+    counted where they were spent. A limit shard 0 no longer stores as a fill
+    instant has nothing to fold onto and is skipped. With nothing to move it
+    is a ``ConditionCheck``.
 
     Pinned on shard 0 being the collapsed bucket still (``shard_count = 1``,
     its generation), on ``xi``, the hoisted ``sched`` / ``sched_tz`` and each
@@ -629,18 +738,24 @@ def fold_update(
         fi_attr = schema.bucket_attr(name, schema.BUCKET_FIELD_FI)
         names[f"#fz{i}"] = fi_attr
         if milli > 0:
-            values[f":fd{i}"] = _n(-fill_instant.span(milli, params))
+            # More than the capacity cannot be held: the return caps for free.
+            credit = min(milli, params.capacity_milli)
+            values[f":fd{i}"] = _n(-fill_instant.span(credit, params))
             adds.append(f"#fz{i} :fd{i}")
             conditions.append(f"attribute_exists(#fz{i})")
         else:
-            write = fill_instant.debit_write(debt_at, -milli, params, image=z)
-            values[f":fs{i}"] = _n(write.stamp)
-            if write.side is fill_instant.Side.FULL:
-                values[f":fv{i}"] = _n(write.stamp + write.span)
+            at = fill_instant.stamp(debt_at, params)
+            # Several leases' adjustments can leave more debt than one request
+            # may ask for, so it is not held to that bound: only to what a
+            # fill instant can store.
+            move = min(-milli * params.units_per_milli, schedule.MAX_STORED_MILLI - max(z, at))
+            values[f":fs{i}"] = _n(at)
+            if z < at:
+                values[f":fv{i}"] = _n(at + move)
                 sets.append(f"#fz{i} = :fv{i}")
                 conditions.append(f"#fz{i} < :fs{i}")
             else:
-                values[f":fd{i}"] = _n(write.span)
+                values[f":fd{i}"] = _n(move)
                 adds.append(f"#fz{i} :fd{i}")
                 conditions.append(f"#fz{i} >= :fs{i}")
         for token, field in (

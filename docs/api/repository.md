@@ -290,6 +290,11 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     - `SpeculativeResult.stale` marks an `UNDECIDED` failure that wrote nothing
       because the shard carries another generation than shard 0. The limiter
       then keeps the answer an earlier shard gave.
+    - `debit_fill_instants` takes `generation=`, the bucket generation the
+      debt was made in, which the lease passes (#859). The DynamoDB backend
+      uses it to write a debit for a shard a collapse closed or deleted to
+      shard 0 instead. A backend with no shard collapse must accept the
+      keyword and may ignore it.
 
     The lease's commit pins nothing on a backend without the generation cache
     (`_bucket_generations`).

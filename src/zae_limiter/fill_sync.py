@@ -109,6 +109,35 @@ def retired(item: dict[str, Any] | None) -> bool:
     return item is not None and schema.collapse_fenced(item) and bool(_shard_id(item))
 
 
+def plain_write(
+    pk: str,
+    update_expr: str,
+    names: dict[str, str],
+    values: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """The plan as the write for a shard storing no fill instant: ``UpdateItem`` kwargs.
+
+    Refused on an item carrying ``xi`` (its fill instants are re-expressed in
+    the same write instead, :func:`reexpression`), and on a shard N>0 a
+    collapse has closed (ADR-157, #859): a pre-v0.18 item stores no ``xi``,
+    and new parameters on a closed shard would change the balance it folds
+    as. Either refusal returns the item (``ALL_OLD``), which the caller reads
+    with :func:`retired`. Tokens: ``#zsxi``, ``#zsrx`` / ``:zsrf``.
+    """
+    condition = "attribute_exists(PK) AND attribute_not_exists(#zsxi)"
+    names = {**names, "#zsxi": schema.BUCKET_FIELD_XI}
+    if schema.parse_bucket_pk(pk)[3]:
+        condition += " AND (attribute_not_exists(#zsrx) OR #zsrx < :zsrf)"
+        names["#zsrx"] = schema.BUCKET_FIELD_RAISE
+        values = {**values, ":zsrf": {"N": str(schema.COLLAPSE_FENCE)}}
+    return {
+        "UpdateExpression": update_expr,
+        "ConditionExpression": condition,
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+
+
 def reexpression(
     item: dict[str, Any],
     update_expr: str,
