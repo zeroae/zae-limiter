@@ -1253,6 +1253,18 @@ async def test_a_doubling_that_keeps_its_count_keeps_what_was_learned_meanwhile(
     assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
 
 
+def _lost_to_a_collapse() -> ClientError:
+    """A doubling's failed condition, with the image of a shard 0 collapsed at T0 + 10."""
+    return ClientError(
+        {
+            "Error": {"Code": "ConditionalCheckFailedException", "Message": "lost"},
+            "Item": {"shard_count": {"N": "1"}, "sgen": {"N": str(T0 + 10)}},
+            "ResponseMetadata": {},
+        },
+        "UpdateItem",
+    )
+
+
 @pytest.mark.parametrize("known", [T0 + 10, None], ids=["learned-before", "none-known"])
 async def test_a_doubling_that_loses_its_condition_takes_shard_0s_count(
     limiter, clock, monkeypatch, known
@@ -1270,14 +1282,7 @@ async def test_a_doubling_that_loses_its_condition_takes_shard_0s_count(
         repo._adopt_bucket_generation("e1", RESOURCE, 1, known)
 
     async def lost(client, **kwargs):
-        raise ClientError(
-            {
-                "Error": {"Code": "ConditionalCheckFailedException", "Message": "lost"},
-                "Item": {"shard_count": {"N": "1"}, "sgen": {"N": str(T0 + 10)}},
-                "ResponseMetadata": {},
-            },
-            "UpdateItem",
-        )
+        raise _lost_to_a_collapse()
 
     monkeypatch.setattr(repo, "_update_item_retrying_conflict", lost)
     assert await repo.bump_shard_count("e1", RESOURCE, 4) == 1
@@ -1288,10 +1293,10 @@ async def test_a_doubling_that_loses_its_condition_takes_shard_0s_count(
 async def test_a_doubling_handed_a_count_from_before_a_collapse_keeps_the_cache(
     limiter, clock, monkeypatch, handed
 ):
-    """The same, with the collapse learned before the doubling starts: the count
-    it is handed was read off a failed write's image that the collapse
-    overtook. Throttled, or refused at the cap with no write at all, it learned
-    that count again under the collapsed bucket's generation."""
+    """#882: a collapse is learned before the doubling starts, so the count it is
+    handed was read off a failed write's image that the collapse overtook.
+    Throttled, or refused at the cap with no write at all, it learned that
+    count again under the collapsed bucket's generation."""
     repo = limiter._repository
     await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
     await _spend_on(limiter, "e1", 0, rpd=1)
@@ -1328,14 +1333,32 @@ async def test_a_doubling_that_loses_to_a_collapse_learned_meanwhile_takes_its_c
 
     async def lost(client, **kwargs):
         repo._adopt_bucket_generation("e1", RESOURCE, 1, T0 + 10)
-        raise ClientError(
-            {
-                "Error": {"Code": "ConditionalCheckFailedException", "Message": "lost"},
-                "Item": {"shard_count": {"N": "1"}, "sgen": {"N": str(T0 + 10)}},
-                "ResponseMetadata": {},
-            },
-            "UpdateItem",
-        )
+        raise _lost_to_a_collapse()
+
+    monkeypatch.setattr(repo, "_update_item_retrying_conflict", lost)
+    assert await repo.bump_shard_count("e1", RESOURCE, 4) == 1
+    assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
+
+
+async def test_a_doubling_that_loses_takes_shard_0s_count_over_one_no_answer_taught(
+    limiter, clock, monkeypatch
+):
+    """No generation is known, and while a doubling from 4 is in flight another
+    doubling, refused at the cap, learns the count it was handed. Nothing shard
+    0 said taught that count; the image the first doubling then loses to is
+    shard 0's own. It was learned beside the 32, which stayed cached under the
+    collapsed bucket's generation."""
+    repo = limiter._repository
+    await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    repo._bucket_generations.clear()
+    repo._learn_shard_count("e1", RESOURCE, 4)
+
+    async def lost(client, **kwargs):
+        cap = schema.MAX_SHARD_COUNT
+        assert await repo.bump_shard_count("e1", RESOURCE, cap) == cap
+        assert repo._cached_bucket("e1", RESOURCE) == (None, cap)
+        raise _lost_to_a_collapse()
 
     monkeypatch.setattr(repo, "_update_item_retrying_conflict", lost)
     assert await repo.bump_shard_count("e1", RESOURCE, 4) == 1

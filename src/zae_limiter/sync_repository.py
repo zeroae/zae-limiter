@@ -7125,8 +7125,12 @@ class SyncRepository:
                     stamp_generation = _stamped_sgen(winner)
                 if "shard_count" in winner:
                     generation = _stamped_sgen(winner)
+                    cached = self._cached_bucket(entity_id, resource)
                     self._settle_bucket_generation(
-                        entity_id, resource, held, (winner_count, generation)
+                        entity_id,
+                        resource,
+                        cached if cached[0] is None else held,
+                        (winner_count, generation),
                     )
             elif landed is not None:
                 effective_count = new_count

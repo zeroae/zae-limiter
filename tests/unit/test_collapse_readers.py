@@ -31,18 +31,26 @@ class TestBumpAdoptsACollapse:
         assert await repo.bump_shard_count("e1", RESOURCE, 8) == 1
         assert repo._entity_cache[(repo._namespace_id, "e1")][2][RESOURCE] == 1
 
-    async def test_an_older_generation_keeps_the_cached_count(self, limiter, clock) -> None:  # noqa: F811
+    async def test_shard_0s_own_image_replaces_a_generation_cached_above_it(
+        self,
+        limiter,
+        clock,  # noqa: F811
+    ) -> None:
+        """The image a doubling loses to is shard 0's own answer (#877, #882): it
+        is taken like a consistent read of shard 0, whatever was cached."""
         repo = await self._stale_client(limiter, clock, known_gen=2**60)
-        assert await repo.bump_shard_count("e1", RESOURCE, 8) == 8
+        assert await repo.bump_shard_count("e1", RESOURCE, 8) == 1
+        assert repo._cached_bucket("e1", RESOURCE)[0] < 2**60
 
-    async def test_without_a_known_generation_the_count_stays_monotonic(
+    async def test_without_a_known_generation_shard_0s_image_is_the_first_answer(
         self,
         limiter,
         clock,  # noqa: F811
     ) -> None:
         repo = await self._stale_client(limiter, clock, known_gen=1)
         del repo._bucket_generations[_key(repo)]
-        assert await repo.bump_shard_count("e1", RESOURCE, 8) == 8
+        assert await repo.bump_shard_count("e1", RESOURCE, 8) == 1
+        assert repo._entity_cache[(repo._namespace_id, "e1")][2][RESOURCE] == 1
 
 
 class TestOrphansDoNotWidenAReadSet:

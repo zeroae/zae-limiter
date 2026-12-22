@@ -5744,9 +5744,10 @@ class TestBumpShardCount:
     @pytest.mark.asyncio
     async def test_a_losing_bump_takes_the_count_shard_0_stores(self, repo):
         """Shard 0 owns the count (#877): a losing bump takes the count its own
-        image shows, a lower one included (a collapse, or a shard 0 re-created
-        after its TTL, which opens a new bucket generation). Keeping the larger
-        of the two left the cache on a count no shard is created under."""
+        image shows, a lower one included (a collapse, or a quota-only bucket's
+        shard 0 re-created after its TTL, which opens a new bucket generation).
+        Keeping the larger of the two left the cache on a count no shard is
+        created under."""
         ns = repo._namespace_id
         repo._entity_cache[(ns, "e1")] = (False, None, {"gpt-4": 4})
         now_ms = int(time.time() * 1000)

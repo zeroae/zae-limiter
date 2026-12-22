@@ -8330,9 +8330,18 @@ class Repository:
                     # When the cache moved while the write was in flight, the
                     # image is learned like any other below: a newer
                     # generation replaces, an equal one only raises the count.
+                    # Unless it still knows no generation: only a count moved,
+                    # one no answer of shard 0 taught (a doubling that heard
+                    # nothing learns the count it was handed), and learned
+                    # beside it this image left that count cached under the
+                    # generation it carries.
                     generation = _stamped_sgen(winner)
+                    cached = self._cached_bucket(entity_id, resource)
                     self._settle_bucket_generation(
-                        entity_id, resource, held, (winner_count, generation)
+                        entity_id,
+                        resource,
+                        cached if cached[0] is None else held,
+                        (winner_count, generation),
                     )
             elif landed is not None:
                 # Shard 0 stores the new count: the doubling is done.
