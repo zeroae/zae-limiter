@@ -2060,7 +2060,11 @@ class SyncLease:
 
         Every entry stored as a fill instant whose delta is negative, on an item
         written in the enforce shape (a bypassed one never had its fill instant
-        debited). Pinned on the ``xi`` the item held once this lease's commit
+        debited). A soft debit not known to have landed is never returned
+        (#871): returned when it was never made, it would mint its tokens. So
+        when the lease holds one of a limit, on any shard, the return of that
+        limit is at most the debits of it that did land.
+        Pinned on the ``xi`` the item held once this lease's commit
         landed. ``reserved`` is what this lease itself debited on the item per
         limit, in millitokens: the most of a return that may follow a raise to
         the shards split from its own (#857). Its ``consume()`` calls count
@@ -2076,11 +2080,26 @@ class SyncLease:
         for (entity_id, resource, shard_id), group_entries in groups.items():
             if _bypass_shape(group_entries):
                 continue
-            credits = {
-                e.limit.name: (-delta_of(e), e.state)
-                for e in group_entries
-                if e.state.fill_instant is not None and delta_of(e) < 0
-            }
+            leases = (self, *self._consumes) if consumes else (self,)
+            credits = {}
+            for e in group_entries:
+                if e.state.fill_instant is None or delta_of(e) >= 0:
+                    continue
+                amount = -delta_of(e)
+                debits = [
+                    d
+                    for lease in leases
+                    for d in lease.entries
+                    if (d.entity_id, d.resource, d.limit.name)
+                    == (entity_id, resource, e.limit.name)
+                ]
+                if any(d._debit_lost for d in debits):
+                    landed = sum(
+                        d._initial_consumed for d in debits if not (d._debit_lost or d._bypass)
+                    )
+                    amount = min(amount, landed * 1000)
+                if amount > 0:
+                    credits[e.limit.name] = (amount, e.state)
             if not credits:
                 continue
             first = group_entries[0]
@@ -2092,7 +2111,7 @@ class SyncLease:
             )
             generation = _group_generation(group_entries)
             reserved = dict.fromkeys(credits, 0)
-            for lease in (self, *self._consumes) if consumes else (self,):
+            for lease in leases:
                 for e in lease.entries:
                     if (
                         e.limit.name in reserved

@@ -492,6 +492,32 @@ class TestAReturnFollowsTheRaise:
                 raise RuntimeError("abort")
         assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 499_000]
 
+    async def test_a_call_whose_soft_debit_never_landed_is_not_refunded(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """Refunded first, a debit that was never made took the room of one that was."""
+        repo = limiter._repository
+        soft = Limit.per_minute("tpm", 1000, soft=True)
+        await repo.set_limits("e1", [RPM, soft], resource=RESOURCE)
+        for _ in range(2):  # create, then learn the image
+            await _spend_on(limiter, "e1", 0, rpm=1, tpm=100)
+
+        async def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        with pytest.raises(RuntimeError, match="abort"), pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 0}) as lease:
+                await lease.consume(rpm=1, tpm=400)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+                await lease.consume(rpm=1, tpm=100)
+                # Now enforced: the balance is real.
+                await repo.set_limits("e1", [RPM, Limit.per_minute("tpm", 1000)], resource=RESOURCE)
+                assert await _balances(repo, "e1", "tpm", 2, clock.now) == [400_000, 0]
+                raise RuntimeError("abort")
+        # 200 were spent before the lease, and only the 400 it took come back.
+        assert await _balances(repo, "e1", "tpm", 2, clock.now) == [500_000, 300_000]
+
     async def test_a_rollback_counts_only_its_own_lease_toward_what_may_follow(
         self, limiter, clock, monkeypatch
     ) -> None:
@@ -988,6 +1014,36 @@ class TestTheSyncTwinFollowsTheRaise:
                 raise RuntimeError("abort")
         items = [repo._read_bucket_item("e1", RESOURCE, shard) for shard in range(2)]
         assert [balance_milli(repo, item, "rpm", T0) for item in items] == [500_000, 499_000]
+
+    @pytest.mark.parametrize("exit_by", ["rollback", "release"])
+    def test_a_soft_debit_that_never_landed_is_not_returned(
+        self, sync_repository, monkeypatch, exit_by
+    ) -> None:
+        from zae_limiter import SyncRateLimiter
+
+        repo = sync_repository
+        repo._now_ms = lambda: T0
+        sync_limiter = SyncRateLimiter(repository=repo)
+        repo.set_limits("e1", [RPM, Limit.per_minute("tpm", 1000, soft=True)], resource=RESOURCE)
+        for _ in range(2):  # create, then learn the image
+            with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 100}):
+                pass
+        before = repo._read_bucket_item("e1", RESOURCE, 0)
+
+        def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        with pytest.raises(RuntimeError, match="done"), pinned_shard(0):
+            with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 0}) as lease:
+                monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+                lease.consume(tpm=100)
+                if exit_by == "rollback":
+                    raise RuntimeError("done")
+                lease.release(tpm=100)
+            raise RuntimeError("done")
+        after = repo._read_bucket_item("e1", RESOURCE, 0)
+        assert after["b_tpm_fi"] == before["b_tpm_fi"]
+        assert after["b_tpm_tc"] == before["b_tpm_tc"]
 
 
 class TestThePlanOfAReturn:
