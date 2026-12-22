@@ -6,6 +6,7 @@ about one bucket never lands on the item that replaced it at the same key.
 """
 
 import pytest
+from botocore.exceptions import ClientError
 
 from tests.fixtures.balances import balance_milli
 from tests.fixtures.sharding import pinned_shard
@@ -1221,6 +1222,35 @@ async def test_a_bucket_that_keeps_changing_is_not_planned_without_end(limiter, 
     assert busy.value.contended
     assert await _item(repo, "e1", 3) is None
     assert await _quota_held(repo) == before
+
+
+@pytest.mark.parametrize(
+    "code", ["ProvisionedThroughputExceededException", "TransactionConflictException"]
+)
+async def test_a_doubling_that_keeps_its_count_keeps_what_was_learned_meanwhile(
+    limiter, clock, monkeypatch, code
+):
+    """#882, the second route: another task learns a collapse while a doubling
+    from 4 is in flight, and the doubling is then throttled or stays contended.
+
+    It kept the count it was handed and learned it again with no generation,
+    which put 4 back in the cache under the collapsed bucket's generation.
+    """
+    repo = limiter._repository
+    await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    assert await repo.bump_shard_count("e1", RESOURCE, 1) == 2
+    assert await repo.bump_shard_count("e1", RESOURCE, 2) == 4
+
+    async def refused(client, **kwargs):
+        repo._adopt_bucket_generation("e1", RESOURCE, 1, T0 + 10)
+        raise ClientError(
+            {"Error": {"Code": code, "Message": "busy"}, "ResponseMetadata": {}}, "UpdateItem"
+        )
+
+    monkeypatch.setattr(repo, "_update_item_retrying_conflict", refused)
+    assert await repo.bump_shard_count("e1", RESOURCE, 4) == 1
+    assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
 
 
 @pytest.mark.parametrize("fast", [False, True], ids=["slow-path", "fast-path"])

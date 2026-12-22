@@ -7068,7 +7068,8 @@ class SyncRepository:
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
         generation: int | None = None
-        stamps: int | None = None
+        stamp_generation: int | None = None
+        held = self._cached_bucket(entity_id, resource)
         if current_count >= schema.MAX_SHARD_COUNT:
             if (entity_id, resource) not in self._shard_cap_warned:
                 self._shard_cap_warned.add((entity_id, resource))
@@ -7104,7 +7105,7 @@ class SyncRepository:
                 ReturnValuesOnConditionCheckFailure="ALL_OLD",
             )
             effective_count = new_count
-            stamps = generation = _stamped_sgen(response.get("Attributes") or {})
+            stamp_generation = generation = _stamped_sgen(response.get("Attributes") or {})
         except ClientError as e:
             lost = e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
             landed = None if lost else self._doubling_landed(entity_id, resource, new_count, e)
@@ -7113,7 +7114,7 @@ class SyncRepository:
                 winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
                 effective_count = max(current_count, winner_count)
                 if _was_resent(e) and winner_count == new_count:
-                    stamps = _stamped_sgen(winner)
+                    stamp_generation = _stamped_sgen(winner)
                 if "shard_count" in winner:
                     known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
                     winner_sgen = _stamped_sgen(winner)
@@ -7122,7 +7123,7 @@ class SyncRepository:
                     generation = winner_sgen
             elif landed is not None:
                 effective_count = new_count
-                stamps = generation = landed
+                stamp_generation = generation = landed
             elif _is_item_transaction_conflict(e):
                 effective_count = current_count
             elif _is_throttled(e):
@@ -7133,14 +7134,16 @@ class SyncRepository:
             else:
                 raise
         except BotoCoreError as e:
-            unanswered = self._doubling_landed(entity_id, resource, new_count, e)
-            if unanswered is None:
+            landed = self._doubling_landed(entity_id, resource, new_count, e)
+            if landed is None:
                 raise
             effective_count = new_count
-            stamps = generation = unanswered
-        if stamps is not None:
+            stamp_generation = generation = landed
+        if stamp_generation is not None:
             try:
-                self._propagate_shard_count(entity_id, resource, current_count, new_count, stamps)
+                self._propagate_shard_count(
+                    entity_id, resource, current_count, new_count, stamp_generation
+                )
             except Exception as exc:
                 if _marker_denial(exc) is not None:
                     self._learn_shard_count(
@@ -7153,6 +7156,8 @@ class SyncRepository:
                     resource,
                     type(exc).__name__,
                 )
+        if generation is None and self._cached_bucket(entity_id, resource) != held:
+            return self._cached_shard_count(entity_id, resource)
         return self._learn_shard_count(
             entity_id, resource, effective_count, meta=meta, sgen=generation
         )

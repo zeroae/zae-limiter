@@ -8240,7 +8240,8 @@ class Repository:
         meta = None if cache_key in self._entity_cache else (False, None)
         generation: int | None = None
         # The generation to stamp the siblings in, when this call owns that.
-        stamps: int | None = None
+        stamp_generation: int | None = None
+        held = self._cached_bucket(entity_id, resource)
         if current_count >= schema.MAX_SHARD_COUNT:
             # Refused: the share per shard would fall below what a request
             # can use, and an exhausted shard must not drive doubling forever
@@ -8292,7 +8293,7 @@ class Repository:
                 ReturnValuesOnConditionCheckFailure="ALL_OLD",
             )
             effective_count = new_count
-            stamps = generation = _stamped_sgen(response.get("Attributes") or {})
+            stamp_generation = generation = _stamped_sgen(response.get("Attributes") or {})
         except ClientError as e:
             lost = e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
             # Any other error may hide a write that landed (#888).
@@ -8313,7 +8314,7 @@ class Repository:
                 # siblings (1250 admitted against 1000). Their stamps are
                 # conditional, so doing it beside a real winner is a no-op.
                 if _was_resent(e) and winner_count == new_count:
-                    stamps = _stamped_sgen(winner)
+                    stamp_generation = _stamped_sgen(winner)
                 if "shard_count" in winner:
                     # A winner stamped with a newer bucket generation is a
                     # collapse (ADR-157): its count replaces ours even when it
@@ -8326,7 +8327,7 @@ class Repository:
             elif landed is not None:
                 # Shard 0 stores the new count: the doubling is done.
                 effective_count = new_count
-                stamps = generation = landed
+                stamp_generation = generation = landed
             elif _is_item_transaction_conflict(e):
                 # Shard 0 stayed contended through the retries (#724): skip
                 # this doubling rather than fail the acquire. The caller's slow
@@ -8348,13 +8349,13 @@ class Repository:
                 raise
         except BotoCoreError as e:
             # No reply at all: shard 0 says whether the write landed (#888).
-            unanswered = await self._doubling_landed(entity_id, resource, new_count, e)
-            if unanswered is None:
+            landed = await self._doubling_landed(entity_id, resource, new_count, e)
+            if landed is None:
                 raise
             effective_count = new_count
-            stamps = generation = unanswered
+            stamp_generation = generation = landed
 
-        if stamps is not None:
+        if stamp_generation is not None:
             # We won the bump, so we own propagating the new count to the
             # shards that already exist (1..current_count-1). The aggregator's
             # Path 1 does this from the stream, but with --no-aggregator
@@ -8372,7 +8373,7 @@ class Repository:
             # and left to the next propagation or the aggregator.
             try:
                 await self._propagate_shard_count(
-                    entity_id, resource, current_count, new_count, stamps
+                    entity_id, resource, current_count, new_count, stamp_generation
                 )
             except Exception as exc:
                 if _marker_denial(exc) is not None:
@@ -8391,6 +8392,12 @@ class Repository:
                     type(exc).__name__,
                 )
 
+        if generation is None and self._cached_bucket(entity_id, resource) != held:
+            # Nothing came back from shard 0, and another task learned a count
+            # or a generation while the write was in flight (#882): the count
+            # this call was handed is the older view. Learned again with no
+            # generation, it put a collapsed bucket's count back.
+            return self._cached_shard_count(entity_id, resource)
         # Update entity cache with new shard_count (monotonic within a generation)
         return self._learn_shard_count(
             entity_id, resource, effective_count, meta=meta, sgen=generation
