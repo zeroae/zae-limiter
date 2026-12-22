@@ -792,6 +792,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#a-lost-reply-is-not-retried" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A lost reply is not retried
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#allow-never-covers-permission-errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3893,6 +3904,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#a-lost-reply-is-not-retried" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A lost reply is not retried
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#allow-never-covers-permission-errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4117,6 +4139,59 @@ exactly as it does for a timeout. The whole config item is rejected together, so
 with one unreadable limit supplies none of its limits rather than silently dropping the
 one.</p>
 </div>
+<h2 id="a-lost-reply-is-not-retried">A lost reply is not retried<a class="headerlink" href="#a-lost-reply-is-not-retried" title="Permanent link">&para;</a></h2>
+<p>Most infrastructure errors are retried by the AWS SDK before the limiter sees them. One kind
+of request is not: a write to a single bucket item that moves a balance (a debit, a refund or
+an adjustment) and whose outcome is unknown, because no reply arrived, the reply was a 408 or
+a 5xx, or its body failed the checksum. Sending it again after it landed would apply it twice,
+and a refund applied twice admits more than the limit.</p>
+<p>The limiter sends that write once and reports the error:</p>
+<table>
+<thead>
+<tr>
+<th>Write whose reply is lost</th>
+<th><code>BLOCK</code></th>
+<th><code>ALLOW</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The debit of <code>acquire()</code></td>
+<td><code>RateLimiterUnavailable</code>. If the debit landed it is not refunded</td>
+<td>The request is admitted on a degraded lease</td>
+</tr>
+<tr>
+<td>The debit of <code>lease.consume()</code></td>
+<td><code>RateLimiterUnavailable</code> from the call. The lease stays open</td>
+<td>The call returns without recording its amount on the lease, which stays open and enforced</td>
+</tr>
+<tr>
+<td>The refund after your block raised</td>
+<td>Logged at WARNING and not sent again; your exception propagates as usual</td>
+<td>Same</td>
+</tr>
+<tr>
+<td>An <code>adjust()</code> or <code>release()</code>, written on exit</td>
+<td>The SDK's error is raised from the <code>async with</code> block</td>
+<td>Same</td>
+</tr>
+</tbody>
+</table>
+<p>What this costs depends on whether the write landed, which the limiter cannot know:</p>
+<ul>
+<li><strong>It landed.</strong> A debit is counted against the entity. Under <code>BLOCK</code> the request was refused,
+  so those tokens served nothing (under-admission by that request's tokens); under <code>ALLOW</code> the
+  request ran and is counted. For a cascading entity the child and the parent are written
+  together, and the one that landed is not refunded when the other's reply is lost. A refund
+  or an adjustment that landed is simply done.</li>
+<li><strong>It did not land.</strong> A debit was not counted: under <code>ALLOW</code> the request is admitted
+  uncounted. A refund was not made, so that request's tokens stay counted (under-admission).
+  A positive <code>adjust()</code> is not recorded.</li>
+</ul>
+<p>Either way no tokens are handed back twice. Throttling is a refusal, so a throttled write is
+still retried, and so are reads, multi-item transactions (DynamoDB deduplicates them by request
+token) and writes that only stamp a bucket (a limit change, a disable, a shard count): sent a
+second time, a stamp writes the same values or is refused.</p>
 <h2 id="allow-never-covers-permission-errors">ALLOW never covers permission errors<a class="headerlink" href="#allow-never-covers-permission-errors" title="Permanent link">&para;</a></h2>
 <p>An <code>AccessDeniedException</code> from DynamoDB — a principal missing an IAM action that <code>acquire()</code>
 needs — raises <code>PermissionDenied</code> under <strong>both</strong> modes, never a degraded lease.</p>

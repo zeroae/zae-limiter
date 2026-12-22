@@ -1849,6 +1849,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.learn_bucket_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;learn_bucket_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#zae_limiter.repository.Repository.learn_created_generation" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1911,6 +1922,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label=" build_composite_adjust">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.build_composite_adjust--858-a-refund-must-not-land-on-a-bucket-that-replaced-the-one-its" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        858): a refund must not land on a bucket that replaced the one its
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -6748,6 +6776,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.learn_bucket_generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;learn_bucket_generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#zae_limiter.repository.Repository.learn_created_generation" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6810,6 +6849,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label=" build_composite_adjust">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#zae_limiter.repository.Repository.build_composite_adjust--858-a-refund-must-not-land-on-a-bucket-that-replaced-the-one-its" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        858): a refund must not land on a bucket that replaced the one its
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -12519,6 +12575,36 @@ the cache falls back to one shard, so the re-plan targets shard 0.</p>
 <div class="doc doc-object doc-function">
 
 
+<h4 id="zae_limiter.repository.Repository.learn_bucket_generation" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">learn_bucket_generation</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#zae_limiter.repository.Repository.learn_bucket_generation" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">learn_bucket_generation</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Ask shard 0 for a generation this process has never learned (ADR-157, #858).</p>
+<p>Unlike :meth:<code>refresh_bucket_generation</code> nothing this process knew has
+been shown wrong, so shard 0's image is learned from like any other
+(:meth:<code>_learn_shard_count</code>): the generation is recorded and the
+cached count only grows. A shard 0 that lags its siblings' count must
+not narrow the draw (#439). Shard 0 absent records generation 0.</p>
+<p>Cost: one strongly consistent, projected <code>GetItem</code> (1 RCU).</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h4 id="zae_limiter.repository.Repository.learn_created_generation" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">learn_created_generation</span>
 
@@ -13601,6 +13687,10 @@ gone, and the caller treats the adjustment as done.</p>
 <p>Every refund, release, rollback and speculative compensation is built
 here, so the shard's cached state is forgotten here (ADR-147): tokens
 this process gives back must not be hidden by its own cache.</p>
+<p>Every credit whose ceiling carries a <code>generation</code> is also pinned on
+it, in the first write, the trimmed one and a <code>tc</code>-only one (ADR-157,</p>
+<h5 id="zae_limiter.repository.Repository.build_composite_adjust--858-a-refund-must-not-land-on-a-bucket-that-replaced-the-one-its">858): a refund must not land on a bucket that replaced the one its<a class="headerlink" href="#zae_limiter.repository.Repository.build_composite_adjust--858-a-refund-must-not-land-on-a-bucket-that-replaced-the-one-its" title="Permanent link">&para;</a></h5>
+<p>debit was made on. One item, one generation, so one term.</p>
 <p><code>tokens=False</code> writes <code>tc</code> only — a bypassed lease's adjustment,
 release or rollback, which never debited <code>tk</code> (#311).
 <code>counter=False</code> writes <code>tk</code> only — the refund of an enforce-shaped
@@ -13811,10 +13901,15 @@ than a lost pin propagates.</p>
         <p>Execute a write, using single-item API when possible to halve WCU cost.</p>
 <p>Returns the item's <code>ALL_NEW</code> attributes for a single-item update
 (free on <code>UpdateItem</code>; a refund pins the image, #721), else <code>None</code>.</p>
-<p><code>client_request_token</code> makes a multi-item transaction idempotent for
-ten minutes (<code>TransactWriteItems</code>' <code>ClientRequestToken</code>), so an SDK
-retry of one whose response was lost succeeds instead of failing its
-conditions. A single item ignores it.</p>
+<p>A multi-item transaction is idempotent for ten minutes under its
+<code>ClientRequestToken</code>: an SDK re-send of one whose reply was lost is
+answered without being applied again, instead of failing its own
+conditions. botocore fills in a fresh token for every call that omits
+one; pass <code>client_request_token</code> only to choose it, and never reuse
+one with a different payload. A single item goes out as a plain
+<code>UpdateItem</code> / <code>PutItem</code> / <code>DeleteItem</code>, which takes no token: a
+bucket write among those is not re-sent when its outcome is unknown
+(<code>_stop_ambiguous_resend</code>, #731).</p>
 
 
     </div>
@@ -14166,6 +14261,10 @@ dropping it would forgive the debt — and raises
 <code>RateLimiterUnavailable</code> after :data:<code>_DEBIT_ATTEMPTS</code>, as a
 persistent backend error does (#682). <code>counter=False</code> leaves <code>tc</code>
 alone: a debt moved between shards (ADR-157) is not new consumption.</p>
+<p>Each write is pinned on the bucket generation of the image it was
+planned from (#858). A best-effort debit (<code>attempts</code> with <code>item</code>)
+whose bucket was replaced by one of another generation is given up:
+it belongs to the bucket that admitted the request.</p>
 
 
     </div>
@@ -14180,7 +14279,7 @@ alone: a debt moved between shards (ADR-157) is not new consumption.</p>
 
 
 <a href="#zae_limiter.repository.Repository.build_fill_write" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_fill_write</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">writes</span><span class="p">,</span> <span class="n">counted</span><span class="p">,</span> <span class="n">debited</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">,</span> <span class="n">ttl_seconds</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">item_sched</span><span class="p">,</span> <span class="n">bypassed</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">guards</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">soft_pins</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_fill_write</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">writes</span><span class="p">,</span> <span class="n">counted</span><span class="p">,</span> <span class="n">debited</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">now_ms</span><span class="p">,</span> <span class="n">ttl_seconds</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">item_sched</span><span class="p">,</span> <span class="n">sgen</span><span class="p">,</span> <span class="n">bypassed</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">guards</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">soft_pins</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -14200,7 +14299,10 @@ disabled, its <code>vu</code> window open, and either no <code>bypass</code> sta
 (enforce) or a live one (<code>bypassed</code>); a soft debit carries only the
 pins. <code>soft_pins</code> pins each soft limit the admission leaves out on
 the stamp it read, so one a fan-out removed since is decided as hard
-on the retry. Every token is positional (#634).</p>
+on the retry. <code>sgen</code> is the bucket generation of the image the write
+was chosen from (ADR-157, 0 for an item carrying none): the item is
+pinned on it, so the write never lands on an item that replaced that
+one (#858). Every token is positional (#634).</p>
 
 
     </div>
@@ -14231,7 +14333,10 @@ write is pinned on the fill instant still existing, the state's stored
 span computed against other parameters would return the wrong amount,
 so a return that fails its pins is dropped (an under-admission). So is
 one that finds a live raise marker at <code>now_ms</code> (the clock when
-omitted, ADR-156): a raise in progress is pinned on every fill instant.</p>
+omitted, ADR-156): a raise in progress is pinned on every fill instant.
+It is also pinned on the bucket generation the states were read at
+(ADR-157, #858): a return never lands on the item that replaced the
+debit's own. States not read off an item carry none and pin nothing.</p>
 
 
     </div>
@@ -14261,6 +14366,11 @@ reparameterised the item since the debit) is rebuilt against the
 failure's image, its <code>xi</code>, parameters and shard count, and re-sent, up
 to <code>_RETURN_ATTEMPTS</code> times (ADR-155). Only then, or when the item or
 the limit is gone, is it dropped: an under-admission, logged at debug.
+So is one whose item now belongs to another bucket generation
+(ADR-157, #858): the bucket was replaced, and the replacement never
+lent these tokens. The one generation change a return follows is a
+collapse of this very bucket (:func:<code>_follows_collapse</code>), whose shard 0
+still holds the debit.
 Returns whether it landed. Any other error is raised.</p>
 
 
@@ -17448,6 +17558,14 @@ at the count read, which is also the <code>grant_count</code> every planned
 debit expects, so the move and the freeze agree. Writes nothing else:
 the returned debits ride in the acquire's own transaction (I5), built
 by :meth:<code>build_quota_donor_debits</code>.</p>
+<p>A sibling N&gt;0 of another bucket generation than shard 0's is left out
+of the plan (ADR-157, #858): it neither covers a slot nor donates.
+When the images read and the generation this process knows do not all
+agree, no image is trusted: every shard the index listed, and shard 0,
+is read again strongly consistent (1 RCU per 4 KB of each, only then),
+and shard 0's answer becomes the generation this process knows, unless
+it learned another while that read was in flight. The generation known
+when this returns is the one the siblings were kept or left out by.</p>
 
 
     <p><span class="doc-section-title">Returns:</span></p>
@@ -17586,7 +17704,9 @@ grant count is the one read (or absent and equal to its shard count —
 a v0.14 item, design §9); and its grant is still the current period
 (calendar <code>rf &gt;= edge</code>; session <code>wa</code> unchanged). Several quotas
 moving off one donor share one <code>Update</code>: a transaction may touch an
-item once. Tokens are positional (#634).</p>
+item once. Tokens are positional (#634). The write is pinned on the
+bucket generation the donor was read at (ADR-157, #858), so a move
+never debits the item that replaced its donor.</p>
 
 
     </div>
@@ -19700,6 +19820,12 @@ described below.</p>
   (<code>SET vu = 0</code> on DynamoDB).</li>
 <li><code>pin</code>: the item's (<code>shard_count</code>, <code>vu</code>, item-level schedule strings) as the
   ceiling saw them, held beside the ceilings.</li>
+<li><code>CreditCeiling.generation</code>: the bucket generation the debit was made in
+  (ADR-157), or <code>None</code> for none. When set, fail the write unless the item
+  still carries that generation (<code>sgen</code>; an item with none is generation 0),
+  in the first write, the <code>trim=True</code> one and a <code>tokens=False</code> one alike. A
+  credit onto an item that replaced the debit's bucket hands back tokens
+  the replacement never lent.</li>
 </ul>
 <p><strong><code>build_composite_normal(read_tokens=...)</code></strong>: limit name → the <code>tk</code> the
 slow pass read (millitokens). For every limit whose refill delta is
@@ -19846,6 +19972,45 @@ removed, or one left by a connection error, lapses at its deadline. Every
 write that moves a fill instant, <code>xi</code> or the shard count must refuse a
 live marker (<code>schema.raise_guard</code>). It is optional: on a backend without
 it the limiter calls <code>bump_shard_count</code>, as for a quota-only bucket.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">New in v0.19.0: writes check the bucket generation (ADR-157, #858)</p>
+<p>A bucket item carries the generation <code>sgen</code> it belongs to (an item with
+none is generation 0), and the lease pins what it writes on the one it
+read, so nothing lands on an item that replaced the bucket at the same
+key. For a custom backend:</p>
+<ul>
+<li>Decode the item's <code>sgen</code> onto <code>BucketState.stored_generation</code> (leave it
+  <code>None</code> for a state not read off an item). The lease copies it into
+  <code>CreditCeiling.generation</code> (above) and pins its commit on it.</li>
+<li><code>build_quota_donor_debits</code>: when <code>QuotaDonorDebit.generation</code> is set,
+  fail the donor's write unless the item still carries that generation.</li>
+<li><code>build_composite_create</code> and <code>build_bypass_consume</code> should return the
+  item on a failed condition (<code>ReturnValuesOnConditionCheckFailure</code>): the
+  lease reads the generation of the item that won a create race, and tells
+  a replaced bucket from a cleared bypass, from that image. A backend that
+  returns none keeps working with fewer writes pinned.</li>
+<li><code>SpeculativeResult.stale</code> marks an <code>UNDECIDED</code> failure that wrote nothing
+  because the shard carries another generation than shard 0. The limiter
+  then keeps the answer an earlier shard gave.</li>
+</ul>
+<p>The lease's commit pins nothing on a backend without the generation cache
+(<code>_bucket_generations</code>).</p>
+</div>
+<div class="admonition warning">
+<p class="admonition-title">Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)</p>
+<p>Debits, refunds and adjustments add to or subtract from a balance, so a
+write that landed and is sent again is applied twice. The DynamoDB backend
+no longer lets the SDK re-send an <code>UpdateItem</code> / <code>PutItem</code> of a bucket item
+when the outcome is unknown (no reply, a 408 or a 5xx, or a reply whose
+body fails its checksum): the error is raised on the first attempt. A
+write that only stamps a bucket (a shard count, a disable, a limit's
+parameters) writes the same values when sent twice, or is refused, and
+keeps the SDK's retries. A multi-item <code>transact_write</code> is still re-sent,
+under its <code>ClientRequestToken</code>. A custom backend owes the same: re-send a write
+whose outcome it does not know only if the re-send cannot apply it again,
+and otherwise raise. The limiter treats the error as any backend error
+(see <a href="../../guide/unavailability/#a-lost-reply-is-not-retried">A lost reply is not retried</a>).</p>
 </div>
 
 
@@ -23328,6 +23493,11 @@ transaction (ADR-149); ignored for a single item.</p>
           </tr>
       </tbody>
     </table>
+        <p>A write must not be applied twice (#731): debits and refunds are
+<code>ADD</code>s. A backend that re-sends a request whose outcome it does not
+know (no reply, a 5xx) must do so idempotently, as a
+<code>TransactWriteItems</code> is under its <code>ClientRequestToken</code>, or raise
+instead, as the DynamoDB backend does for a single item.</p>
 
 
     <p><span class="doc-section-title">Returns:</span></p>
