@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797950661039,
+  "lastUpdate": 1797962268963,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -42866,6 +42866,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.006640061688342508",
             "extra": "mean: 1.0873120876000257 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7f9d5263794e91ada637bd2d2c8ff1a9ce3005f8",
+          "message": "🐛 fix(repository): convert a quota's leftover tk, predict config fan-outs from a pre-read (#935)\n\nCloses #867\nCloses #872\n\n## Summary\n\nTwo limit changes left buckets in use wrong, with no error.\n\n- **A quota replaced by a rate limit of the same name** answered\n\"contended, retry in 0.1 s\" on every request, for good, while the bucket\nheld tokens. The first request after the change now takes the slow pass\nthat converts the balance, and the fast path is back on the next one. A\nrequest the leftover balance cannot cover is rejected by the fast path,\nor served by another shard that can.\n- **A resource- or system-level change whose config write the SDK sent\ntwice** (first reply lost) returned normally and touched no bucket:\nlowered limits were not applied, and a deleted level's `disabled` and\ncascade stamps stayed. The setters now decide their fan-outs from a read\nof the level taken before the write; the write's returned image can only\nadd to that.\n\n```diff\n set_resource_defaults / set_system_defaults / delete_*\n+  before = strongly consistent read of the level\n   image  = config write, returning the old item\n-  fan out what `image` shows changed\n+  fan out what `before` OR `image` shows changed\n```\n\nCause of the first, traced: the leftover quota balance made the fast\npath guard its write on the \"config changed\" stamp, which that same\nchange had set, and nothing on the item sent the request to the slow\npath. Checked at entity, entity-default, resource and system level and\non a sharded bucket: all stuck before, all fixed. A former session quota\nwhose window had opened never got the permanent 429 (its leftover window\nstart already sent requests to the slow path), but a shard of one too\nshort for the request paid the slow path on every rejection; that is\nfixed too. One whose window never opened (a bucket created under bypass)\nwas stuck like a calendar quota, and is fixed.\n\nThe entity-level `delete_limits` already read before deleting. Its read\nis now strongly consistent, and its delete of an item the registry does\nnot count is a one-item transaction where it was a plain `DeleteItem`: a\ntransaction the SDK sends twice is applied once, so success means this\ncall deleted the item and its fan-outs run.\n\n## Evidence\n\n- **Before:** quota to rate limit, then 6 requests: 6 of 6 refused as\ncontended, item unchanged. Resource-level limit lowered with the write's\nreply lost: bucket keeps `(1000000, 1000000, 60000)`.\n**After:** first request admitted and converted, one write per request\nafter that. The bucket takes the new limits whether the write is sent\nonce or twice.\n- New tests: 25 for the first, 24 for the second. Full unit suite: 8849\npassed, 1 failed, a shard-raise test in the known wall-clock flaky set\n(#892) that passed on re-run; gevent tests: 45 passed. Capacity\nbenchmarks: 58 passed. Not run: LocalStack and AWS suites.\n\n## Merge Danger\n\n**Blast Radius:** cost\n\nEach of the four resource- and system-level setters now pays one\nstrongly consistent read per call (+0.5 RCU on `set_resource_defaults`\nand `delete_system_defaults`, +1 RCU on the other two). The entity-level\n`delete_limits` pays +0.5 RCU, and 2 WCU where it paid 1 when the item\nis one the registry does not count. Admin paths only; `acquire()` is\nunchanged.\n\nWith speculative writes on, a process whose cached config still calls\nthe limit a quota can now reach a case `speculative_writes=False`\nalready had: within the config cache TTL of the change, at the old\nquota's reset edge, it grants the new capacity in one lump (910 admitted\nin a second where about 25 had refilled). Recorded on #844, which has\nthe same cause.\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #867 a calendar quota changed into a rate limit answers the\ncontended 429 on every request; #872 a re-sent config write hides the\nchange from its own fan-out\n\n## Council review\n\nThree reviewers (Claude Opus, GPT, Gemini), five rounds; each round\nafter the first reviewed only the fixes of the round before. Round 5\nfound no bug; its two wording notes are applied.\n\n| Round | Claude Opus | GPT | Gemini |\n|---|---|---|---|\n| 1 | 8 | 7 | 9 |\n| 2 | 8 | 7 | 9 |\n| 3 | 9.5 | 7 | 8.5 |\n| 4 | 9 | 8 | 8.5 |\n| 5 | 10 | 9.5 | 10 |\n\n## Also fixed\n\nFound by the review, in the code this change wrote:\n\n- A shard whose leftover quota balance was too short for the request\nwent to the slow path, which rejects and writes nothing: it never\nconverted, paid two reads per rejection, and a sibling shard holding\nenough was never tried. The same held on a bucket that also carries\nanother quota or a schedule, and for a former session quota.\n- That check floored a shard's refill rate where the slow pass computes\nit exactly, so at 16 shards it refused a request the slow pass admits.\nThe 429 it produced, and the state it left in the rejection cache, still\nread the floored figure: `available=0` on a shard holding one token, and\na later one-token request steered off that shard.\n- Any other request on such a shard (one naming another limit of the\nbucket, or one that fits) still left the floored balance in the\nrejection cache, so for up to the cache's TTL a request for a token the\nshard held was steered off it or rejected locally. The cache now keeps\nthe balance the slow pass reads.\n- Two callers deleting one entity config both wrote a `limits_deleted`\naudit event, also when the second caller's delete was throttled on its\nfirst send.\n- An entity-level delete sent twice, with another caller's `set_limits`\nlanding between the sends, skipped its fan-outs.\n- A process that lost a concurrent delete kept the deleted limits in its\nconfig cache and reconciled the bucket back to them.\n\n## New issues\n\nNone is under a spec.\n\n- #917: re-running a resource- or system-level setter after it raised\ndoes not reconcile the buckets.\n- #918: `test_zero_estimate_lease.py` asserts an exact balance on the\nreal clock and fails when the runner stalls 3.6 s.\n- #919: config setters read a level, then replace it unconditionally, so\na change made in between is lost or escapes its fan-out.\n- #920: a session quota removed at resource or system level leaves its\nwindow length on the bucket, and a rate limit reusing the name is\nrefused.\n- #921: entity-wide `delete_limits()` leaves buckets on the deleted\nlimits when only a resource default exists.\n- #922: a positive `adjust()` on a lease opened before a quota became a\nrate limit writes a stray `tk` and is never charged.\n- #923: a re-sent `set_parent()` audits the new parent as the old one\nand bumps the parent generation twice.\n- #931: a config read in flight across `set_limits()` or\n`delete_limits()` puts the old entity limits back in the config cache,\nso `delete_limits` can reconcile the bucket to the limits it just\ndeleted.\n\n## Notes\n\nSmaller observations, no issue:\n\n-\n`tests/unit/test_processor.py::TestProactiveShardingFeedback::test_self_fed_doubling_stops_at_max_shard_count`\nfailed once in a full unit run and passed 99 times after, alone and\nunder 32 workers. Cause not found.\n- One full unit run, made while three reviewers were running tests on\nthe same machine, had 2 failures whose names were not captured; the\nre-run on the same tree passed. Cause not found.\n- The last full unit run failed\n`tests/unit/test_shard_raise.py::TestACancelledRaiseIsNotAlwaysALostRace::test_a_throttled_raise_inside_acquire_still_limits_the_request[transaction-OnUnavailable.BLOCK]`\nonce, while another worktree's suite was running on the same machine.\nIts file then passed three times (190 tests each). It drains `wcu` and\nthen acquires, the shape #892 describes.\n- After a quota becomes a rate limit the item keeps the quota's grant\ncount.\n- On a shard not yet converted, a request above the new per-shard share\nis sent to the slow path instead of rejected by the fast path, as on any\nitem written before v0.18. It ends once the shard converts.\n- A config item that will not decode makes a setter's fan-out prediction\nraise after its write, and `delete_system_defaults` before its delete.\nNot reachable through the API.\n- A system-level change of `on_unavailable` alone does not clear this\nprocess's config cache (not verified).\n- First-time resource defaults that omit a limit the system defaults had\nleave that limit's attributes on buckets.\n- `Repository.delete_limits` (what the CLI's `entity delete-limits`\ncalls) does not reconcile the bucket; only `RateLimiter.delete_limits`\ndoes. Noted on #921.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-22T12:52:18-05:00",
+          "tree_id": "b2542d9124f83d3cb85fb7693b66f2251c32e02f",
+          "url": "https://github.com/zeroae/zae-limiter/commit/7f9d5263794e91ada637bd2d2c8ff1a9ce3005f8"
+        },
+        "date": 1797962267668,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 21.740897532571967,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021347511253535918",
+            "extra": "mean: 45.99626112499777 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 14.332627072834555,
+            "unit": "iter/sec",
+            "range": "stddev: 0.030770717669764622",
+            "extra": "mean: 69.77087974997669 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 42.03087485729342,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005764992682730434",
+            "extra": "mean: 23.79203391305272 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 15.912178432246135,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1299876949467524",
+            "extra": "mean: 62.844946357155806 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 14.265547565133394,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08358480007649917",
+            "extra": "mean: 70.09895662498877 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 106.56215375390283,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002076313347262544",
+            "extra": "mean: 9.384194714283119 msec\nrounds: 49"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 8.950805704120855,
+            "unit": "iter/sec",
+            "range": "stddev: 0.09585558028964127",
+            "extra": "mean: 111.72178606665663 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 7.649099338364957,
+            "unit": "iter/sec",
+            "range": "stddev: 0.18252552296315863",
+            "extra": "mean: 130.7343460666516 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 17.805725581329753,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05448876679473805",
+            "extra": "mean: 56.161710200035486 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 22.231555029020736,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04093748073226651",
+            "extra": "mean: 44.981109000005404 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 17.26545720527807,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06233548655892101",
+            "extra": "mean: 57.919114918908654 msec\nrounds: 37"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 11.049786954359906,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08080365463526344",
+            "extra": "mean: 90.49948240001413 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 16.336440695535078,
+            "unit": "iter/sec",
+            "range": "stddev: 0.056922307646948764",
+            "extra": "mean: 61.21284425641814 msec\nrounds: 39"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.726895262914447,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0815534120179403",
+            "extra": "mean: 579.0739145999623 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.7422465345184486,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06378142111937125",
+            "extra": "mean: 573.971582199988 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.8577639555925064,
+            "unit": "iter/sec",
+            "range": "stddev: 0.11141921710766227",
+            "extra": "mean: 1.1658218948000012 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.8817499568833987,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06792865636262153",
+            "extra": "mean: 1.134108362799998 sec\nrounds: 5"
           }
         ]
       }
