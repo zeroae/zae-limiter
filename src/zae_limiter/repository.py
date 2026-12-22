@@ -233,9 +233,43 @@ def _cancellation_reasons(error: ClientError) -> set[str]:
     return {code for code in codes if code and code != "None"}
 
 
-def _is_access_denied(error: ClientError) -> bool:
-    """Whether IAM refused the call (#751): on a write or on an item of a transaction."""
-    return error.response.get("Error", {}).get("Code") == "AccessDeniedException"
+#: The DynamoDB error code for a call IAM refused (#751).
+_ACCESS_DENIED = "AccessDeniedException"
+
+
+def _error_chain(error: BaseException) -> Iterator[BaseException]:
+    """``error`` and every error behind it, each once.
+
+    Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
+    another while a third was being handled keeps that third in
+    ``__context__`` only. Each link once, so a cycle ends.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException] = [error]
+    while pending:
+        link = pending.pop()
+        if id(link) in seen:
+            continue
+        seen.add(id(link))
+        yield link
+        pending.extend(e for e in (link.__cause__, link.__context__) if e is not None)
+
+
+def _access_denied_in(exc: BaseException) -> ClientError | None:
+    """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
+
+    The denial may arrive wrapped: a ``RateLimiterUnavailable`` raised from
+    it, or an error raised while handling it. DynamoDB reports a denied
+    single-item write and a denied item inside ``TransactWriteItems`` the same
+    way, as this code, never as ``TransactionCanceledException``.
+    """
+    for link in _error_chain(exc):
+        if (
+            isinstance(link, ClientError)
+            and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
+        ):
+            return link
+    return None
 
 
 def _is_lost_race(error: ClientError) -> bool:
@@ -262,6 +296,22 @@ def _is_throttled(error: ClientError) -> bool:
         return True
     reasons = _cancellation_reasons(error)
     return bool(reasons & _THROTTLE_REASONS) and reasons <= _THROTTLE_REASONS | _LOST_RACE_REASONS
+
+
+def _marker_failure_rank(error: Exception) -> int:
+    """Which failed marker write stands for all of a raise's: the lowest rank.
+
+    An IAM denial first, since ``acquire()`` refuses one under every mode
+    (#751, #887): DynamoDB's own reply, or one behind an error that is not a
+    reply (a client wrapper's). Then a write that got no reply, then an error
+    reply that is not a throttle. A throttle stands only when every failed
+    marker write was one.
+    """
+    if not isinstance(error, ClientError):
+        return 0 if _access_denied_in(error) is not None else 1
+    if error.response.get("Error", {}).get("Code") == _ACCESS_DENIED:
+        return 0
+    return 3 if _is_throttled(error) else 2
 
 
 # A single-item bucket write is never sent twice when its outcome is unknown
@@ -7746,9 +7796,14 @@ class Repository:
                 other reason, once this raise's markers were removed (#860).
                 That includes a cancellation with a ``ValidationError`` or
                 ``ItemCollectionSizeLimitExceeded`` reason, and one that gives
-                no reason. An error that is not a ``ClientError`` (a
-                connection failure) propagates as it is, and the markers
-                already set lapse at their deadline.
+                no reason.
+            Exception: A marker write got no reply at all (a connection
+                failure, not a ``ClientError``): raised as it is once the
+                markers the other shards took were removed; its own marker,
+                if it landed, lapses at its deadline. An IAM denial on
+                another shard is raised instead (#887). The same failure on
+                the transaction, or an error out of the planner, propagates
+                with the markers still set (#889).
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -7775,8 +7830,7 @@ class Repository:
                 "SK": {"S": schema.sk_state()},
             }
 
-        failed: list[ClientError] = []
-        unanswered: list[Exception] = []
+        failed: list[Exception] = []
 
         async def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
             """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
@@ -7811,7 +7865,7 @@ class Repository:
                 # No reply at all (a connection error). Kept for the same
                 # reason, and so that it cannot end the gather ahead of an IAM
                 # denial on another shard (#887).
-                unanswered.append(e)
+                failed.append(e)
                 return shard, None, -1
             image = cast(dict[str, Any], response.get("Attributes") or {})
             return shard, image, shard_raise.stored_count(image)
@@ -7860,16 +7914,13 @@ class Repository:
                 raise error
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
 
-        # One error stands for them all: an IAM denial first, which acquire()
-        # refuses under every mode (#751, #887), then a write that got no
-        # reply, then any that is not a throttle. A throttle is kept only when
-        # every failed marker write was one.
-        failed.sort(key=lambda e: (not _is_access_denied(e), _is_throttled(e)))
-        if unanswered and not (failed and _is_access_denied(failed[0])):
-            await release(stamped)
-            raise unanswered[0]
         if failed:
-            return await give_up(failed[0])
+            # One error stands for them all (`_marker_failure_rank`).
+            standing = min(failed, key=_marker_failure_rank)
+            if isinstance(standing, ClientError):
+                return await give_up(standing)
+            await release(stamped)  # no reply: nothing to classify
+            raise standing
         if any(count < 0 for _shard, _image, count in results) or seen > current_count:
             await release(stamped)
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)

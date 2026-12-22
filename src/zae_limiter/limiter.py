@@ -5,7 +5,7 @@ import contextlib
 import logging
 import random
 import warnings
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -83,7 +83,7 @@ from .models import (
     validate_identifier,
     validate_resource,
 )
-from .repository import Repository
+from .repository import Repository, _access_denied_in, _error_chain
 from .repository_protocol import SpeculativeFailureReason
 from .schedule import (
     effective_params,
@@ -151,49 +151,10 @@ def _is_custom_config(config_source: str | None) -> bool:
     return config_source in _ENTITY_CONFIG_SOURCES
 
 
-#: The DynamoDB error code for a call IAM refused (#751).
-_ACCESS_DENIED = "AccessDeniedException"
-
-
-def _error_chain(error: BaseException) -> Iterator[BaseException]:
-    """``error`` and every error behind it, each once.
-
-    Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
-    another while a third was being handled keeps that third in
-    ``__context__`` only. Each link once, so a cycle ends.
-    """
-    seen: set[int] = set()
-    pending: list[BaseException] = [error]
-    while pending:
-        link = pending.pop()
-        if id(link) in seen:
-            continue
-        seen.add(id(link))
-        yield link
-        pending.extend(e for e in (link.__cause__, link.__context__) if e is not None)
-
-
 def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
     """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
     for link in _error_chain(error):
         if isinstance(link, FillInstantOverflowError):
-            return link
-    return None
-
-
-def _access_denied_in(exc: BaseException) -> ClientError | None:
-    """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
-
-    The denial may arrive wrapped: a ``RateLimiterUnavailable`` raised from
-    it, or an error raised while handling it. DynamoDB reports a denied
-    single-item write and a denied item inside ``TransactWriteItems`` the same
-    way, as this code, never as ``TransactionCanceledException``.
-    """
-    for link in _error_chain(exc):
-        if (
-            isinstance(link, ClientError)
-            and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
-        ):
             return link
     return None
 

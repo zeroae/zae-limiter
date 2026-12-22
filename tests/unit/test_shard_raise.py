@@ -1388,6 +1388,26 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
                 pass
 
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("denied_shard", [0, 1])
+    async def test_a_wrapped_denial_is_not_hidden_behind_a_write_with_no_reply(
+        self, limiter, two_shards, clock, monkeypatch, mode, denied_shard
+    ) -> None:
+        """A client wrapper that raises its own error keeps the denial behind it."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
+        wrapped = RuntimeError("an instrumented client's own error")
+        wrapped.__cause__ = _denied("UpdateItem")
+        unreachable = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 1 - denied_shard, unreachable)
+        await _fail_the_marker_write(repo, monkeypatch, denied_shard, wrapped)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
+
     async def test_a_marker_write_with_no_reply_removes_the_markers_taken(
         self, two_shards, monkeypatch
     ) -> None:

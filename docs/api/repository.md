@@ -271,7 +271,8 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     the count and logs a warning. Only an IAM denial or a fill-instant
     overflow still reaches `acquire()`, which refuses both under every
     `on_unavailable` mode; when several marker writes fail, a denial is the
-    error raised (#887), also beside one that got no reply. The removal is
+    error raised (#887), also beside one that got no reply, and also a denial
+    behind an error that is not a reply (a client wrapper's). The removal is
     best effort: a marker that cannot be removed, or one left by a connection
     error, lapses at its deadline. Every
     write that moves a fill instant, `xi` or the shard count must refuse a
