@@ -4591,18 +4591,29 @@ class TestBumpShardCount:
         assert bucket is not None and bucket.shard_count == MAX_SHARD_COUNT
 
     def test_bump_shard_count_reraises_other_errors(self, repo):
-        """bump_shard_count re-raises non-ConditionalCheckFailedException errors."""
+        """bump_shard_count re-raises what is no lost condition, conflict or throttle."""
+        with patch.object(repo, "_get_client") as mock_get_client:
+            mock_client = MagicMock()
+            mock_client.update_item.side_effect = ClientError(
+                {"Error": {"Code": "InternalServerError"}}, "UpdateItem"
+            )
+            mock_get_client.return_value = mock_client
+            with pytest.raises(ClientError) as exc_info:
+                repo.bump_shard_count("e1", "gpt-4", current_count=1)
+            assert exc_info.value.response["Error"]["Code"] == "InternalServerError"
+
+    def test_bump_shard_count_keeps_the_count_when_throttled(self, repo, caplog):
+        """A throttle clears and the bucket still works: the count is kept, with a warning."""
         with patch.object(repo, "_get_client") as mock_get_client:
             mock_client = MagicMock()
             mock_client.update_item.side_effect = ClientError(
                 {"Error": {"Code": "ProvisionedThroughputExceededException"}}, "UpdateItem"
             )
             mock_get_client.return_value = mock_client
-            with pytest.raises(ClientError) as exc_info:
-                repo.bump_shard_count("e1", "gpt-4", current_count=1)
-            assert (
-                exc_info.value.response["Error"]["Code"] == "ProvisionedThroughputExceededException"
-            )
+            assert repo.bump_shard_count("e1", "gpt-4", current_count=1) == 1
+        [record] = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert "throttled" in record.getMessage() and "gpt-4" in record.getMessage()
+        assert "e1" not in record.getMessage()
 
 
 class TestSyncBucketParamsFansOutToAllShards:

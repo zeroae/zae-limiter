@@ -7654,6 +7654,17 @@ class Repository:
                 # path stays on the shard it has; the next wcu exhaustion
                 # doubles.
                 effective_count = current_count
+            elif _is_throttled(e):
+                # Not a race, but it clears, and the bucket still works: keep
+                # the count, as a throttled raise does (#860). The doubling
+                # runs inside acquire(), which decides the request on the
+                # shard it has. Never the entity id: it is routinely an API key.
+                logger.warning(
+                    "shard doubling for resource=%s throttled; left at %d",
+                    resource,
+                    current_count,
+                )
+                effective_count = current_count
             else:
                 raise
 

@@ -1432,6 +1432,25 @@ class TestADoublingThatFailsForGoodStillLimits:
         assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "99000"}
 
     @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_throttled_doubling_is_a_warning_not_an_error(
+        self, limiter, clock, monkeypatch, caplog, mode
+    ) -> None:
+        """A throttle clears: the count is kept and logged as a throttled raise is (#860)."""
+        throttle = _call_error("ThrottlingException", "UpdateItem")
+        refused = await self._a_hot_quota_bucket(limiter, clock, monkeypatch, throttle)
+
+        async with limiter.acquire(
+            "e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode
+        ) as lease:
+            assert not lease.degraded
+
+        assert len(refused) == 1
+        _assert_one_throttle_warning(caplog)
+        item = await _item(limiter._repository, "e1", 0)
+        assert item["shard_count"] == {"N": "1"}
+        assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "99000"}
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
     async def test_an_access_denial_is_a_permission_error_under_every_mode(
         self, limiter, clock, monkeypatch, mode
     ) -> None:

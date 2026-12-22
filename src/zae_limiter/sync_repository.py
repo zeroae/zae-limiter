@@ -6519,6 +6519,11 @@ class SyncRepository:
                     generation = winner_sgen
             elif _is_item_transaction_conflict(e):
                 effective_count = current_count
+            elif _is_throttled(e):
+                logger.warning(
+                    "shard doubling for resource=%s throttled; left at %d", resource, current_count
+                )
+                effective_count = current_count
             else:
                 raise
         if won:
