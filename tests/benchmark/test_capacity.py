@@ -1562,6 +1562,50 @@ class TestFillInstantCapacity:
         assert outcomes == [None, None]
         assert self._counts(capacity_counter) == {**self.ZERO, "update_item": 2}
 
+    @pytest.mark.parametrize(
+        ("width", "before", "spent", "reads", "transaction"),
+        [(2, 600_000, 300_000, [], []), (2, 1, 600_000, [1], [2]), (8, 1, 950_000, [7], [8])],
+    )
+    def test_a_rollback_after_a_raise_follows_the_split(
+        self, sync_limiter, capacity_counter, width, before, spent, reads, transaction
+    ):
+        """Measured: the refused return, then one write per shard the refund lands on (#857).
+
+        The lease's debit was made at one shard and the bucket was raised to
+        ``width`` while it was open, so the return pinned on a count of 1 is
+        refused (1 WCU, its ``ALL_OLD`` the read). A refund the shard has room
+        for (it was below its new share before the lease) is then one
+        ``UpdateItem``: 0 RCU + 2 WCU. One it cannot hold reads
+        the shards split from it strongly consistently (1 RCU each, one
+        ``BatchGetItem``) and lands as one transaction with an ``Update`` per
+        shard it reaches (2 WCU each): 1 RCU + 5 WCU at two shards, 7 RCU +
+        17 WCU at eight when it reaches them all.
+        """
+        repo = sync_limiter._repository
+        entity = f"fi-split-return-{width}-{spent}"
+        self._bucket(sync_limiter, entity, consume={"rpm": before})
+
+        with capacity_counter.counting(), self._update_outcomes(repo) as outcomes:
+            with pytest.raises(RuntimeError, match="abort"):
+                with sync_limiter.acquire(entity, "api", consume={"rpm": spent}):
+                    count = 1
+                    while count < width:
+                        assert repo.raise_shards(entity, "api", count) == 2 * count
+                        count *= 2
+                    capacity_counter.reset()
+                    del outcomes[:]
+                    raise RuntimeError("abort")
+
+        landed = [] if transaction else [None]
+        assert outcomes == ["ConditionalCheckFailedException", *landed]
+        assert self._counts(capacity_counter) == {
+            **self.ZERO,
+            "update_item": len(outcomes),
+            "batch_get_item": reads,
+            "batch_get_consistent": [True for _ in reads],
+            "transact_write_items": transaction,
+        }
+
     def test_a_misprediction_is_one_more_write_and_no_read(self, sync_limiter, capacity_counter):
         """Measured: 0 reads, 2 UpdateItems (the first refused) = 0 RCU + 2 WCU.
 

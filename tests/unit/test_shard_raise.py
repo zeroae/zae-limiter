@@ -8,11 +8,13 @@ shard at the new count and creates the shard it splits off holding its balance
 above the new share.
 """
 
+import asyncio
 from typing import Any
 
 import pytest
 
 from tests.fixtures.balances import balance_milli
+from tests.fixtures.lost_reply import ReplyFaults
 from tests.fixtures.sharding import mark_wcu_hot, pinned_shard
 from tests.unit.test_fill_instant_fast_path import RESOURCE, T0, Clock
 from zae_limiter import (
@@ -25,6 +27,7 @@ from zae_limiter import (
     Repository,
     schema,
     shard_raise,
+    shard_return,
 )
 from zae_limiter import fill_instant as fi
 from zae_limiter.bucket import balance_milli_at
@@ -161,6 +164,918 @@ class TestTheRaiseConserves:
         await _spend_on(limiter, "e1", 1, rpd=1)
         quota = await _balances(repo, "e1", "rpd", 2, clock.now)
         assert sum(b for b in quota if b is not None) == 500_000 - 101_000
+
+
+async def _raise_to(repo, entity_id: str, width: int) -> None:
+    count = 1
+    while count < width:
+        assert await repo.raise_shards(entity_id, RESOURCE, count) == 2 * count
+        count *= 2
+
+
+def _moves_a_return(body: dict[str, Any]) -> bool:
+    """A ``TransactWriteItems`` made only of fill-instant returns: a refund after a raise."""
+    return all(
+        "Update" in item and ":zd0" in item["Update"]["ExpressionAttributeValues"]
+        for item in body["TransactItems"]
+    )
+
+
+class TestAReturnFollowsTheRaise:
+    """A refund lands where the raise left the room its debit made (#857).
+
+    A raise leaves a shard at most one new share and moves the rest of its
+    balance to the shard it splits off. A refund sent to the original shard
+    alone found it full and was capped away: 400 tokens of 400 lost.
+    """
+
+    async def test_a_rollback_after_a_raise_restores_the_total(self, limiter, clock) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                raise RuntimeError("abort")
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 499_000]
+
+    @pytest.mark.parametrize("width", [2, 4, 8, 16, 32])
+    async def test_a_rollback_leaves_every_shard_as_if_the_lease_never_was(
+        self, limiter, clock, width
+    ) -> None:
+        # `ctl` is spent and raised the same way and never holds the lease.
+        repo = limiter._repository
+        for entity in ("e1", "ctl"):
+            await repo.set_limits(entity, [RPM, TPM], resource=RESOURCE)
+            await _spend_on(limiter, entity, 0, rpm=137, tpm=4_321)
+        await _raise_to(repo, "ctl", width)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 613, "tpm": 70_000}):
+                await _raise_to(repo, "e1", width)
+                raise RuntimeError("abort")
+        for name, limit, spent in (("rpm", RPM, 137), ("tpm", TPM, 4_321)):
+            balances = await _balances(repo, "e1", name, width, clock.now)
+            assert balances == await _balances(repo, "ctl", name, width, clock.now)
+            assert sum(b for b in balances if b is not None) == (limit.capacity - spent) * 1000
+        for shard in range(width):
+            item = await _item(repo, "e1", shard)
+            assert item is not None
+            assert item["b_rpm_tc"] == {"N": "137000" if shard == 0 else "0"}
+            assert item["b_tpm_tc"] == {"N": "4321000" if shard == 0 else "0"}
+
+    async def test_a_refund_never_lifts_a_shard_above_its_share(self, limiter, clock) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                clock.now += 6_000  # 50 tokens of refill a shard: shard 1 holds 149
+                raise RuntimeError("abort")
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 500_000]
+
+    async def test_a_partial_release_stays_with_its_shard_and_the_shards_split_from_it(
+        self, limiter, clock
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [Limit.per_day("tokens", 64)], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, tokens=3)
+        assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+        await _spend_on(limiter, "e1", 0, tokens=10)
+        with pinned_shard(1):
+            async with limiter.acquire("e1", RESOURCE, consume={"tokens": 7}) as lease:
+                assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+                await lease.release(tokens=3)
+        # Shard 1 is full at 16, so its 3 go to shard 3; shards 0 and 2 are not its own.
+        assert await _balances(repo, "e1", "tokens", 4, clock.now) == [16_000, 16_000, 6_000, 9_000]
+        assert (await _item(repo, "e1", 1))["b_tokens_tc"] == {"N": "4000"}
+
+    async def test_a_release_above_the_debit_moves_no_more_than_the_debit(
+        self, limiter, clock
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=200)
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 100}) as lease:
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            await lease.release(rpm=300)
+        # Shard 1 held 200 and gains the lease's own 100; the other 200 find shard 0 full.
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 300_000]
+
+    async def test_a_release_of_what_consume_took_follows_the_raise(self, limiter, clock) -> None:
+        """``lease.consume()`` is the lease's own debit too (ADR-153)."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+            await lease.consume(rpm=400)
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            await lease.release(rpm=400)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 500_000]
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "0"}
+
+    async def test_a_release_above_what_the_lease_took_in_all_moves_no_more(
+        self, limiter, clock
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=600)
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 100}) as lease:
+            await lease.consume(rpm=200)
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            await lease.release(rpm=800)
+        # Shard 0 held 100 and fills; of the other 400 only the lease's own 300 follow.
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 300_000]
+
+    async def test_what_consume_took_after_the_raise_does_not_follow_it(
+        self, limiter, clock
+    ) -> None:
+        """A debit made at two shards was never split: shard 1 lent it nothing."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=200)
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            with pinned_shard(0):
+                await lease.consume(rpm=100)
+            clock.now += 12_000  # each shard refills 100: [500, 400]
+            await lease.release(rpm=50)
+        # Shard 0 is full again, so the release is capped there.
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 400_000]
+
+    async def test_a_release_above_what_consume_took_after_the_raise_stays_on_its_shard(
+        self, limiter, clock
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=500)
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            with pinned_shard(0):
+                await lease.consume(rpm=200)
+            await lease.release(rpm=400)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 0]
+
+    async def test_a_soft_debit_that_never_landed_does_not_follow_the_raise(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """A refund of a debit that was not made must find no room to land in."""
+        repo = limiter._repository
+        soft = Limit.per_minute("tpm", 1000, soft=True)
+        await repo.set_limits("e1", [RPM, soft], resource=RESOURCE)
+        for _ in range(2):  # create, then learn the image
+            await _spend_on(limiter, "e1", 0, rpm=1, tpm=100)
+
+        async def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 100}):
+                # Now enforced: the balance is real, and the raise splits it.
+                await repo.set_limits("e1", [RPM, Limit.per_minute("tpm", 1000)], resource=RESOURCE)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                assert await _balances(repo, "e1", "tpm", 2, clock.now) == [500_000, 300_000]
+                raise RuntimeError("abort")
+        # Shard 0 is full and caps it, as before the refund could follow a raise.
+        assert await _balances(repo, "e1", "tpm", 2, clock.now) == [500_000, 300_000]
+
+    async def test_what_consume_took_after_a_collapse_and_a_raise_does_not_follow_it(
+        self, limiter, clock
+    ) -> None:
+        """Shard counts compare within one bucket generation only (ADR-157).
+
+        The lease opened at two shards, and so did the ``consume()`` call, but
+        a collapse lies between them: the raise after it split nothing the call
+        took, though the refund itself follows that collapse.
+        """
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=500)
+        assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+                await repo.collapse_shards("e1", RESOURCE)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                await lease.consume(rpm=200)
+                assert await _balances(repo, "e1", "rpm", 2, clock.now) == [300_000, 0]
+                await lease.release(rpm=400)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 0]
+
+    async def test_what_consume_took_right_after_a_collapse_follows_the_next_raise(
+        self, limiter, clock
+    ) -> None:
+        """Taken from the one shard the collapse left, and split by the raise after it."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+                await repo.collapse_shards("e1", RESOURCE)
+                await lease.consume(rpm=400)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 99_000]
+                await lease.release(rpm=400)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 499_000]
+
+    async def test_a_rollback_refunds_the_newest_consume_first(self, limiter, clock) -> None:
+        """A call made after the raise made its room on shard 0; it takes that room back first.
+
+        Refunded oldest first, the call from before the raise filled it and the
+        newer call's refund, an ordinary return on its shard, was capped away.
+        """
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+                await lease.consume(rpm=400)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                with pinned_shard(0):
+                    await lease.consume(rpm=100)
+                assert await _balances(repo, "e1", "rpm", 2, clock.now) == [400_000, 99_000]
+                raise RuntimeError("abort")
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 499_000]
+
+    async def test_a_rollback_goes_by_the_shard_count_each_call_landed_at(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """Two calls overlap, and the one from before the raise gets its reply last.
+
+        The order the calls finished in says nothing about the order their
+        debits landed in: reversed, the debit from before the raise was
+        refunded first and filled the room the other made on shard 0.
+        """
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        with pytest.raises(RuntimeError, match="abort"), pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+                landed, deliver = asyncio.Event(), asyncio.Event()
+                client = await repo._get_client()
+                send = client.update_item
+
+                async def delayed(**kwargs):
+                    response = await send(**kwargs)
+                    if asyncio.current_task() is first:
+                        landed.set()
+                        await deliver.wait()
+                    return response
+
+                monkeypatch.setattr(client, "update_item", delayed)
+                first = asyncio.create_task(lease.consume(rpm=400))
+                await asyncio.wait_for(landed.wait(), 5)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                await lease.consume(rpm=100)
+                deliver.set()
+                await first
+                assert [inner.consumed for inner in lease._consumes] == [{"rpm": 100}, {"rpm": 400}]
+                assert await _balances(repo, "e1", "rpm", 2, clock.now) == [400_000, 99_000]
+                raise RuntimeError("abort")
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 499_000]
+
+    async def test_a_rollback_goes_by_the_bucket_every_call_debited(self, limiter, clock) -> None:
+        """A cascade ends between two calls: only the child's bucket is in both.
+
+        The parent's bucket, at four shards, is in the first call alone. Read
+        as where that call landed, it sent the first call's refund ahead of
+        the second's, which the child's raise came before.
+        """
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        for entity in ("org", "e1"):
+            await repo.set_limits(entity, [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _raise_to(repo, "org", 4)
+        with pytest.raises(RuntimeError, match="abort"), pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+                await lease.consume(rpm=200)
+                await repo.set_limits("e1", [RPM], resource=RESOURCE, cascade=False)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                await lease.consume(rpm=100)
+                raise RuntimeError("abort")
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 499_000]
+
+    async def test_overlapping_calls_of_a_cascade_go_by_the_bucket_that_was_raised(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """The parent's shard count is the same for both calls; the child's is not."""
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        for entity in ("org", "e1"):
+            await repo.set_limits(entity, [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _raise_to(repo, "org", 4)
+        with pytest.raises(RuntimeError, match="abort"), pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+                landed, deliver = asyncio.Event(), asyncio.Event()
+                admit = lease._admit
+
+                async def delayed(target, amounts):
+                    inner = await admit(target, amounts)
+                    if amounts["rpm"] == 125:
+                        landed.set()
+                        await deliver.wait()
+                    return inner
+
+                monkeypatch.setattr(lease, "_admit", delayed)
+                first = asyncio.create_task(lease.consume(rpm=125))
+                await asyncio.wait_for(landed.wait(), 5)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                await lease.consume(rpm=100)
+                deliver.set()
+                await first
+                # In the order they finished; each counts the child and the parent.
+                assert [inner.consumed for inner in lease._consumes] == [{"rpm": 200}, {"rpm": 250}]
+                raise RuntimeError("abort")
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 499_000]
+
+    async def test_a_call_whose_soft_debit_never_landed_is_not_refunded(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """Refunded first, a debit that was never made took the room of one that was."""
+        repo = limiter._repository
+        soft = Limit.per_minute("tpm", 1000, soft=True)
+        await repo.set_limits("e1", [RPM, soft], resource=RESOURCE)
+        for _ in range(2):  # create, then learn the image
+            await _spend_on(limiter, "e1", 0, rpm=1, tpm=100)
+
+        async def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        with pytest.raises(RuntimeError, match="abort"), pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 0}) as lease:
+                await lease.consume(rpm=1, tpm=400)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+                await lease.consume(rpm=1, tpm=100)
+                # Now enforced: the balance is real.
+                await repo.set_limits("e1", [RPM, Limit.per_minute("tpm", 1000)], resource=RESOURCE)
+                assert await _balances(repo, "e1", "tpm", 2, clock.now) == [400_000, 0]
+                raise RuntimeError("abort")
+        # 200 were spent before the lease, and only the 400 it took come back.
+        assert await _balances(repo, "e1", "tpm", 2, clock.now) == [500_000, 300_000]
+
+    async def test_a_rollback_counts_only_its_own_lease_toward_what_may_follow(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """Each ``consume()`` call is rolled back on its own, with its own debit.
+
+        The lease's soft debit never landed. Counting the call's debit again
+        for the lease's own refund let it follow the raise: 100 tokens minted.
+        """
+        repo = limiter._repository
+        soft = Limit.per_minute("tpm", 1000, soft=True)
+        await repo.set_limits("e1", [RPM, soft], resource=RESOURCE)
+        for _ in range(2):  # create, then learn the image
+            await _spend_on(limiter, "e1", 0, rpm=1, tpm=100)
+        debit = repo._debit_fill_pair
+
+        async def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 100}) as lease:
+                monkeypatch.setattr(repo, "_debit_fill_pair", debit)
+                await lease.consume(tpm=100)
+                await repo.set_limits("e1", [RPM, Limit.per_minute("tpm", 1000)], resource=RESOURCE)
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                assert await _balances(repo, "e1", "tpm", 2, clock.now) == [500_000, 200_000]
+                raise RuntimeError("abort")
+        # What `consume()` took is back, and nothing else.
+        assert await _balances(repo, "e1", "tpm", 2, clock.now) == [500_000, 300_000]
+
+    @pytest.mark.parametrize("warm", [True, False])
+    async def test_a_parent_soft_debit_that_never_landed_does_not_follow_the_raise(
+        self, limiter, clock, monkeypatch, warm
+    ) -> None:
+        """The cascade parent's entries know it too, on the parallel and the sequential path."""
+        repo = limiter._repository
+        soft = Limit.per_minute("tpm", 1000, soft=True)
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        for entity in ("org", "e1"):
+            await repo.set_limits(entity, [RPM, soft], resource=RESOURCE)
+        for _ in range(2):  # create, then learn the images
+            await _spend_on(limiter, "e1", 0, rpm=1, tpm=100)
+        if not warm:
+            # The child's write goes first, and the parent's follows its answer.
+            repo._entity_cache.clear()
+            repo._cascade_cache.clear()
+
+        async def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 100}):
+                for entity in ("org", "e1"):
+                    await repo.set_limits(
+                        entity, [RPM, Limit.per_minute("tpm", 1000)], resource=RESOURCE
+                    )
+                    assert await repo.raise_shards(entity, RESOURCE, 1) == 2
+                raise RuntimeError("abort")
+        for entity in ("org", "e1"):
+            assert await _balances(repo, entity, "tpm", 2, clock.now) == [500_000, 300_000]
+
+    async def test_a_shard_in_debt_takes_the_whole_refund(self, limiter, clock) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=600)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                with pinned_shard(0):
+                    async with limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as other:
+                        await other.adjust(rpm=300)
+                assert await _balances(repo, "e1", "rpm", 2, clock.now) == [-200_000, 0]
+                raise RuntimeError("abort")
+        # The debt is room too: none of the refund goes looking for more.
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [100_000, 0]
+
+    async def test_a_refund_that_fits_on_its_own_shard_is_one_more_write(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=600)
+        client = await repo._get_client()
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 100}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                faults = ReplyFaults(client)
+                raise RuntimeError("abort")
+        faults.restore()
+        # The return pinned on one shard is refused, then sent against two.
+        assert [name for name, _body in faults.sends] == ["UpdateItem", "UpdateItem"]
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [400_000, 0]
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "600000"}
+
+    async def test_a_second_raise_under_the_refund_is_planned_again(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        calls = 0
+
+        async def raise_first(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                assert await repo.raise_shards("e1", RESOURCE, 2) == 4
+            return await send(**kwargs)
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}) as lease:
+            assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+            monkeypatch.setattr(client, "transact_write_items", raise_first)
+            await lease.release(rpm=250)
+        # The refund planned for two shards, the second raise, the refund planned for four.
+        assert calls == 3
+        assert sum(await _balances(repo, "e1", "rpm", 4, clock.now)) == 950_000
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "50000"}
+
+    async def test_a_raise_in_progress_under_the_refund_is_waited_out(
+        self, limiter, clock, sleeps, monkeypatch
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        calls = 0
+
+        async def mark_first(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # Another raise takes its marker on the split-off shard.
+                await client.update_item(
+                    TableName=repo.table_name,
+                    Key=_key(repo, "e1", 1),
+                    UpdateExpression="SET rx = :d",
+                    ExpressionAttributeValues={":d": {"N": str(clock.now + 500)}},
+                )
+            return await send(**kwargs)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", mark_first)
+                raise RuntimeError("abort")
+        # Refused by the marker, then sent once it lapsed: nothing lands under a raise.
+        assert calls == 2 and any(wait > 100 for wait in sleeps)
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 500_000]
+
+    async def test_a_raise_in_progress_on_a_shard_past_a_boundary_is_waited_out(
+        self, limiter, clock, sleeps, monkeypatch
+    ) -> None:
+        """The marker comes first: a re-expression under it is refused (ADR-156)."""
+        from zae_limiter import ScheduleEntry
+
+        doubled = RPM.with_schedule((ScheduleEntry("1 * * * *", scale=2.0),))
+        repo = limiter._repository
+        clock.now = T0 + 55_000
+        await repo.set_limits("e1", [doubled], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        client = await repo._get_client()
+        reexpress = repo._reexpress_item
+        calls = 0
+
+        async def mark_first(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # Another raise takes the lease's own shard, and outlives every backoff.
+                await client.update_item(
+                    TableName=repo.table_name,
+                    Key=_key(repo, "e1", 0),
+                    UpdateExpression="SET rx = :d",
+                    ExpressionAttributeValues={
+                        ":d": {"N": str(clock.now + schema.RAISE_MARKER_MS)}
+                    },
+                )
+            return await reexpress(*args)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 900}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                clock.now += 10_000  # across the boundary at T0 + 60 s
+                monkeypatch.setattr(repo, "_reexpress_item", mark_first)
+                raise RuntimeError("abort")
+        # Refused under the marker and waited out; then each shard is
+        # re-expressed, and the refund returned.
+        assert calls == 3 and any(wait > 1000 for wait in sleeps)
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "1000"}
+
+    async def test_a_collapse_under_the_refund_is_followed(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        """Shard 0 still holds the debit after a collapse of its own bucket (ADR-157)."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        collapsed = False
+
+        async def collapse_first(**kwargs):
+            nonlocal collapsed
+            if not collapsed and _moves_a_return(kwargs):
+                collapsed = True
+                await repo.collapse_shards("e1", RESOURCE)
+            return await send(**kwargs)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", collapse_first)
+                raise RuntimeError("abort")
+        assert collapsed
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "1000"}
+
+    async def test_a_limit_removed_under_the_refund_drops_it(
+        self, limiter, clock, sleeps, monkeypatch
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM, TPM], resource=RESOURCE)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        calls = 0
+
+        async def remove_first(**kwargs):
+            nonlocal calls
+            calls += 1
+            # The limit leaves the entity's config and its buckets.
+            await client.update_item(
+                TableName=repo.table_name,
+                Key=_key(repo, "e1", 0),
+                UpdateExpression="REMOVE b_rpm_fi",
+            )
+            return await send(**kwargs)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", remove_first)
+                raise RuntimeError("abort")
+        # The plan is refused, and the next read finds nothing to return to.
+        assert calls == 1
+        shard0, shard1 = await _item(repo, "e1", 0), await _item(repo, "e1", 1)
+        assert "b_rpm_fi" not in shard0 and shard0["b_rpm_tc"] == {"N": "400000"}
+        rpm = next(s for s in repo._deserialize_composite_bucket(shard1) if s.limit_name == "rpm")
+        assert balance_milli_at(rpm, T0) == 100_000
+
+    async def test_a_refund_that_keeps_losing_is_dropped(
+        self, limiter, clock, sleeps, monkeypatch
+    ) -> None:
+        from botocore.exceptions import ClientError
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        client = await repo._get_client()
+        calls = 0
+
+        async def lose(**kwargs):
+            nonlocal calls
+            calls += 1
+            raise ClientError(
+                {
+                    "Error": {"Code": "TransactionCanceledException", "Message": "cancelled"},
+                    "CancellationReasons": [{"Code": "None"}, {"Code": "TransactionConflict"}],
+                },
+                "TransactWriteItems",
+            )
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", lose)
+                raise RuntimeError("abort")
+        # Never more attempts than the bound, and nothing half-applied.
+        assert calls == 8
+        assert await _balances(repo, "e1", "rpm", 2, T0) == [500_000, 100_000]
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "400000"}
+
+    async def test_a_debit_landing_under_the_plan_does_not_send_it_again(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        # The refund is an `ADD`, so a hot shard's own writes never refuse it.
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        calls = 0
+
+        async def debit_first(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await _spend_on(limiter, "e1", 0, rpm=20)
+                await _spend_on(limiter, "e1", 1, rpm=5)
+            return await send(**kwargs)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", debit_first)
+                raise RuntimeError("abort")
+        assert calls == 1
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [480_000, 495_000]
+
+    async def test_room_another_refund_took_is_planned_again(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        calls = 0
+        abort = RuntimeError("abort")
+        other = limiter.acquire("e1", RESOURCE, consume={"rpm": 300})
+        await other.__aenter__()
+
+        async def other_refund_first(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                assert not await other.__aexit__(RuntimeError, abort, None)
+            return await send(**kwargs)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 300}):
+                # 400 stays on shard 0, whose share is 500: both refunds plan 100 for it.
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", other_refund_first)
+                raise abort
+        assert calls == 3
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 500_000]
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "0"}
+
+    async def test_a_lost_reply_does_not_apply_the_refund_twice(self, limiter, clock) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=100)
+        faults = ReplyFaults(await repo._get_client(), idempotent_transactions=True)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                faults.lose("TransactWriteItems", match=_moves_a_return)
+                raise RuntimeError("abort")
+        faults.restore()
+        # The SDK sends it again under the same token, which DynamoDB answers unapplied.
+        first, resent = faults.tokens(_moves_a_return)
+        assert first is not None and first == resent
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, 400_000]
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "100000"}
+
+    async def test_a_refund_that_fails_for_another_reason_is_not_planned_again(
+        self, limiter, clock, caplog
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=100)
+        faults = ReplyFaults(await repo._get_client())
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                faults.lose(
+                    "TransactWriteItems", match=_moves_a_return, status=500, land=False, times=99
+                )
+                raise RuntimeError("abort")
+        faults.restore()
+        # Every send is the SDK's own, under one token: no second plan was made.
+        assert len(set(faults.tokens(_moves_a_return))) == 1
+        assert "Failed to return a fill instant on rollback" in caplog.text
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [300_000, 0]
+
+    async def test_a_shard_that_was_swept_is_passed_over(self, limiter, clock) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=100)
+        client = await repo._get_client()
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                await client.delete_item(TableName=repo.table_name, Key=_key(repo, "e1", 1))
+                raise RuntimeError("abort")
+        # Shard 0 takes what its share holds; the usage counter still goes back.
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [500_000, None]
+        assert (await _item(repo, "e1", 0))["b_rpm_tc"] == {"N": "100000"}
+
+    async def test_a_bucket_replaced_under_the_refund_is_left_alone(
+        self, limiter, clock, monkeypatch
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        client = await repo._get_client()
+        send = client.transact_write_items
+        replaced: dict[int, dict[str, Any]] = {}
+
+        async def replace_first(**kwargs):
+            if not replaced:
+                for shard in range(2):
+                    item = await _item(repo, "e1", shard)
+                    assert item is not None
+                    item[schema.BUCKET_FIELD_SGEN] = {"N": str(clock.now + 1)}
+                    await client.put_item(TableName=repo.table_name, Item=item)
+                    replaced[shard] = item
+            return await send(**kwargs)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 600}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                monkeypatch.setattr(client, "transact_write_items", replace_first)
+                raise RuntimeError("abort")
+        assert replaced
+        assert [await _item(repo, "e1", shard) for shard in range(2)] == [replaced[0], replaced[1]]
+
+    async def test_a_schedule_boundary_since_the_raise_is_applied_first(
+        self, limiter, clock
+    ) -> None:
+        from zae_limiter import ScheduleEntry
+
+        # Minute 1 of every hour runs at twice the rate; T0 is on the hour.
+        doubled = RPM.with_schedule((ScheduleEntry("1 * * * *", scale=2.0),))
+        repo = limiter._repository
+        clock.now = T0 + 55_000
+        await repo.set_limits("e1", [doubled], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 900}):
+                assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                clock.now += 10_000  # 5 s at 500/min a shard, then 5 s at 1000/min
+                raise RuntimeError("abort")
+        # Shard 0 held 99 and shard 1 nothing; each gained 125. Shard 0's share
+        # of 1000 takes 776 of the refund and shard 1 the other 124.
+        assert await _balances(repo, "e1", "rpm", 2, clock.now) == [1_000_000, 249_000]
+
+    async def test_a_raise_after_a_collapse_is_followed_from_one_shard(
+        self, limiter, clock
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+        with pytest.raises(RuntimeError, match="abort"):
+            with pinned_shard(0):
+                async with limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                    await repo.collapse_shards("e1", RESOURCE)
+                    assert await repo.raise_shards("e1", RESOURCE, 1) == 2
+                    raise RuntimeError("abort")
+        assert sum(await _balances(repo, "e1", "rpm", 2, clock.now)) == 999_000
+
+
+class TestTheSyncTwinFollowsTheRaise:
+    """The generated ``SyncRepository`` spreads a refund the same way (#857)."""
+
+    def test_a_rollback_leaves_every_shard_as_if_the_lease_never_was(self, sync_repository) -> None:
+        from zae_limiter import SyncRateLimiter
+
+        repo = sync_repository
+        repo._now_ms = lambda: T0
+        sync_limiter = SyncRateLimiter(repository=repo)
+        repo.set_limits("e1", [RPM], resource=RESOURCE)
+        with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):
+            pass
+        with pytest.raises(RuntimeError, match="abort"):
+            with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 400}):
+                assert repo.raise_shards("e1", RESOURCE, 1) == 2
+                assert repo.raise_shards("e1", RESOURCE, 2) == 4
+                raise RuntimeError("abort")
+        items = [repo._read_bucket_item("e1", RESOURCE, shard) for shard in range(4)]
+        # 999 split 1 -> 2 -> 4 with no lease open: [500, 499], then halves.
+        assert [balance_milli(repo, item, "rpm", T0) for item in items] == [
+            250_000,
+            250_000,
+            250_000,
+            249_000,
+        ]
+        assert items[0]["b_rpm_tc"] == {"N": "1000"}
+
+    def test_a_rollback_refunds_the_call_made_after_the_raise_first(self, sync_repository) -> None:
+        from zae_limiter import SyncRateLimiter
+
+        repo = sync_repository
+        repo._now_ms = lambda: T0
+        sync_limiter = SyncRateLimiter(repository=repo)
+        repo.set_limits("e1", [RPM], resource=RESOURCE)
+        with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):
+            pass
+        with pytest.raises(RuntimeError, match="abort"), pinned_shard(0):
+            with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 0}) as lease:
+                lease.consume(rpm=400)
+                assert repo.raise_shards("e1", RESOURCE, 1) == 2
+                lease.consume(rpm=100)
+                raise RuntimeError("abort")
+        items = [repo._read_bucket_item("e1", RESOURCE, shard) for shard in range(2)]
+        assert [balance_milli(repo, item, "rpm", T0) for item in items] == [500_000, 499_000]
+
+    @pytest.mark.parametrize("exit_by", ["rollback", "release"])
+    def test_a_soft_debit_that_never_landed_is_not_returned(
+        self, sync_repository, monkeypatch, exit_by
+    ) -> None:
+        from zae_limiter import SyncRateLimiter
+
+        repo = sync_repository
+        repo._now_ms = lambda: T0
+        sync_limiter = SyncRateLimiter(repository=repo)
+        repo.set_limits("e1", [RPM, Limit.per_minute("tpm", 1000, soft=True)], resource=RESOURCE)
+        for _ in range(2):  # create, then learn the image
+            with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 100}):
+                pass
+        before = repo._read_bucket_item("e1", RESOURCE, 0)
+
+        def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        with pytest.raises(RuntimeError, match="done"), pinned_shard(0):
+            with sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 0}) as lease:
+                monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+                lease.consume(tpm=100)
+                if exit_by == "rollback":
+                    raise RuntimeError("done")
+                lease.release(tpm=100)
+            raise RuntimeError("done")
+        after = repo._read_bucket_item("e1", RESOURCE, 0)
+        assert after["b_tpm_fi"] == before["b_tpm_fi"]
+        assert after["b_tpm_tc"] == before["b_tpm_tc"]
+
+
+class TestThePlanOfAReturn:
+    """``shard_return``: which shards a refund spans, and what each takes."""
+
+    def test_the_shards_split_from_one_are_filled_in_the_raises_order(self) -> None:
+        # 1 -> 2 moves shard 0's excess to shard 1; 2 -> 4 moves it on to 2 and 3.
+        assert shard_return.fill_order(0, 1, 4) == [0, 2, 1, 3]
+        assert shard_return.fill_order(0, 1, 8) == [0, 4, 2, 6, 1, 5, 3, 7]
+        assert shard_return.fill_order(1, 2, 8) == [1, 5, 3, 7]
+        assert shard_return.fill_order(2, 3, 6) == [2, 5]
+
+    @pytest.mark.parametrize("old, new", [(1, 3), (2, 1), (0, 4), (4, 24), (4, 4)])
+    def test_counts_no_raise_leaves_span_only_the_shard_itself(self, old, new) -> None:
+        assert shard_return.fill_order(0, old, new) == [0]
+
+    def test_the_shard_itself_is_filled_first_then_the_rest_in_order(self) -> None:
+        rooms = {0: 100, 2: 0, 1: 250, 3: 500}
+        assert shard_return.plan_return(rooms, 0, owed=400, follows=400) == {0: 100, 1: 250, 3: 50}
+
+    def test_what_no_shard_has_room_for_stays_on_the_shard_itself(self) -> None:
+        assert shard_return.plan_return({0: 10, 1: 20}, 0, owed=100, follows=100) == {0: 80, 1: 20}
+
+    def test_no_more_than_the_debit_follows(self) -> None:
+        assert shard_return.plan_return({0: 0, 1: 500}, 0, owed=300, follows=100) == {
+            0: 200,
+            1: 100,
+        }
+        assert shard_return.plan_return({0: 0, 1: 500}, 0, owed=300, follows=0) == {0: 300}
+
+    def test_a_shard_in_debt_takes_the_whole_return(self) -> None:
+        assert shard_return.plan_return({0: 900, 1: 500}, 0, owed=300, follows=300) == {0: 300}
 
 
 class TestTheRaiseGivesUp:

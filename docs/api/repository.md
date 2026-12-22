@@ -322,6 +322,24 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     one that was never made must not be returned. The default, an empty set,
     is right for a backend that debits every limit in the admission write.
 
+!!! warning "Changing in v0.19.0: `return_fill_instants(reserved=)` (#857)"
+    A custom backend must accept the keyword
+    **`return_fill_instants(reserved=)`**, which a lease passes on every
+    rollback, `release()` and negative `adjust()` of a fill instant. It maps a
+    limit to the lease's own debit in millitokens: one known to have landed,
+    made at or below `shard_count` in the same bucket generation or, after a
+    collapse of the bucket, on the one shard it left. `shard_count` is the
+    count the debit was made at. A raise (ADR-156) since then has left the shard at
+    most one new share and moved the rest of its balance to the shard it split
+    off, so a return sent to that shard alone is mostly capped away. A backend
+    that raises shards should spread it over the shard and the shards split from
+    it, all or nothing (`zae_limiter.shard_return` plans which shard takes what),
+    returning the `tc` counter on the debit's own shard only. `reserved` is the
+    most of a limit's return that may land on another shard, so a `release()`
+    larger than the debit moves no more than the debit; a limit it does not name,
+    or `None`, may follow whole. A backend that never splits a shard can ignore
+    the keyword.
+
 !!! warning "Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)"
     Debits, refunds and adjustments add to or subtract from a balance, so a
     write that landed and is sent again is applied twice. The DynamoDB backend

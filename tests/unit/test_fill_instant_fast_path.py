@@ -632,6 +632,57 @@ class TestSoftDebitGivesUp:
             pass
         assert "soft debit failed" in caplog.text
 
+    @pytest.mark.parametrize("exit_by", ["rollback", "release", "adjust"])
+    async def test_a_lease_returns_nothing_for_a_debit_that_never_landed(
+        self, limiter, clock, monkeypatch, exit_by
+    ) -> None:
+        """Returned, a debit that was never made mints the request's tokens (#871)."""
+        repo = await self._setup(limiter)
+        before = await _raw(repo, "e1")
+
+        async def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        monkeypatch.setattr(repo, "_debit_fill_pair", fail)
+        with pytest.raises(RuntimeError, match="done"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": 3}) as lease:
+                if exit_by == "rollback":
+                    raise RuntimeError("done")
+                if exit_by == "release":
+                    await lease.release(tpm=3)
+                else:
+                    await lease.adjust(tpm=-2)
+            raise RuntimeError("done")
+        after = await _raw(repo, "e1")
+        assert after["b_tpm_fi"] == before["b_tpm_fi"]
+        assert after["b_tpm_tc"] == before["b_tpm_tc"]
+
+    @pytest.mark.parametrize("lost", ["the call", "the lease"])
+    async def test_a_release_returns_only_what_is_known_to_have_landed(
+        self, limiter, clock, monkeypatch, lost
+    ) -> None:
+        """A lease and its ``consume()`` call: one debit landed, the other did not.
+
+        A release of what the lease holds returns the debit that landed and
+        nothing for the other, whichever of the two it was (#871).
+        """
+        repo = await self._setup(limiter)
+        before = await _raw(repo, "e1")
+        debit = repo._debit_fill_pair
+
+        async def fail(*args, **kwargs):
+            raise OSError("no send")
+
+        monkeypatch.setattr(repo, "_debit_fill_pair", fail if lost == "the lease" else debit)
+        took = 3 if lost == "the lease" else 0
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1, "tpm": took}) as lease:
+            monkeypatch.setattr(repo, "_debit_fill_pair", debit if lost == "the lease" else fail)
+            await lease.consume(tpm=3)
+            await lease.release(tpm=3)
+        after = await _raw(repo, "e1")
+        assert after["b_tpm_fi"] == before["b_tpm_fi"]
+        assert after["b_tpm_tc"] == before["b_tpm_tc"]
+
     @pytest.mark.parametrize("mutation", ["no-xi", "gone"])
     async def test_it_stops_on_what_it_cannot_debit(self, limiter, clock, caplog, mutation) -> None:
         repo = await self._setup(limiter)

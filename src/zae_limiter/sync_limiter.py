@@ -152,6 +152,42 @@ def _failure_codes(error: BaseException) -> str:
     return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
 
 
+def _speculative_entries(
+    result: "SpeculativeResult", consume: dict[str, int], *, owner: bool
+) -> list[LeaseEntry]:
+    """The lease entries of one speculative write that landed, from its ``ALL_NEW``.
+
+    Keyed on membership in ``consume``, not on the amount. An estimate of 0 is
+    legitimate ("this limit is in play, I'll reconcile the cost afterwards")
+    and still needs a ``LeaseEntry``, or every later adjust()/consume()/
+    release() against it is a silent no-op. A limit the caller never named
+    stays out, which also keeps the reserved ``wcu`` infrastructure limit
+    (carried in ``result.buckets`` but never in ``consume``) out of the lease.
+
+    ``owner`` says the write was the acquiring entity's own, whose entries
+    carry its item's cascade stamps; a parent's, debited by its child's
+    acquire, carry none. Each entry records whether its soft debit is known
+    to have landed, so one that is not never counts toward what a refund may
+    send to another shard after a raise (#857).
+    """
+    return [
+        LeaseEntry(
+            entity_id=state.entity_id,
+            resource=state.resource,
+            limit=Limit.from_bucket_state(state),
+            state=state,
+            consumed=consume[state.limit_name],
+            _shard_id=result.shard_id,
+            _cascade=result.cascade if owner else False,
+            _parent_id=result.parent_id if owner else None,
+            _bypass=result.bypassed,
+            _debit_lost=state.limit_name in result.soft_debits_lost,
+        )
+        for state in result.buckets
+        if state.limit_name in consume
+    ]
+
+
 def _item_overrules_debited_parent(result: "SpeculativeResult") -> bool:
     """Whether the child's item says the warm path's parent write was wrong.
 
@@ -1148,25 +1184,7 @@ class SyncRateLimiter:
                 else result.shard_count
             )
             return (None, result.shard_id, observed_count, parent_hint)
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
         if result.parent_result is not None and _item_overrules_debited_parent(result):
             parent_result = result.parent_result
             if parent_result.success and parent_result.buckets:
@@ -1182,22 +1200,7 @@ class SyncRateLimiter:
             result.debited_parent_id = None
         if result.parent_result is not None:
             if result.parent_result.success:
-                for state in result.parent_result.buckets:
-                    if state.limit_name not in consume:
-                        continue
-                    amount = consume[state.limit_name]
-                    limit = Limit.from_bucket_state(state)
-                    entries.append(
-                        LeaseEntry(
-                            entity_id=state.entity_id,
-                            resource=state.resource,
-                            limit=limit,
-                            state=state,
-                            consumed=amount,
-                            _shard_id=result.parent_result.shard_id,
-                            _bypass=result.parent_result.bypassed,
-                        )
-                    )
+                entries.extend(_speculative_entries(result.parent_result, consume, owner=False))
             else:
                 nested, parent_hint = self._handle_nested_parent_failure(
                     entity_id, resource, consume, result, now_ms, overridden=overridden
@@ -1213,22 +1216,7 @@ class SyncRateLimiter:
                 now_ms=now_ms,
             )
             if parent_result.success:
-                for state in parent_result.buckets:
-                    if state.limit_name not in consume:
-                        continue
-                    amount = consume[state.limit_name]
-                    limit = Limit.from_bucket_state(state)
-                    entries.append(
-                        LeaseEntry(
-                            entity_id=state.entity_id,
-                            resource=state.resource,
-                            limit=limit,
-                            state=state,
-                            consumed=amount,
-                            _shard_id=parent_result.shard_id,
-                            _bypass=parent_result.bypassed,
-                        )
-                    )
+                entries.extend(_speculative_entries(parent_result, consume, owner=False))
             else:
                 result.parent_result = parent_result
                 nested, parent_hint = self._handle_nested_parent_failure(
@@ -1372,25 +1360,7 @@ class SyncRateLimiter:
         if overridden:
             refund_child()
             return (None, parent_hint)
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
         try:
             parent_lease = self._try_parent_only_acquire(
                 parent_id, resource, consume, entries, parent_shard, parent_shard_count
@@ -1838,25 +1808,7 @@ class SyncRateLimiter:
             consume: Amount per limit that was consumed
             result: Successful SpeculativeResult with ALL_NEW buckets
         """
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
         lease = SyncLease(entries=entries, repository=self._repository)
         lease._initial_committed = True
         for entry in entries:

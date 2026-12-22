@@ -1001,6 +1001,7 @@ class SyncRepositoryProtocol(Protocol):
         expressed_ms: int,
         shard_count: int,
         counter: bool = True,
+        reserved: dict[str, int] | None = None,
     ) -> bool:
         """Return fill-instant debits exactly (ADR-155, #819).
 
@@ -1011,6 +1012,18 @@ class SyncRepositoryProtocol(Protocol):
         the state's stored ``cp`` / ``ra`` / ``rp``, ``shard_count`` and
         ``expressed_ms`` (the item's ``xi``). Returns False when a pin failed and
         the return was dropped (an under-admission).
+
+        ``shard_count`` is the count the debit was made at. A return that finds
+        its shard split since (ADR-156) is spread over that shard and the shards
+        split from it (#857), since the raise may have moved the room the debit
+        made. ``reserved`` maps a limit to the caller's own debit in
+        millitokens, the most of its return that may land on another shard; a
+        limit it does not name may follow whole. It counts only a debit known
+        to have landed that every raise since split too: one made at or below
+        ``shard_count`` in the same bucket generation (ADR-157), or, after a
+        collapse of the bucket, on the one shard it left. A backend must
+        accept the keyword from v0.19.0; one that never splits a shard can
+        ignore it.
         """
         ...
 

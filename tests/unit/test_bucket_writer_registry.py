@@ -68,6 +68,9 @@ REPOSITORY = {
     "_reexpress_item": (False, False),
     "build_fill_return": (False, False),  # the exact return of a fill instant (ADR-155)
     "return_fill_instants": (False, False),
+    # #857: a return whose shard was split since its debit, spread over that
+    # shard and the shards split from it as exact returns in one transaction.
+    "_return_after_raise": (False, False),
     # (bypass shape: tc only, #311)
     # ADR-156 (#821): marker, then one transaction re-expressing every shard
     # and creating the new ones with no quota; freezes a legacy quota's gc.
@@ -294,6 +297,7 @@ RAISE_MARKER = {
     "_reexpress_item": True,
     "build_fill_return": True,
     "return_fill_instants": "build_fill_return",
+    "_return_after_raise": "build_fill_return",
     "raise_shards": "the raise itself: its marker refuses another's",
     "_close_and_flip": "the close refuses a live marker (close_root)",
     "_fence": "each fence refuses a live marker (fence_batch)",
