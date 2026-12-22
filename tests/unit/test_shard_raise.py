@@ -1429,6 +1429,43 @@ class TestAFailedParentRaiseRefundsTheChild:
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [998_000]
 
 
+class TestAnOverrideReachesTheCascadeParent:
+    """A ``limits=`` override plans the parent too, whatever path the parent takes (#886).
+
+    The parent-only slow path resolves the parent's stored config. A request
+    carrying an override that got there (a hot parent whose raise was throttled
+    or failed) was admitted with the parent not debited for a limit only the
+    override declares, or refused with a ``ValidationError`` when the parent has
+    no stored config at all.
+    """
+
+    @pytest.mark.parametrize("code", ["ThrottlingError", "ValidationError"])
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_the_parent_is_debited_for_the_overrides_limit(
+        self, limiter, clock, monkeypatch, code, stored
+    ) -> None:
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        if stored:  # config that never names the override's limit
+            await repo.set_limits("org", [TPM], resource=RESOURCE)
+            await repo.set_limits("e1", [TPM], resource=RESOURCE)
+            async with limiter.acquire("e1", RESOURCE, consume={"tpm": 1}):
+                pass
+        for _ in range(3):  # the override's limit lands on both items; then the fast path
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}, limits=[RPM]):
+                pass
+        await _drain_wcu(repo, "org", clock.now)  # the parent is hot: its write tries to raise
+        refused = await _fail_the_transaction(repo, monkeypatch, _cancelled(code, "None", "None"))
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, limits=[RPM]) as lease:
+            assert not lease.degraded
+
+        assert len(refused) == 1 and "BUCKET#org#" in str(refused[0]["TransactItems"])
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
+
+
 class TestTheAggregatorRaise:
     """`processor.raise_bucket_shards`, through a wire-format client on moto."""
 

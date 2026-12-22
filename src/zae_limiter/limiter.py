@@ -1154,6 +1154,7 @@ class RateLimiter:
                 resource=resource,
                 consume=consume,
                 use_rejection_cache=limits is None,
+                overridden=limits is not None,
             )
             if lease is not None and _waived_against_override(lease, limits):
                 # The other half of D11 (review F1): the write was admitted
@@ -1223,6 +1224,7 @@ class RateLimiter:
         use_rejection_cache: bool = True,
         prechecked: tuple[frozenset[int], frozenset[int]] | None = None,
         write_budget: WriteBudget | None = None,
+        overridden: bool = False,
     ) -> tuple[Lease | None, int, int | None, _ParentHint | None]:
         """Try the speculative fast path for acquire (issue #315).
 
@@ -1254,6 +1256,9 @@ class RateLimiter:
         :meth:`_rejection_precheck` taken by the caller, which then skips it.
         ``write_budget`` is a multi-resource acquire's shared budget for the
         fill-instant writes (ADR-154), passed on only when given.
+        ``overridden`` is True when the caller passed ``limits=``: a cascade
+        parent the fast path could not debit is then left to the full slow
+        path, the only one that plans the parent from the override (#886).
 
         Raises:
             RateLimitExceeded: If the bucket is truly exhausted (refill
@@ -1535,7 +1540,7 @@ class RateLimiter:
                 # doubling added) is where the slow path must look: a missing
                 # shard is created there, and an existing one is debited there.
                 nested, parent_hint = await self._handle_nested_parent_failure(
-                    entity_id, resource, consume, result, now_ms
+                    entity_id, resource, consume, result, now_ms, overridden=overridden
                 )
                 return nested, result.shard_id, result.shard_count, parent_hint
         elif result.cascade and result.parent_id:
@@ -1581,7 +1586,7 @@ class RateLimiter:
                 # reads, so hand the sequential one over on the same field.
                 result.parent_result = parent_result
                 nested, parent_hint = await self._handle_nested_parent_failure(
-                    entity_id, resource, consume, result, now_ms
+                    entity_id, resource, consume, result, now_ms, overridden=overridden
                 )
                 return nested, result.shard_id, result.shard_count, parent_hint
 
@@ -1633,13 +1638,16 @@ class RateLimiter:
         consume: dict[str, int],
         result: "SpeculativeResult",
         now_ms: int,
+        *,
+        overridden: bool = False,
     ) -> tuple[Lease | None, _ParentHint | None]:
         """Handle parent failure from nested SpeculativeResult (issue #318).
 
         Child succeeded speculatively (result.success=True).
         Parent failed (result.parent_result.success=False).
         Decides whether to compensate child and fall back, try parent-only
-        slow path, or fast-reject.
+        slow path, or fast-reject. A request carrying a ``limits=`` override
+        (``overridden``) never takes the parent-only slow path (#886).
 
         Returns:
             ``(lease, parent_hint)``. ``lease`` is set when the parent-only
@@ -1808,6 +1816,22 @@ class RateLimiter:
                     bypassed=result.bypassed,
                 )
                 return None, (parent_id, parent_shard)
+
+        if overridden:
+            # The parent-only attempt plans the parent from its stored config,
+            # never from a `limits=` override (#886): a limit only the override
+            # declares was not debited on the parent, and a parent with no
+            # stored config failed the request with a ValidationError. The full
+            # slow path plans child and parent from the override.
+            await self._compensate_child(
+                entity_id,
+                resource,
+                consume,
+                result.shard_id,
+                result.buckets,
+                bypassed=result.bypassed,
+            )
+            return None, parent_hint
 
         # Refill would help — build child entries for parent-only slow path
         entries: list[LeaseEntry] = []
