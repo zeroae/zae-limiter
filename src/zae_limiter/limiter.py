@@ -1655,7 +1655,10 @@ class RateLimiter:
         Parent failed (result.parent_result.success=False).
         Decides whether to compensate child and fall back, try parent-only
         slow path, or fast-reject. A request carrying a ``limits=`` override
-        (``overridden``) never takes the parent-only slow path (#886).
+        (``overridden``) never takes the parent-only slow path (#886): its
+        child is refunded and the full slow path plans both. Every refund of
+        such a request's child returns a soft-stamped limit's debit too, when
+        it landed (#890).
 
         Returns:
             ``(lease, parent_hint)``. ``lease`` is set when the parent-only
@@ -3820,11 +3823,11 @@ class RateLimiter:
         anything else. Every rejection's statuses are combined with the
         passed statuses of the resources admitted meanwhile, so
         ``retry_after_seconds`` is the wait until every resource can admit.
-        Among the rest, an IAM denial outranks any other error (review M4):
+        Among the rest, an IAM denial or a fill-instant overflow outranks any
+        other error, whichever of the two comes first (review M4, #887):
         returned behind, say, a throttle on another resource, it would reach
         ``on_unavailable=ALLOW`` as an outage and admit the call unlimited,
-        where #751 raises ``PermissionDenied`` under every mode. A
-        fill-instant overflow likewise (#824, #887).
+        where ``acquire()`` refuses both under every mode (#751, #824).
         """
         for error in errors:
             if isinstance(error, ResourceDisabled):

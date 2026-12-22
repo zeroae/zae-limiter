@@ -1069,7 +1069,11 @@ class SyncRepositoryProtocol(Protocol):
             current_count: Expected current shard_count
 
         Returns:
-            The new shard_count, or current_count if another client already doubled.
+            The new shard_count; the winner's count if another client already
+            doubled; or current_count when nothing was doubled (the cap, a
+            write that stayed contended, or a throttle, which is not raised:
+            the caller is inside ``acquire()``, where it would read as an
+            outage, #885).
         """
         ...
 

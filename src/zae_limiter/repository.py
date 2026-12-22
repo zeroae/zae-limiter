@@ -7581,7 +7581,14 @@ class Repository:
             doubled (ConditionalCheckFailedException) — the winner's count
             read from the failed write's ALL_OLD image, so the loser draws
             from the new shard range instead of caching its stale count and
-            landing back on the exhausted shard (issue #439).
+            landing back on the exhausted shard (issue #439). ``current_count``
+            when the write is throttled or still conflicts after its retries:
+            nothing was doubled, and a warning is logged for a throttle (#885).
+
+        Raises:
+            ClientError: Any other failure of the write. Inside ``acquire()``
+                the limiter logs it and decides the request on the shard it
+                has (#885).
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)

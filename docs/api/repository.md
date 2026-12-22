@@ -271,8 +271,9 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     the count and logs a warning. Only an IAM denial or a fill-instant
     overflow still reaches `acquire()`, which refuses both under every
     `on_unavailable` mode; when several marker writes fail, a denial is the
-    error raised (#887). The removal is best effort: a marker that cannot be
-    removed, or one left by a connection error, lapses at its deadline. Every
+    error raised (#887), also beside one that got no reply. The removal is
+    best effort: a marker that cannot be removed, or one left by a connection
+    error, lapses at its deadline. Every
     write that moves a fill instant, `xi` or the shard count must refuse a
     live marker (`schema.raise_guard`). It is optional: on a backend without
     it the limiter calls `bump_shard_count`, as for a quota-only bucket.
@@ -299,6 +300,15 @@ Implement this protocol to use a different storage backend (e.g., for testing).
 
     The lease's commit pins nothing on a backend without the generation cache
     (`_bucket_generations`).
+
+!!! note "New in v0.19.0: `SpeculativeResult.soft_debit_lost` (#890)"
+    A backend that debits a soft limit by a separate write after admission
+    (ADR-154) sets `soft_debit_lost=True` on a successful result whose debit
+    did not land. The limiter then leaves that limit out of a refund: for a
+    cascade request carrying a `limits=` override it returns the child's soft
+    debit with the rest, and one that was never made must not be returned.
+    The default, `False`, is right for a backend that debits every limit in
+    the admission write.
 
 !!! warning "Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)"
     Debits, refunds and adjustments add to or subtract from a balance, so a
