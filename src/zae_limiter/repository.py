@@ -8237,9 +8237,9 @@ class Repository:
                 has (#885), except an IAM denial, which ``acquire()`` raises
                 as ``PermissionDenied`` under every mode (#751). A sibling
                 stamp that is denied is raised too, once every sibling was
-                tried (#888); any other failed stamp is logged. So is a
-                denied re-send of a doubling that had landed, once the
-                siblings were stamped and the count learned.
+                tried (#888); any other failed stamp is logged. A denied
+                re-send of a doubling that had landed is raised as well, once
+                the siblings were stamped and the count learned.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -8367,6 +8367,8 @@ class Repository:
                 raise
             effective_count = new_count
             stamp_generation = generation = landed
+            # A client wrapper's own error can hold the re-send's denial (#887).
+            denied = _marker_denial(e)
 
         if stamp_generation is not None:
             # We won the bump, so we own propagating the new count to the

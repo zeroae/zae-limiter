@@ -15,7 +15,7 @@ Each test lets a write land, replaces its reply below the SDK's retry loop
 from types import SimpleNamespace
 
 import pytest
-from botocore.exceptions import ClientError, ReadTimeoutError
+from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError
 
 from tests.fixtures.lost_reply import ReplyFaults, commits_a_bucket, is_bucket
 from zae_limiter import Limit, OnUnavailable, RateLimiter, SyncRateLimiter, schema, sync_repository
@@ -499,6 +499,39 @@ class TestADoublingWhoseOutcomeStaysUnknown:
         assert failure.value.response["Error"]["Code"] == "AccessDeniedException"
         assert await _counts(limiter, shards) == [2 * shards] * shards
         assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 2 * shards
+
+    async def test_a_denied_re_send_behind_a_wrapper_is_raised_too(
+        self, limiter, faults, monkeypatch
+    ):
+        """The same denial, raised from a client wrapper's own error (#887): the
+        doubling settled it as a lost reply and returned as if nothing had been
+        refused."""
+        repo = await _shards(limiter, 1)
+        faults.lose("UpdateItem", match=_doubles_shard_0, status=500)
+        faults.lose(
+            "UpdateItem",
+            match=_doubles_shard_0,
+            land=False,
+            status=400,
+            code="AccessDeniedException",
+            times=EVERY_SEND,
+        )
+        client = await repo._get_client()
+        update = client.update_item
+
+        async def wrapping(**kwargs):
+            try:
+                return await update(**kwargs)
+            except ClientError as exc:
+                raise BotoCoreError() from exc
+
+        monkeypatch.setattr(client, "update_item", wrapping)
+
+        with pytest.raises(ClientError) as failure:
+            await repo.bump_shard_count("e", "r", 1)
+
+        assert failure.value.response["Error"]["Code"] == "AccessDeniedException"
+        assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 2
 
     async def test_a_read_that_is_denied_is_raised(self, limiter, faults):
         """A missing permission does not heal (#751): it is not the write's error
