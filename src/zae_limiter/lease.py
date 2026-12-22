@@ -2252,13 +2252,20 @@ class Lease:
         self._record_written_states(
             groups, [] if condition_failed else written_images, condition_failed
         )
-        if not condition_failed:
-            await self._repair_created_quota_shards(quota_creates)
-            await self._fan_out_windows(window_fanouts)
-        elif reissued_creates:
-            await self._repair_created_quota_shards(
-                [c for c in quota_creates if (c[0], c[1], c[2]) in reissued_creates]
-            )
+        try:
+            if not condition_failed:
+                await self._repair_created_quota_shards(quota_creates)
+                await self._fan_out_windows(window_fanouts)
+            elif reissued_creates:
+                await self._repair_created_quota_shards(
+                    [c for c in quota_creates if (c[0], c[1], c[2]) in reissued_creates]
+                )
+        except BaseException:
+            # Both steps swallow their own failures, so this is a cancellation
+            # (#869): the commit landed, the caller will never hold the lease,
+            # and nothing else would refund it.
+            await self._rollback()
+            raise
 
     async def _send_commit(
         self, items: list[dict[str, Any]], carries_moves: bool, now_ms: int

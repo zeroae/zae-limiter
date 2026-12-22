@@ -1300,12 +1300,13 @@ class RateLimiter:
                     now_ms=now_ms,
                     **steering,
                 )
-            except Exception:
+            except BaseException:
                 # One write of the parallel cascade pair raised after the
-                # other landed (#870): the call has no result to report that
-                # debit in, so it is refunded here, before the error
-                # propagates. The write that raised is not: its own outcome
-                # is unknown (#731).
+                # other landed (#870), or the call was cancelled while one
+                # was still in flight (#869): the call has no result to
+                # report the landed debit in, so it is refunded here, before
+                # the error propagates. A write that raised or was still in
+                # flight is not: its own outcome is unknown (#731).
                 for debited_id, debit in landed:
                     await self._refund_fast_debit(
                         debited_id,
@@ -1491,14 +1492,23 @@ class RateLimiter:
         if result.parent_result is not None and _item_overrules_debited_parent(result):
             parent_result = result.parent_result
             if parent_result.success and parent_result.buckets:
-                await self._compensate_speculative(
-                    parent_result.buckets[0].entity_id,
-                    resource,
-                    consume,
-                    parent_result.shard_id,
-                    parent_result.buckets,
-                    bypassed=parent_result.bypassed,
-                )
+                try:
+                    await self._compensate_speculative(
+                        parent_result.buckets[0].entity_id,
+                        resource,
+                        consume,
+                        parent_result.shard_id,
+                        parent_result.buckets,
+                        bypassed=parent_result.bypassed,
+                    )
+                except BaseException:
+                    # Cancelled while the parent's refund was in flight (#869):
+                    # that refund is left as it is, sent once, and the child's
+                    # debit, which landed, goes back.
+                    await self._refund_fast_debit(
+                        entity_id, resource, consume, result, return_soft=overridden
+                    )
+                    raise
             result.parent_result = None
             # Refunded: from here on the only parent this call can debit is
             # the item's. Every later use (the parent-only acquire, a disabled
@@ -1534,9 +1544,10 @@ class RateLimiter:
                     shard_id=self._repository.select_shard(parent_id, resource)[0],
                     now_ms=now_ms,
                 )
-            except Exception:
+            except BaseException:
                 # The child's write has landed (#870): give its tokens back
-                # before the parent's error propagates. The parent's own
+                # before the parent's error, or a cancellation that arrived
+                # during its write (#869), propagates. The parent's own
                 # outcome is unknown, so it gets no refund (#731).
                 await self._refund_fast_debit(
                     entity_id, resource, consume, result, return_soft=overridden
@@ -1728,10 +1739,11 @@ class RateLimiter:
                 parent_shard, parent_shard_count = await self._shard_after_wcu_exhaustion(
                     parent_id, resource, parent_result, now_ms
                 )
-            except Exception:
+            except BaseException:
                 # The raise or doubling failed, with an error acquire() refuses
-                # under every mode (#868), and the child is already debited
-                # (#865): give its tokens back before the error propagates.
+                # under every mode (#868), or was cancelled (#869), and the
+                # child is already debited (#865): give its tokens back before
+                # the error propagates.
                 await refund_child()
                 raise
             if parent_shard != parent_result.shard_id:
@@ -1763,7 +1775,8 @@ class RateLimiter:
                 parent_shard,
                 parent_shard_count,
             )
-        except Exception:
+        except BaseException:
+            # A cancellation too (#869): the request was never admitted.
             await refund_child()
             raise
 

@@ -1103,7 +1103,7 @@ class SyncRateLimiter:
                     now_ms=now_ms,
                     **steering,
                 )
-            except Exception:
+            except BaseException:
                 for debited_id, debit in landed:
                     self._refund_fast_debit(
                         debited_id,
@@ -1196,14 +1196,20 @@ class SyncRateLimiter:
         if result.parent_result is not None and _item_overrules_debited_parent(result):
             parent_result = result.parent_result
             if parent_result.success and parent_result.buckets:
-                self._compensate_speculative(
-                    parent_result.buckets[0].entity_id,
-                    resource,
-                    consume,
-                    parent_result.shard_id,
-                    parent_result.buckets,
-                    bypassed=parent_result.bypassed,
-                )
+                try:
+                    self._compensate_speculative(
+                        parent_result.buckets[0].entity_id,
+                        resource,
+                        consume,
+                        parent_result.shard_id,
+                        parent_result.buckets,
+                        bypassed=parent_result.bypassed,
+                    )
+                except BaseException:
+                    self._refund_fast_debit(
+                        entity_id, resource, consume, result, return_soft=overridden
+                    )
+                    raise
             result.parent_result = None
             result.debited_parent_id = None
         if result.parent_result is not None:
@@ -1224,7 +1230,7 @@ class SyncRateLimiter:
                     shard_id=self._repository.select_shard(parent_id, resource)[0],
                     now_ms=now_ms,
                 )
-            except Exception:
+            except BaseException:
                 self._refund_fast_debit(
                     entity_id, resource, consume, result, return_soft=overridden
                 )
@@ -1350,7 +1356,7 @@ class SyncRateLimiter:
                 parent_shard, parent_shard_count = self._shard_after_wcu_exhaustion(
                     parent_id, resource, parent_result, now_ms
                 )
-            except Exception:
+            except BaseException:
                 refund_child()
                 raise
             if parent_shard != parent_result.shard_id:
@@ -1364,7 +1370,7 @@ class SyncRateLimiter:
             parent_lease = self._try_parent_only_acquire(
                 parent_id, resource, consume, entries, parent_shard, parent_shard_count
             )
-        except Exception:
+        except BaseException:
             refund_child()
             raise
         if parent_lease is not None:

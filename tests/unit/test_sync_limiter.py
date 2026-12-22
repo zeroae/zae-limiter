@@ -14983,6 +14983,30 @@ _RAISES = [
 ]
 
 
+def _a_cascade(sync_limiter, *, warm: bool = True) -> ReplyFaults:
+    """``user`` cascades to ``org``, both buckets written; then the fast path."""
+    repo = sync_limiter._repository
+    sync_limiter.create_entity("org")
+    sync_limiter.create_entity("user", parent_id="org", cascade=True)
+    repo.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 1000)])
+    freeze_clock(repo)
+    for _ in range(2):
+        with sync_limiter.acquire("user", "gpt-4", {"rpm": 1}):
+            pass
+    if not warm:
+        repo._entity_cache.clear()
+    return ReplyFaults(repo._get_client())
+
+
+def _tokens_consumed(sync_limiter, entity_id: str) -> int:
+    """The bucket's consumption counter, in tokens."""
+    repo = sync_limiter._repository
+    item = repo._get_item_consistent(
+        pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0), sk_state()
+    )
+    return int(item["b_rpm_tc"]["N"]) // 1000
+
+
 class TestACascadeWriteThatRaises:
     """One write of a cascade's fast path raises after the other landed (#870).
 
@@ -14992,54 +15016,30 @@ class TestACascadeWriteThatRaises:
     alone, since its own outcome is unknown (#731).
     """
 
-    LIMITS = [Limit.per_minute("rpm", 1000)]
-
-    def _cascade(self, sync_limiter, *, warm: bool = True) -> ReplyFaults:
-        """``user`` cascades to ``org``, both buckets written; then the fast path."""
-        repo = sync_limiter._repository
-        sync_limiter.create_entity("org")
-        sync_limiter.create_entity("user", parent_id="org", cascade=True)
-        repo.set_resource_defaults("gpt-4", self.LIMITS)
-        freeze_clock(repo)
-        for _ in range(2):
-            with sync_limiter.acquire("user", "gpt-4", {"rpm": 1}):
-                pass
-        if not warm:
-            repo._entity_cache.clear()
-        return ReplyFaults(repo._get_client())
-
-    def _consumed(self, sync_limiter, entity_id: str) -> int:
-        """The bucket's consumption counter, in tokens."""
-        repo = sync_limiter._repository
-        item = repo._get_item_consistent(
-            pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0), sk_state()
-        )
-        return int(item["b_rpm_tc"]["N"]) // 1000
-
     @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
     @pytest.mark.parametrize("fault, error", _RAISES)
     def test_the_parents_write_raises_and_the_child_is_refunded(
         self, sync_limiter, warm, fault, error
     ):
-        faults = self._cascade(sync_limiter, warm=warm)
-        before = self._consumed(sync_limiter, "user")
+        faults = _a_cascade(sync_limiter, warm=warm)
+        before = _tokens_consumed(sync_limiter, "user")
         faults.lose("UpdateItem", match=_bucket_of("org"), **fault)
         with pytest.raises(error):
             with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
                 pass
-        assert self._consumed(sync_limiter, "user") == before
+        assert _tokens_consumed(sync_limiter, "user") == before
         assert faults.count("UpdateItem", _bucket_of("org")) == 1
 
     @pytest.mark.parametrize("fault, error", _RAISES)
     def test_the_childs_write_raises_and_the_parent_is_refunded(self, sync_limiter, fault, error):
         """The parallel pair the other way round: the parent's debit landed."""
-        faults = self._cascade(sync_limiter)
-        before = self._consumed(sync_limiter, "org")
+        faults = _a_cascade(sync_limiter)
+        before = _tokens_consumed(sync_limiter, "org")
         faults.lose("UpdateItem", match=_bucket_of("user"), **fault)
         with pytest.raises(error):
             with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
                 pass
-        assert self._consumed(sync_limiter, "org") == before
+        assert _tokens_consumed(sync_limiter, "org") == before
         assert faults.count("UpdateItem", _bucket_of("user")) == 1
 
     @pytest.mark.parametrize("denied", ["user", "org"])
@@ -15047,7 +15047,7 @@ class TestACascadeWriteThatRaises:
         """Both writes raise, one of them an IAM denial. Raised behind the
         other's 500, the denial was dropped, and ALLOW admitted the request on
         a degraded lease; a denial is refused under every mode (#751)."""
-        faults = self._cascade(sync_limiter)
+        faults = _a_cascade(sync_limiter)
         other = "org" if denied == "user" else "user"
         faults.lose("UpdateItem", match=_bucket_of(other), status=500, land=False)
         faults.lose(
@@ -15065,11 +15065,24 @@ class TestACascadeWriteThatRaises:
 
     def test_two_ordinary_errors_degrade_under_allow(self, sync_limiter):
         """Nothing landed and nothing was refused for good: ALLOW still admits."""
-        faults = self._cascade(sync_limiter)
-        before = (self._consumed(sync_limiter, "user"), self._consumed(sync_limiter, "org"))
+        faults = _a_cascade(sync_limiter)
+        before = (_tokens_consumed(sync_limiter, "user"), _tokens_consumed(sync_limiter, "org"))
         faults.lose("UpdateItem", status=500, land=False, times=2)
         with sync_limiter.acquire(
             "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
         ) as lease:
             assert lease.degraded
-        assert (self._consumed(sync_limiter, "user"), self._consumed(sync_limiter, "org")) == before
+        assert (
+            _tokens_consumed(sync_limiter, "user"),
+            _tokens_consumed(sync_limiter, "org"),
+        ) == before
+
+
+class TestAnAcquireCancelledBeforeItsLease:
+    """A cancellation between a debit landing and the lease being yielded (#869).
+
+    The request was never admitted, so the debits known to have landed are
+    returned before the ``CancelledError`` propagates. A write still in flight
+    when the cancellation arrives is left alone: its outcome is unknown (#731).
+    Async only: a sync call cannot be cancelled.
+    """

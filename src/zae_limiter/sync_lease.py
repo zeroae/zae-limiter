@@ -1689,13 +1689,17 @@ class SyncLease:
         self._record_written_states(
             groups, [] if condition_failed else written_images, condition_failed
         )
-        if not condition_failed:
-            self._repair_created_quota_shards(quota_creates)
-            self._fan_out_windows(window_fanouts)
-        elif reissued_creates:
-            self._repair_created_quota_shards(
-                [c for c in quota_creates if (c[0], c[1], c[2]) in reissued_creates]
-            )
+        try:
+            if not condition_failed:
+                self._repair_created_quota_shards(quota_creates)
+                self._fan_out_windows(window_fanouts)
+            elif reissued_creates:
+                self._repair_created_quota_shards(
+                    [c for c in quota_creates if (c[0], c[1], c[2]) in reissued_creates]
+                )
+        except BaseException:
+            self._rollback()
+            raise
 
     def _send_commit(
         self, items: list[dict[str, Any]], carries_moves: bool, now_ms: int
