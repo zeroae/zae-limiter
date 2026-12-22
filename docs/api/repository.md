@@ -259,10 +259,11 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     marker write or the transaction was throttled. Any other failure, such
     as a cancellation with a `ValidationError` reason or with no reason, is
     raised once the markers are removed (#860), and the limiter treats it as
-    a backend error. Every write that moves a fill instant, `xi` or the shard
-    count must refuse a live marker (`schema.raise_guard`). It is optional:
-    on a backend without it the limiter calls `bump_shard_count`, as for a
-    quota-only bucket.
+    a backend error. The removal is best effort: a marker that cannot be
+    removed, or one left by a connection error, lapses at its deadline. Every
+    write that moves a fill instant, `xi` or the shard count must refuse a
+    live marker (`schema.raise_guard`). It is optional: on a backend without
+    it the limiter calls `bump_shard_count`, as for a quota-only bucket.
 
 ::: zae_limiter.repository_protocol.RepositoryProtocol
     options:
