@@ -1449,6 +1449,14 @@ class TestAggregatorWrites:
         assert kwargs["ExpressionAttributeNames"]["#sg"] == "sgen"
         assert kwargs["ExpressionAttributeValues"][":sg"] == generation
 
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_path_1_plain_stamp(self, generation: int) -> None:
+        """#876: a sibling with no quota to freeze is stamped by the same builder."""
+        kwargs = _quota_count_freeze({"PK": "p", "SK": "s"}, 4, [], generation)
+        assert_expression_safe(kwargs)
+        assert kwargs["UpdateExpression"] == "SET #qsc = :qnew"
+        assert kwargs["ExpressionAttributeValues"][":sg"] == generation
+
 
 class TestRaiseWrites:
     """ADR-156 (#821): the raise marker, its release and the raise transaction."""

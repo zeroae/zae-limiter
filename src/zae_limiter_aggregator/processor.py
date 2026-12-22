@@ -2130,7 +2130,7 @@ def _donor_update_items(
 def _quota_count_freeze(
     key: dict[str, str], new_count: int, quota_grants: list[tuple[str, int]], generation: int
 ) -> dict[str, Any]:
-    """Path 1's raise for a shard carrying a legacy quota, with its grant size frozen.
+    """Path 1's raise of a shard's count, with the grant size of each legacy quota frozen.
 
     The Lambda mirror of ``Repository._build_quota_count_freeze``:
     ``SET shard_count = :new, gc = if_not_exists(gc, :g)`` per quota, under
@@ -2623,19 +2623,8 @@ def propagate_shard_count(
             if sibling.shard_id == target_shard
         ] + extra_frozen.get(target_shard, [])
         try:
-            if frozen:
-                table.update_item(**_quota_count_freeze(key, new_count, frozen, generation))
-            else:
-                names: dict[str, str] = {}
-                values: dict[str, Any] = {":new": new_count}
-                pin = _generation_pin(generation, names, values)
-                table.update_item(
-                    Key=key,
-                    UpdateExpression="SET shard_count = :new",
-                    ConditionExpression=f"shard_count < :new AND {pin}",
-                    ExpressionAttributeNames=names,
-                    ExpressionAttributeValues=values,
-                )
+            # With nothing to freeze this is the plain stamp.
+            table.update_item(**_quota_count_freeze(key, new_count, frozen, generation))
             updated += 1
         except ClientError as e:
             if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
