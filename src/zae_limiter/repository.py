@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from aiobotocore.session import AioSession, get_session
-from botocore.exceptions import ChecksumError, ClientError
+from botocore.exceptions import BotoCoreError, ChecksumError, ClientError
 from ulid import ULID
 
 from . import (
@@ -392,6 +392,22 @@ def _was_resent(error: ClientError) -> bool:
     wrote, not on another writer's change.
     """
     return int(error.response.get("ResponseMetadata", {}).get("RetryAttempts", 0)) > 0
+
+
+def _outcome_unknown(error: Exception) -> bool:
+    """Whether a write that failed with ``error`` may have landed all the same (#888).
+
+    No reply at all (anything but DynamoDB's own answer), an answer that
+    leaves it open (a 5xx, a 408, a request timeout), or any answer to a
+    request the SDK sent more than once: an earlier send can have landed
+    whatever a later one was told. A refusal of a request sent once (a failed
+    condition, a throttle, a conflict, a denial) wrote nothing.
+    """
+    if not isinstance(error, ClientError):
+        return True
+    status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
+    code = error.response.get("Error", {}).get("Code")
+    return _was_resent(error) or status >= 500 or status == 408 or code in _UNKNOWN_OUTCOME_CODES
 
 
 def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any) -> None:
@@ -8205,13 +8221,20 @@ class Repository:
             throttle (#885).
 
         The siblings are stamped in the bucket generation shard 0 doubled in
-        (:meth:`_propagate_shard_count`, #876).
+        (:meth:`_propagate_shard_count`, #876). A write to shard 0 whose
+        outcome is unknown (no reply, a 5xx, or any error after the SDK sent
+        it twice) is settled by one strongly consistent read of shard 0
+        (1 RCU, #888): when it stores the new count the doubling is done, and
+        the siblings are stamped; left unstamped they kept the old count and
+        too large a share (1250 admitted against 1000).
 
         Raises:
             ClientError: Any other failure of the write. Inside ``acquire()``
                 the limiter logs it and decides the request on the shard it
                 has (#885), except an IAM denial, which ``acquire()`` raises
-                as ``PermissionDenied`` under every mode (#751).
+                as ``PermissionDenied`` under every mode (#751). A sibling
+                stamp that is denied is raised too, once every sibling was
+                tried (#888); any other failed stamp is logged.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -8271,7 +8294,12 @@ class Repository:
             effective_count = new_count
             stamps = generation = _stamped_sgen(response.get("Attributes") or {})
         except ClientError as e:
-            if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            lost = e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+            # Any other error may hide a write that landed (#888).
+            landed = (
+                None if lost else await self._doubling_landed(entity_id, resource, new_count, e)
+            )
+            if lost:
                 # Another client already doubled: adopt the winner's count —
                 # but never a lower one. Shard 0 can lag its siblings (a TTL
                 # re-create starts it at 1); adopting that would pin the
@@ -8295,6 +8323,10 @@ class Repository:
                     if known is not None and winner_sgen > known:
                         effective_count = winner_count
                     generation = winner_sgen
+            elif landed is not None:
+                # Shard 0 stores the new count: the doubling is done.
+                effective_count = new_count
+                stamps = generation = landed
             elif _is_item_transaction_conflict(e):
                 # Shard 0 stayed contended through the retries (#724): skip
                 # this doubling rather than fail the acquire. The caller's slow
@@ -8314,6 +8346,13 @@ class Repository:
                 effective_count = current_count
             else:
                 raise
+        except BotoCoreError as e:
+            # No reply at all: shard 0 says whether the write landed (#888).
+            unanswered = await self._doubling_landed(entity_id, resource, new_count, e)
+            if unanswered is None:
+                raise
+            effective_count = new_count
+            stamps = generation = unanswered
 
         if stamps is not None:
             # We won the bump, so we own propagating the new count to the
@@ -8336,6 +8375,14 @@ class Repository:
                     entity_id, resource, current_count, new_count, stamps
                 )
             except Exception as exc:
+                if _marker_denial(exc) is not None:
+                    # A missing permission does not heal, and the siblings
+                    # stay on the old count for as long as it is missing:
+                    # acquire() refuses it under every mode (#751, #888).
+                    self._learn_shard_count(
+                        entity_id, resource, effective_count, meta=meta, sgen=generation
+                    )
+                    raise
                 # Never the entity id: it is routinely an API key.
                 logger.warning(
                     "shard_count propagation to %d for resource=%s incomplete (%s)",
@@ -8348,6 +8395,27 @@ class Repository:
         return self._learn_shard_count(
             entity_id, resource, effective_count, meta=meta, sgen=generation
         )
+
+    async def _doubling_landed(
+        self, entity_id: str, resource: str, new_count: int, error: Exception
+    ) -> int | None:
+        """The generation shard 0 stores ``new_count`` in, after a doubling that failed (#888).
+
+        Asked only when ``error`` leaves the write's outcome unknown
+        (:func:`_outcome_unknown`): one strongly consistent, projected read of
+        shard 0 (1 RCU). None when the outcome is known, when shard 0 stores
+        another count or is gone, or when it cannot be read: the write's own
+        error then stands.
+        """
+        if not _outcome_unknown(error):
+            return None
+        try:
+            stamp = await self._read_shard_0_stamp(entity_id, resource)
+        except Exception:
+            return None
+        if stamp is None or stamp[0] != new_count:
+            return None
+        return stamp[1]
 
     async def raise_shards(self, entity_id: str, resource: str, current_count: int) -> int:
         """Raise a bucket holding a dripping limit from ``current_count`` to twice it (ADR-156).
@@ -8575,6 +8643,10 @@ class Repository:
         sibling of another generation is not this bucket's (#863): it is left
         as it is and not counted. One conditional write per sibling, no read.
 
+        Every sibling is tried before a failure is raised, an IAM denial
+        ahead of any other (#888): one stamp that cannot be written must not
+        leave the rest on the old count.
+
         Returns:
             The number of shards actually updated.
         """
@@ -8585,7 +8657,7 @@ class Repository:
         values: dict[str, Any] = {":new": {"N": str(new_count)}}
         condition = "shard_count < :new AND " + schema.generation_pin(generation, names, values)
 
-        async def stamp(target_shard: int) -> int:
+        async def stamp(target_shard: int) -> int | Exception:
             try:
                 # Retried on a transaction conflict (#729), like every other
                 # single-item write on the acquire path.
@@ -8618,13 +8690,18 @@ class Repository:
                     # (sync serial runs them one by one).
                     logger.warning("shard count stamp still contended; sibling left behind")
                     return 0
-                raise
+                return e
+            except Exception as e:
+                return e
 
         # A comprehension, not a pre-built list: the sync transformer rewrites
         # `gather(*[expr for x in it])` into `_run_in_executor(*[lambda x=x:
         # expr for x in it])`, which needs the call deferred into the lambda.
         results = await asyncio.gather(*[stamp(n) for n in range(1, old_count)])
-        return sum(results)
+        failures = [result for result in results if isinstance(result, Exception)]
+        if failures:
+            raise next((f for f in failures if _marker_denial(f) is not None), failures[0])
+        return sum(result for result in results if isinstance(result, int))
 
     async def _propagate_window_start(
         self,

@@ -351,6 +351,228 @@ class TestAStampIsStillRetried:
         assert faults.count("UpdateItem", is_bucket) == 2
 
 
+def _doubles_shard_0(body):
+    key = body.get("Key", {}).get("PK", {}).get("S", "")
+    return key.endswith("#0") and body.get("UpdateExpression") == "SET shard_count = :new"
+
+
+def _stamps_a_sibling(body):
+    key = body.get("Key", {}).get("PK", {}).get("S", "")
+    return (
+        is_bucket(body)
+        and not key.endswith("#0")
+        and body.get("UpdateExpression") == "SET shard_count = :new"
+    )
+
+
+def _reads_shard_0(body):
+    return body.get("Key", {}).get("PK", {}).get("S", "").endswith("/BUCKET#e#r#0")
+
+
+async def _shards(limiter, count):
+    """``count`` existing shards of the quota bucket, each storing that count."""
+    await _warm(limiter, "rpd")
+    repo = limiter._repository
+    client = await repo._get_client()
+    for shard in range(count):
+        item = {**await _bucket(limiter), **_key(repo, shard), "shard_count": {"N": str(count)}}
+        await client.put_item(TableName=repo.table_name, Item=item)
+    repo._learn_shard_count("e", "r", count)
+    return repo
+
+
+async def _counts(limiter, shards):
+    return [int((await _bucket(limiter, shard))["shard_count"]["N"]) for shard in range(shards)]
+
+
+EVERY_SEND = 99
+UNKNOWN = [
+    pytest.param({"status": 500}, id="500"),
+    pytest.param({"status": 503, "code": "ServiceUnavailable"}, id="503"),
+    pytest.param({}, id="no-reply"),
+]
+
+
+@pytest.fixture
+def no_backoff(monkeypatch):
+    """The SDK's waits between its own re-sends, skipped."""
+    import asyncio
+
+    real = asyncio.sleep
+
+    async def soon(_delay, *args, **kwargs):
+        await real(0)
+
+    monkeypatch.setattr(asyncio, "sleep", soon)
+
+
+@pytest.mark.usefixtures("no_backoff")
+class TestADoublingWhoseOutcomeStaysUnknown:
+    """Shard 0's doubling landed and every send answered an error (#888).
+
+    The re-send that fails on the count our own first send wrote is recognised
+    (#731). When no send gets a reply that settles it, the error used to be
+    raised before any sibling was stamped: shard 0 on the new count, every
+    other shard on the old one and so on too large a share, 1250 admitted
+    against 1000 the next day. One strongly consistent read of shard 0 now
+    says whether the doubling landed.
+    """
+
+    @pytest.mark.parametrize("fault", UNKNOWN)
+    async def test_the_siblings_are_stamped_at_once(self, limiter, faults, fault):
+        repo = await _shards(limiter, 2)
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=_doubles_shard_0, times=EVERY_SEND, **fault)
+
+        assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        assert faults.count("GetItem", _reads_shard_0) == 1
+        assert await _counts(limiter, 2) == [4, 4]
+        assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 4
+
+    async def test_a_conflict_that_outlasts_every_retry_of_a_re_send(self, limiter, faults):
+        """The first send landed and lost its reply; every send after it met a
+        transaction conflict. The doubling was skipped though shard 0 held the
+        new count, and the sibling kept the old one."""
+        repo = await _shards(limiter, 2)
+        faults.lose("UpdateItem", match=_doubles_shard_0)
+        faults.lose("UpdateItem", match=_doubles_shard_0, land=False, times=EVERY_SEND, **_CONFLICT)
+
+        assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        assert await _counts(limiter, 2) == [4, 4]
+
+    @pytest.mark.parametrize("fault", UNKNOWN)
+    async def test_a_doubling_that_did_not_land_still_fails(self, limiter, faults, fault):
+        repo = await _shards(limiter, 2)
+        faults.sends.clear()
+        faults.lose("UpdateItem", match=_doubles_shard_0, land=False, times=EVERY_SEND, **fault)
+
+        with pytest.raises((ClientError, ReadTimeoutError)):
+            await repo.bump_shard_count("e", "r", 2)
+
+        assert faults.count("GetItem", _reads_shard_0) == 1
+        assert faults.count("UpdateItem", _stamps_a_sibling) == 0
+        assert await _counts(limiter, 2) == [2, 2]
+
+    async def test_a_refusal_that_settles_the_outcome_costs_no_read(self, limiter, faults):
+        repo = await _shards(limiter, 2)
+        faults.sends.clear()
+        faults.lose(
+            "UpdateItem", match=_doubles_shard_0, land=False, status=400, code="ValidationException"
+        )
+
+        with pytest.raises(ClientError):
+            await repo.bump_shard_count("e", "r", 2)
+
+        assert faults.count("GetItem") == 0
+
+    async def test_a_read_that_fails_leaves_the_error_as_it_was(self, limiter, faults):
+        repo = await _shards(limiter, 2)
+        faults.lose("UpdateItem", match=_doubles_shard_0, status=500, times=EVERY_SEND)
+        faults.lose("GetItem", match=_reads_shard_0, status=500, land=False, times=EVERY_SEND)
+
+        with pytest.raises(ClientError) as failure:
+            await repo.bump_shard_count("e", "r", 2)
+
+        assert failure.value.operation_name == "UpdateItem"
+
+    async def test_the_next_period_admits_no_more_than_the_quota(self, limiter, faults):
+        """The reproduction on #888, through ``acquire()``."""
+        from tests.fixtures.sharding import drain_wcu, pinned_shard
+        from zae_limiter import RateLimitExceeded
+
+        repo = await _shards(limiter, 2)
+        clock = {"now": repo._now_ms()}
+        repo._now_ms = lambda: clock["now"]
+        wcu = {
+            name: value
+            for name, value in (await _bucket(limiter)).items()
+            if name.startswith("b_wcu_")
+        }
+        await drain_wcu(repo, "e", 0, resource="r")
+        faults.lose("UpdateItem", match=_doubles_shard_0, status=500, times=EVERY_SEND)
+
+        with pinned_shard(0):
+            async with limiter.acquire("e", "r", {"rpd": 1}):
+                pass
+
+        faults.clear()
+        assert (await _counts(limiter, 2)) == [4, 4]
+        # Shard 0's write budget back, so the next day measures the quota alone.
+        client = await repo._get_client()
+        await client.put_item(TableName=repo.table_name, Item={**await _bucket(limiter), **wcu})
+        repo._fill_images._wcu_anchors.clear()
+
+        clock["now"] += 24 * 3_600_000
+        admitted = 0
+        for shard in range(4):
+            for amount in (25, 1):
+                while True:
+                    try:
+                        with pinned_shard(shard):
+                            async with limiter.acquire("e", "r", {"rpd": amount}):
+                                admitted += amount
+                    except RateLimitExceeded:
+                        break
+        assert admitted <= QUOTA.capacity
+
+
+@pytest.mark.usefixtures("no_backoff")
+class TestADeniedSiblingStamp:
+    """A sibling's stamp that IAM refuses is raised, not logged (#888).
+
+    Every failed stamp used to be one warning, so a missing permission left
+    the siblings on the old count for good with nothing above a warning.
+    """
+
+    _DENIED = {"status": 400, "code": "AccessDeniedException", "land": False}
+
+    async def test_it_is_raised_once_every_sibling_was_tried(self, limiter, faults):
+        repo = await _shards(limiter, 4)
+        faults.lose(
+            "UpdateItem",
+            match=lambda body: _stamps_a_sibling(body) and body["Key"]["PK"]["S"].endswith("#1"),
+            **self._DENIED,
+        )
+
+        with pytest.raises(ClientError) as denial:
+            await repo.bump_shard_count("e", "r", 4)
+
+        assert denial.value.response["Error"]["Code"] == "AccessDeniedException"
+        # Shard 0 doubled, and the stamps that were allowed landed.
+        assert await _counts(limiter, 4) == [8, 4, 8, 8]
+        assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 8
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.BLOCK, OnUnavailable.ALLOW])
+    async def test_acquire_raises_permission_denied(self, limiter, faults, mode):
+        from tests.fixtures.sharding import drain_wcu, pinned_shard
+        from zae_limiter.exceptions import PermissionDenied
+
+        repo = await _shards(limiter, 2)
+        await drain_wcu(repo, "e", 0, resource="r")
+        faults.lose("UpdateItem", match=_stamps_a_sibling, **self._DENIED)
+
+        with pinned_shard(0), pytest.raises(PermissionDenied):
+            async with limiter.acquire("e", "r", {"rpd": 1}, on_unavailable=mode):
+                pass
+
+    async def test_any_other_failed_stamp_is_still_a_warning(self, limiter, faults, caplog):
+        repo = await _shards(limiter, 4)
+        faults.lose(
+            "UpdateItem",
+            match=lambda body: _stamps_a_sibling(body) and body["Key"]["PK"]["S"].endswith("#1"),
+            status=400,
+            code="ValidationException",
+            land=False,
+        )
+
+        assert await repo.bump_shard_count("e", "r", 4) == 8
+
+        assert await _counts(limiter, 4) == [8, 4, 8, 8]
+        assert "shard_count propagation to 8" in caplog.text
+
+
 class TestTransactionIsIdempotent:
     """The lease commit of more than one item is a `TransactWriteItems`."""
 
@@ -549,6 +771,29 @@ class TestSyncClient:
         sync_limiter._repository.disable_entity("e", resource="r")
 
         assert faults.count("UpdateItem", is_bucket) == 2
+
+    def test_a_doubling_whose_outcome_stays_unknown_reaches_the_siblings(
+        self, sync_limiter, faults, monkeypatch
+    ):
+        """#888, on the generated twin: shard 0 doubled and every send answered a 500."""
+        import time
+
+        monkeypatch.setattr(time, "sleep", lambda _delay: None)
+        repo = sync_limiter._repository
+        sync_limiter.set_limits("e", [QUOTA], resource="r")
+        with sync_limiter.acquire("e", "r", {"rpd": 1}):
+            pass
+        client = repo._get_client()
+        first = client.get_item(TableName=repo.table_name, Key=_key(repo))["Item"]
+        for shard in (0, 1):
+            item = {**first, **_key(repo, shard), "shard_count": {"N": "2"}}
+            client.put_item(TableName=repo.table_name, Item=item)
+        faults.lose("UpdateItem", match=_doubles_shard_0, status=500, times=EVERY_SEND)
+
+        assert repo.bump_shard_count("e", "r", 2) == 4
+
+        sibling = client.get_item(TableName=repo.table_name, Key=_key(repo, 1))["Item"]
+        assert sibling["shard_count"] == {"N": "4"}
 
     def test_a_raise_marker_whose_reply_is_lost_does_not_stop_the_raise(self, sync_limiter, faults):
         """boto3 reports the re-send the same way."""
