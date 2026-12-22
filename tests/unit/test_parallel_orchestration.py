@@ -1,5 +1,6 @@
 """`zae_limiter._parallel.run_parallel`: the sync limiter's and lease's executor (ADR-148)."""
 
+import dataclasses
 import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -129,3 +130,31 @@ class TestAPooledErrorKeepsItsContext:
                 run_parallel(repo, [fail, lambda: 1])
             except RuntimeError as error:
                 assert error.__context__ is handled
+            else:
+                raise AssertionError("the worker's error was not raised")
+
+    def test_an_error_that_refuses_assignment_keeps_its_context(self):
+        """A frozen dataclass exception raises on ``error.__context__ = ...``."""
+
+        @dataclasses.dataclass(frozen=True)
+        class FrozenError(Exception):
+            detail: str
+
+        repo = SimpleNamespace(_parallel_mode="threadpool", _executor_fn=None)
+        inner = ValueError("what the worker was handling")
+
+        def fail() -> None:
+            try:
+                raise inner
+            except ValueError:
+                raise FrozenError("a wrapper raised while handling it")
+
+        try:
+            raise KeyError("what the caller is handling")
+        except KeyError:
+            try:
+                run_parallel(repo, [fail, lambda: 1])
+            except FrozenError as error:
+                assert error.__context__ is inner
+            else:
+                raise AssertionError("the worker's error was not raised")

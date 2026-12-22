@@ -13,6 +13,10 @@ part of a multi-resource acquire can itself gather on the repository (a
 cascade's child and parent writes); running the parts on the repository's
 two-worker pool would leave those inner writes waiting for a worker held by
 the very parts waiting on them.
+
+Both executors, and ``SyncRepository``'s own, hand a worker's error back
+through `raise_as_raised` (`pooled_results`, `greenlet_results`), so it keeps
+the context it was raised with (#891).
 """
 
 import threading
@@ -65,7 +69,9 @@ def raise_as_raised(error: BaseException) -> NoReturn:
         raise error
     finally:
         if held is not None:
-            error.__context__ = held
+            # Not a plain assignment: a frozen dataclass exception refuses one,
+            # and that error would replace the worker's.
+            object.__setattr__(error, "__context__", held)
 
 
 def pooled_results(futures: Sequence["Future[Any]"]) -> tuple[Any, ...]:
