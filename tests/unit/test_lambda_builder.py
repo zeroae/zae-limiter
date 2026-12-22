@@ -367,6 +367,27 @@ class TestVendoredSchedule:
         with pytest.raises(AssertionError, match="write_errors"):
             assert_package_imports_resolve(without.getvalue(), _get_runtime_requirements())
 
+    @pytest.mark.parametrize(
+        "init",
+        [
+            "from . import gone\n",
+            "from pkg import gone\n",
+            "def helper():\n    gone = 1\n    return gone\n",
+        ],
+        ids=["its own relative import", "its own absolute import", "a function's local"],
+    )
+    def test_a_packages_init_cannot_vouch_for_a_missing_module(self, init: str) -> None:
+        """Only a name the ``__init__`` binds at module level, from elsewhere, is the package's."""
+        from tests.fixtures.lambda_packages import assert_package_imports_resolve
+
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as out:
+            out.writestr("pkg/__init__.py", init)
+            out.writestr("handler.py", "from pkg import gone\n")
+
+        with pytest.raises(AssertionError, match="gone"):
+            assert_package_imports_resolve(package.getvalue(), [])
+
     def test_lambda_extra_carries_cronsim_and_tzdata(self) -> None:
         """`schedule.py` needs cronsim, and zoneinfo needs tzdata because the
         Lambda image may ship no /usr/share/zoneinfo."""

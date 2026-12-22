@@ -52,18 +52,33 @@ def _imports(tree: ast.AST, package: str) -> set[tuple[str, str | None]]:
     return found
 
 
-def _binds(init_source: str, name: str) -> bool:
-    """Whether a package's ``__init__`` gives it the attribute ``name``."""
-    for node in ast.walk(ast.parse(init_source)):
+def _binds(init_source: str, name: str, package: str) -> bool:
+    """Whether the ``__init__`` of ``package`` gives it the attribute ``name``.
+
+    Module-level statements only: a name a function or a class body binds is
+    not the package's. The ``__init__`` importing ``name`` from its own
+    package proves nothing either: that is the import being checked.
+    """
+    pending: list[ast.AST] = list(ast.parse(init_source).body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if node.name == name:
+                return True
+            continue
+        if isinstance(node, ast.ImportFrom):
+            if (node.level == 1 and node.module is None) or (
+                node.level == 0 and node.module == package
+            ):
+                continue
         if isinstance(node, ast.Import | ast.ImportFrom):
             bound = {alias.asname or alias.name.split(".")[0] for alias in node.names}
             if name in bound or "*" in bound:
                 return True
-        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            if node.name == name:
-                return True
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == name:
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == name:
             return True
+        pending.extend(ast.iter_child_nodes(node))
     return False
 
 
@@ -102,7 +117,7 @@ def assert_package_imports_resolve(zip_bytes: bytes, requirements: list[str]) ->
                     # so a module imported this way must be in the zip.
                     f"{expected}/{name}.py" in names
                     or f"{expected}/{name}/__init__.py" in names
-                    or _binds(sources[init], name)
+                    or _binds(sources[init], name, module)
                 ):
                     missing.append(
                         f"{path} imports {name} from {module}, which is neither a module "
