@@ -562,6 +562,31 @@ class TestCompositeBuilders:
             assert_expression_safe(request)
             assert ("#sg" in request["ExpressionAttributeNames"]) is (generation is not None)
 
+    @pytest.mark.parametrize("counter", [True, False])
+    def test_fill_return_of_a_portion(self, counter: bool) -> None:
+        """#857: one shard's part of a return spread over the shards split from its own."""
+        states = [self._fill_state(DOTTED), self._fill_state(HYPHENATED)]
+        request = _repo().build_fill_return(
+            "user-1",
+            "api",
+            2,
+            {DOTTED: (1_000, states[0]), HYPHENATED: (5, states[1])},
+            expressed_ms=2_000,
+            shard_count=4,
+            counter=counter,
+            # One limit's part with the room it needs, the other's with none.
+            portions={DOTTED: (240_000, 120_240_000), HYPHENATED: (0, None)},
+        )
+        assert_expression_safe(request)
+        values = request["ExpressionAttributeValues"]
+        assert values[":zd0"] == {"N": "-240000"} and values[":zd1"] == {"N": "0"}
+        assert values[":zl0"] == {"N": "120240000"} and ":zl1" not in values
+        assert "#zf0 >= :zl0" in request["ConditionExpression"]
+        # `tc` goes back by the whole return, whatever part the shard takes.
+        assert (values.get(":zc0"), values.get(":zc1")) == (
+            ({"N": "-1000"}, {"N": "-5"}) if counter else (None, None)
+        )
+
     def test_normal_with_only_seeds(self) -> None:
         """No ADD clause at all when every limit written is a seed."""
         update = _repo().build_composite_normal(

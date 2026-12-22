@@ -9,17 +9,26 @@ import secrets
 import time
 import warnings
 from binascii import crc32
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from aiobotocore.session import AioSession, get_session
 from botocore.exceptions import ChecksumError, ClientError
 from ulid import ULID
 
-from . import bucket_ops, fill_instant, fill_sync, schedule, schema, shard_lower, shard_raise
+from . import (
+    bucket_ops,
+    fill_instant,
+    fill_sync,
+    schedule,
+    schema,
+    shard_lower,
+    shard_raise,
+    shard_return,
+)
 from .bucket import (
     balance_milli_at,
     convert_to_fill_instant,
@@ -494,6 +503,16 @@ _DEBIT_ATTEMPTS = 16
 # refill a balance up to capacity, so a re-send never over-admits.
 _RETURN_ATTEMPTS = 4
 
+# A return whose shard was split since its debit (#857) is spread over that
+# shard and the shards split from it, in one transaction: how many times it is
+# planned again after losing to another writer (a second raise, another refund
+# taking the same room, a transaction on one of the shards), and the most
+# shards one plan reads and writes, a transaction's item limit. The second
+# cannot bind while `MAX_SHARD_COUNT` is 32: it is there for a runaway count an
+# older aggregator wrote.
+_SPLIT_RETURN_ATTEMPTS = 8
+_SPLIT_RETURN_SHARDS = 100
+
 # A collapse (ADR-157): how many times its flip may lose a pin and be re-planned
 # from a fresh read, how many drain passes it makes (a stale client may recreate
 # a shard behind one), and how many shards it deletes at once. A small pool, as
@@ -581,6 +600,40 @@ def _follows_collapse(image: dict[str, Any], shard_id: int, generation: int) -> 
         and raw is not None
         and int(raw) == generation
         and _stamped_sgen(image) > generation
+    )
+
+
+class _FillRoom(NamedTuple):
+    """How far a fill instant can move back before its shard is full (#857)."""
+
+    params: fill_instant.ShardParams
+    """The parameters in force, which set the units of the other two."""
+    stamp: int
+    """The clock as the fill instant is scaled: at or below it, the shard is full."""
+    room: int
+    """The fill instant's distance above ``stamp``; zero when the shard is full."""
+
+
+def _fill_room(item: dict[str, Any], state: BucketState, now_ms: int) -> _FillRoom:
+    """The room of ``state``'s fill instant on ``item``.
+
+    Read at ``now_ms``, or at the item's ``xi`` for a clock behind it, as every
+    reader of a fill instant does.
+    """
+    at = max(now_ms, int(item[schema.BUCKET_FIELD_XI]["N"]))
+    params = fill_params(state, at)
+    stamp = fill_instant.stamp(at, params)
+    return _FillRoom(params, stamp, max(0, cast(int, state.fill_instant) - stamp))
+
+
+def _crossed_a_boundary(item: dict[str, Any], states: Iterable[BucketState], now_ms: int) -> bool:
+    """Whether a schedule boundary of any of ``states`` lies between ``item``'s ``xi`` and now."""
+    xi = int(item[schema.BUCKET_FIELD_XI]["N"])
+    return any(
+        state.sched
+        and (crossed := schedule.next_boundary(state.sched, now_ms=xi)) is not None
+        and crossed <= now_ms
+        for state in states
     )
 
 
@@ -6886,13 +6939,7 @@ class Repository:
                     return None
             t_ms = self._now_ms()
             xi = int(current[schema.BUCKET_FIELD_XI]["N"])
-            if any(
-                state.sched
-                and (crossed := schedule.next_boundary(state.sched, now_ms=xi)) is not None
-                and crossed <= t_ms
-                for state in by_name.values()
-                if state.fill_instant is not None
-            ):
+            if _crossed_a_boundary(current, by_name.values(), t_ms):
                 current = await self._reexpress_item(entity_id, resource, shard_id, current, t_ms)
                 fresh = True
                 continue
@@ -7276,6 +7323,7 @@ class Repository:
         shard_count: int,
         counter: bool = True,
         now_ms: int | None = None,
+        portions: dict[str, tuple[int, int | None]] | None = None,
     ) -> dict[str, Any]:
         """Build an exact return of fill-instant debits (ADR-155): ``UpdateItem`` kwargs.
 
@@ -7293,6 +7341,13 @@ class Repository:
         It is also pinned on the bucket generation the states were read at
         (ADR-157, #858): a return never lands on the item that replaced the
         debit's own. States not read off an item carry none and pin nothing.
+
+        ``portions`` is for a return spread over the shards its own was split
+        into (#857, :meth:`_return_after_raise`). It maps a limit to the part
+        this shard takes, in the fill instant's own units, in place of the
+        whole return's span, and to the lowest fill instant the write may find,
+        or None for no floor: below it, another return has taken the room the
+        plan gave this shard. ``tc`` still goes back by the whole return.
         """
         add_parts: list[str] = []
         conditions: list[str] = ["attribute_exists(PK)"]
@@ -7306,9 +7361,15 @@ class Repository:
             # the write is pinned on that `xi` (a schedule may override `rp`).
             params = fill_params(state, expressed_ms)
             names[f"#zf{i}"] = schema.bucket_attr(name, schema.BUCKET_FIELD_FI)
-            values[f":zd{i}"] = {"N": str(-fill_instant.span(milli, params))}
+            units, floor = fill_instant.span(milli, params), None
+            if portions is not None and name in portions:
+                units, floor = portions[name]
+            values[f":zd{i}"] = {"N": str(-units)}
             add_parts.append(f"#zf{i} :zd{i}")
             conditions.append(f"attribute_exists(#zf{i})")
+            if floor is not None:
+                values[f":zl{i}"] = {"N": str(floor)}
+                conditions.append(f"#zf{i} >= :zl{i}")
             if counter:
                 names[f"#zc{i}"] = schema.bucket_attr(name, schema.BUCKET_FIELD_TC)
                 values[f":zc{i}"] = {"N": str(-milli)}
@@ -7357,6 +7418,7 @@ class Repository:
         expressed_ms: int,
         shard_count: int,
         counter: bool = True,
+        reserved: dict[str, int] | None = None,
     ) -> bool:
         """Return fill-instant debits exactly (:meth:`build_fill_return`).
 
@@ -7370,11 +7432,20 @@ class Repository:
         lent these tokens. The one generation change a return follows is a
         collapse of this very bucket (:func:`_follows_collapse`), whose shard 0
         still holds the debit.
+
+        A return that finds its shard split since the debit, at a higher
+        ``shard_count`` than the one passed in, is spread over that shard and
+        the shards split from it (:meth:`_return_after_raise`, #857): the raise
+        left the shard at most one new share, so the room the debit made may
+        now be on another. ``reserved`` is the caller's own debit per limit in
+        millitokens, and the most of each return that may follow to another
+        shard; a limit it does not name may follow whole.
         Returns whether it landed. Any other error is raised.
         """
         if not returns:
             return True
         generation = _returns_generation(returns)
+        debit_count = shard_count
         client = await self._get_client()
         for _attempt in range(_RETURN_ATTEMPTS):
             request = self.build_fill_return(
@@ -7411,12 +7482,214 @@ class Repository:
                     logger.debug("Fill-instant return dropped: the bucket was replaced")
                     return False
                 generation = _stamped_sgen(image)
+                # The collapse left one shard: a raise since then split all of it.
+                debit_count = 1
             rebuilt = self._returns_against(image, returns)
-            if rebuilt is None:
+            if rebuilt is None or image is None:
                 logger.debug("Fill-instant return dropped: the item no longer carries it")
                 return False
             returns, expressed_ms, shard_count = rebuilt
+            if shard_count > debit_count:
+                return await self._return_after_raise(
+                    entity_id,
+                    resource,
+                    shard_id,
+                    debit_count,
+                    image,
+                    {name: milli for name, (milli, _state) in returns.items()},
+                    reserved,
+                    counter=counter,
+                )
         logger.debug("Fill-instant return dropped: its pins kept moving")
+        return False
+
+    async def _return_after_raise(
+        self,
+        entity_id: str,
+        resource: str,
+        shard_id: int,
+        debit_count: int,
+        image: dict[str, Any],
+        returns: dict[str, int],
+        reserved: dict[str, int] | None,
+        *,
+        counter: bool,
+    ) -> bool:
+        """Return debits made on ``shard_id`` when the bucket had ``debit_count`` shards (#857).
+
+        ``image`` is the shard as a refused return found it, at a higher count.
+        Each raise since the debit left the shard at most one new share and
+        moved the rest of its balance to the shard it split off (ADR-156), so
+        the room the debit made is spread over the shard and those shards. The
+        shard takes what its room holds and the rest follows the raises' own
+        order (``shard_return``), which leaves every shard as the raises would
+        have left it had the debit never been made. ``tc`` goes back on the
+        shard itself: only it counted the debit. The reserved ``wcu`` never
+        follows (it is each partition's own budget), nor more of a limit than
+        ``reserved`` names for it.
+
+        Every part is an exact return (:meth:`build_fill_return`, ADR-155): an
+        ``ADD`` pinned on its own item's ``xi``, parameters, shard count and
+        generation, so a debit landing on any of the shards meanwhile does not
+        refuse it. Each also needs the room the plan gave it to still be there.
+        One shard is one ``UpdateItem``; more are one ``TransactWriteItems``,
+        which lands whole or not at all. A plan refused because a raise, a
+        re-expression or another return landed first is made again from a
+        fresh read, up to ``_SPLIT_RETURN_ATTEMPTS`` times, then dropped (an
+        under-admission). Any other error is raised and nothing is sent again:
+        the outcome is unknown, and a return must never land twice (#731). The
+        SDK's own re-send of the transaction carries its token, which DynamoDB
+        answers without applying it again.
+
+        A schedule boundary since a shard's ``xi`` is applied first
+        (:meth:`_reexpress_item`), so every amount is in the units in force,
+        and a raise in progress on the shard is waited out before either. A
+        collapse of this very bucket landing under the plan is followed
+        (:func:`_follows_collapse`), as :meth:`return_fill_instants` follows
+        one: shard 0 still holds the debit. Returns whether it landed.
+        """
+        client = await self._get_client()
+        generation = _stamped_sgen(image)
+        current: dict[str, Any] | None = image
+        for attempt in range(_SPLIT_RETURN_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(_conflict_backoff_s(min(attempt, _ITEM_CONFLICT_MAX_RETRIES)))
+                current = await self._read_bucket_item(entity_id, resource, shard_id)
+            if current is not None and _follows_collapse(current, shard_id, generation):
+                # A collapse of this very bucket landed under the plan
+                # (ADR-157): shard 0 still holds the debit, and any raise
+                # since then split all of it.
+                generation = _stamped_sgen(current)
+                debit_count = 1
+            if current is None or _stamped_sgen(current) != generation:
+                logger.debug("Fill-instant return dropped: the bucket was replaced")
+                return False
+            if await self._wait_out_raise(current):
+                # A raise holds the shard (ADR-156), and refuses a
+                # re-expression as it refuses a return: read what it leaves.
+                continue
+            now_ms = self._now_ms()
+            count = shard_raise.stored_count(current)
+            items = {shard_id: current}
+            held = {shard_id: self._held_fill_instants(current)}
+            owed = {name: milli for name, milli in returns.items() if name in held[shard_id]}
+            if not owed:
+                logger.debug("Fill-instant return dropped: the item no longer carries it")
+                return False
+            if _crossed_a_boundary(current, held[shard_id].values(), now_ms):
+                await self._reexpress_item(entity_id, resource, shard_id, current, now_ms)
+                continue
+            follows = {
+                name: 0
+                if name == schema.WCU_LIMIT_NAME
+                else min(milli, (reserved or {}).get(name, milli))
+                for name, milli in owed.items()
+            }
+            own = {name: _fill_room(current, held[shard_id][name], now_ms) for name in owed}
+            order = shard_return.fill_order(shard_id, debit_count, count)[:_SPLIT_RETURN_SHARDS]
+            if len(order) > 1 and any(
+                follows[name] and fill_instant.span(milli, own[name].params) > own[name].room
+                for name, milli in owed.items()
+            ):
+                # The shard cannot hold all of it: read the shards split from it.
+                for item in await self._batch_get_all(
+                    [
+                        {
+                            "PK": {
+                                "S": schema.pk_bucket(self._namespace_id, entity_id, resource, slot)
+                            },
+                            "SK": {"S": schema.sk_state()},
+                        }
+                        for slot in order[1:]
+                    ],
+                    consistent_read=True,
+                    context="return after a raise",
+                    resource=resource,
+                ):
+                    # One at another count or generation is not this bucket's.
+                    if (
+                        shard_raise.stored_count(item) == count
+                        and _stamped_sgen(item) == generation
+                    ):
+                        slot = schema.parse_bucket_pk(item["PK"]["S"])[3]
+                        items[slot] = item
+                        held[slot] = self._held_fill_instants(item)
+            marked = [item for item in items.values() if schema.raise_deadline(item, now_ms)]
+            if marked:
+                # A raise holds one of them (ADR-156): planned from what it leaves.
+                await self._wait_out_raise(marked[0])
+                continue
+            stale = [
+                slot
+                for slot, item in items.items()
+                if slot != shard_id
+                and held[slot]
+                and _crossed_a_boundary(item, held[slot].values(), now_ms)
+            ]
+            for slot in stale:
+                await self._reexpress_item(entity_id, resource, slot, items[slot], now_ms)
+            if stale:
+                continue
+            portions: dict[int, dict[str, tuple[int, int | None]]] = {shard_id: {}}
+            for name, milli in owed.items():
+                params = own[name].params
+                rooms = {
+                    slot: _fill_room(items[slot], held[slot][name], now_ms)
+                    for slot in order
+                    if slot in items and name in held[slot]
+                }
+                plan = shard_return.plan_return(
+                    # A shard under other parameters counts in other units.
+                    {slot: found.room for slot, found in rooms.items() if found.params == params},
+                    shard_id,
+                    fill_instant.span(milli, params),
+                    fill_instant.span(follows[name], params),
+                )
+                for slot, units in plan.items():
+                    kept = min(units, rooms[slot].room)
+                    floor = rooms[slot].stamp + kept if kept else None
+                    portions.setdefault(slot, {})[name] = (units, floor)
+            writes = [
+                self.build_fill_return(
+                    entity_id,
+                    resource,
+                    slot,
+                    {
+                        name: (owed[name] if slot == shard_id else 0, held[slot][name])
+                        for name in parts
+                    },
+                    expressed_ms=int(items[slot][schema.BUCKET_FIELD_XI]["N"]),
+                    shard_count=count,
+                    counter=counter and slot == shard_id,
+                    now_ms=now_ms,
+                    portions=parts,
+                )
+                for slot, parts in portions.items()
+            ]
+            refused = False
+            try:
+                if len(writes) == 1:
+                    await self._update_item_retrying_conflict(client, **writes[0])
+                else:
+                    await client.transact_write_items(
+                        TransactItems=[{"Update": write} for write in writes]
+                    )
+            except ClientError as e:
+                lost_condition = (
+                    e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+                )
+                if not lost_condition and not _is_lost_race(e):
+                    raise
+                refused = True
+            finally:
+                # Also when it raised: a return whose reply was lost may have
+                # landed (#731), and a cached state must not hide its tokens.
+                if not refused:
+                    for slot in portions:
+                        self._rejection_cache.forget(self._namespace_id, entity_id, resource, slot)
+            if not refused:
+                return True
+        logger.debug("Fill-instant return dropped: the shards it was split over kept moving")
         return False
 
     def _returns_against(

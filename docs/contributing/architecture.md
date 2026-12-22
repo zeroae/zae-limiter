@@ -435,6 +435,7 @@ atomicity and cost characteristics:
 | Initial consumption | `_commit_initial()` | `transact_write()` | 2 WCU (transaction) or 1 WCU (single item) | Cross-item atomic |
 | Post-enter adjustments | `_commit_adjustments()` | `write_each()` | 1 WCU per item | Independent per item |
 | Rollback (on exception) | `_rollback()` | `write_each()` | 1 WCU per item | Independent per item |
+| Refund after a shard raise (#857) | `Repository.return_fill_instants()` | the refused `UpdateItem`, then one `UpdateItem`, or one `TransactWriteItems` when it reaches several shards | 1 WCU + 1 WCU, or + 2 per shard reached | Cross-item atomic |
 | Aggregator quota reset or roll | `try_refill_bucket()` | `UpdateItem` | 1 WCU | Single item |
 | Shard raise (ADR-156) | `Repository.raise_shards()`, `processor.raise_bucket_shards()` | `S` marker `UpdateItem`s, then one `TransactWriteItems` of `2S + 1` items | 1 WCU per marker, 2 per transaction item | Cross-item atomic |
 
@@ -467,6 +468,13 @@ call (1 WCU each). This is safe because:
   on staying within its ceiling and its period (#721)
 - Partial success is acceptable -- each item's delta is self-contained
 - No cross-item invariant needs to hold between adjustment writes
+
+The exception is a fill instant's return whose shard was raised since its debit (#857). The
+raise moved part of the room that debit made to the shards it split off, so the return is
+spread over the debit's shard and those shards (`shard_return.py`), in one `TransactWriteItems`
+when it reaches more than one. Each part is still an exact return, pinned on its own item and on
+the room the plan gave it; a plan that loses to another writer is made again from a fresh read,
+up to 8 times, and then dropped (under-admission).
 
 ```python
 # write_each: each item written independently
@@ -671,6 +679,7 @@ src/zae_limiter/
 ├── fill_images.py         # Cached shard images for the fill-instant fast path
 ├── fill_sync.py           # Re-expressing fill instants on a parameter change (ADR-155)
 ├── shard_raise.py         # Shard raise planner, shared with the aggregator (ADR-156)
+├── shard_return.py        # Where a refund goes once its shard was split (#857)
 ├── schema.py              # DynamoDB key builders (namespace-prefixed)
 ├── repository_protocol.py # RepositoryProtocol for backend abstraction
 ├── repository.py          # DynamoDB operations
@@ -702,7 +711,7 @@ src/zae_limiter_aggregator/   # Lambda aggregator (top-level package)
 3. **Cascade is per-entity config**: Set `cascade=True` on `create_entity()` to auto-cascade to parent on every `acquire()`
 4. **Stored limits are the default (v0.5.0+)**: Limits resolved from System/Resource/Entity config automatically. Pass `limits` parameter to override
 5. **Initial writes are atomic**: Multi-entity initial consumption uses `transact_write()` for cross-item atomicity
-6. **Adjustments and rollbacks use independent writes**: `write_each()` dispatches each item as a single-item API call (1 WCU each), avoiding transaction overhead; each write is exact on the item it lands on, so none needs cross-item atomicity
+6. **Adjustments and rollbacks use independent writes**: `write_each()` dispatches each item as a single-item API call (1 WCU each), avoiding transaction overhead; each write is exact on the item it lands on, so none needs cross-item atomicity, except a refund spread over the shards a raise split its own into (one transaction, #857)
 7. **Speculative writes skip reads**: With `speculative_writes=True`, `acquire()` tries a conditional UpdateItem first, saving 1 round trip and 1 RCU when the bucket has sufficient tokens
 8. **Entity metadata cache enables parallel cascade**: `Repository._entity_cache` stores `(cascade, parent_id, shard_counts)` per entity. The cache has no TTL: a bucket item the fast path returns overrules it (`parent_id` moves only through `set_parent()`, ADR-150), and `shard_counts` (`dict[str, int]`) is updated when the shard count grows. After first acquire, cascade speculative writes run concurrently via `asyncio.gather`
 9. **Nothing refills a dripping limit**: a dripping limit stores its fill instant (ADR-154), whose balance is exact at any instant, so the aggregator only counts usage, applies quota resets, and backs up the client's sharding

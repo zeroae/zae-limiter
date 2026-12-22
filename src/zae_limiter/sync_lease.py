@@ -12,7 +12,7 @@ import time
 import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import InitVar, dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import fill_instant
 from .bucket import (
@@ -117,6 +117,7 @@ class LeaseEntry:
     _soft_restamp: bool = False
     _stamp_deadline_ms: int | None = None
     _fill_xi: int | None = None
+    _debit_lost: bool = False
     _bypass: bool = False
     _bypass_until_ms: int | None = None
     _bypass_restamp: tuple[int | None, int | None] | None = None
@@ -482,6 +483,22 @@ _CreditWrite = tuple[
     str, str, int, dict[str, int], dict[str, CreditCeiling], CreditPin | None, dict[str, bool]
 ]
 "(entity_id, resource, shard_id, deltas, ceilings, pin, shape) for one adjust write (#721).\n\n``shape`` is ``_bypass_shape``'s keywords for ``write_credit`` (#311)."
+
+
+class _FillReturn(NamedTuple):
+    """One exact return of fill-instant debits to one bucket item (#819)."""
+
+    entity_id: str
+    resource: str
+    shard_id: int
+    returns: dict[str, tuple[int, BucketState]]
+    "Per limit, the millitokens returned and the state its debit was computed against."
+    expressed_ms: int
+    "The item's ``xi`` once the lease's commit landed: what the return is pinned on."
+    shard_count: int
+    "The bucket's shard count when the debit was made."
+    reserved: dict[str, int]
+    "Per limit, what the lease itself debited on the item, in millitokens (:func:`_split_as`)."
 
 
 class PeriodNotAppliedError(RateLimitExceeded):
@@ -1975,13 +1992,13 @@ class SyncLease:
         if self._committed or self._rolled_back:
             return
         self._rolled_back = True
-        for inner in self._consumes:
+        for inner in _refund_order(self._consumes):
             inner._rollback()
         if not self._initial_committed:
             return
         writes = self._adjust_writes(lambda entry: -entry._initial_consumed * 1000)
         for exc in self._send_fill_returns(
-            self._fill_returns(lambda entry: -entry._initial_consumed * 1000)
+            self._fill_returns(lambda entry: -entry._initial_consumed * 1000, consumes=False)
         ):
             logger.warning("Failed to return a fill instant on rollback (%s)", type(exc).__name__)
         for (_entity_id, resource, shard_id, *_rest), exc in self._write_credits_independently(
@@ -2037,14 +2054,20 @@ class SyncLease:
         return writes
 
     def _fill_returns(
-        self, delta_of: Callable[[LeaseEntry], int]
-    ) -> list[tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int]]:
+        self, delta_of: Callable[[LeaseEntry], int], *, consumes: bool = True
+    ) -> list[_FillReturn]:
         """The exact returns of this lease's fill-instant credits, per bucket item (#819).
 
-        ``(entity, resource, shard, returns, xi, shard_count)``: every entry
-        stored as a fill instant whose delta is negative, on an item written in
-        the enforce shape (a bypassed one never had its fill instant debited).
-        Pinned on the ``xi`` the item held once this lease's commit landed.
+        Every entry stored as a fill instant whose delta is negative, on an item
+        written in the enforce shape (a bypassed one never had its fill instant
+        debited). Pinned on the ``xi`` the item held once this lease's commit
+        landed. ``reserved`` is what this lease itself debited on the item per
+        limit, in millitokens: the most of a return that may follow a raise to
+        the shards split from its own (#857). Its ``consume()`` calls count
+        too (each a lease of its own, ADR-153), unless ``consumes`` is false:
+        a rollback refunds each call on its own, with its own debit. A debit
+        the raises since the return's own did not all split is left out
+        (:func:`_split_as`), and so is a soft debit not known to have landed.
         """
         groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
         for entry in self.entries:
@@ -2067,7 +2090,21 @@ class SyncLease:
             count = next(
                 (e.state.shard_count for e in group_entries if e.limit.name != WCU_LIMIT_NAME), 1
             )
-            returns.append((entity_id, resource, shard_id, credits, xi, count))
+            generation = _group_generation(group_entries)
+            reserved = dict.fromkeys(credits, 0)
+            for lease in (self, *self._consumes) if consumes else (self,):
+                for e in lease.entries:
+                    if (
+                        e.limit.name in reserved
+                        and (e.entity_id, e.resource, e._shard_id)
+                        == (entity_id, resource, shard_id)
+                        and (not e._bypass)
+                        and (not e._debit_lost)
+                        and (e.state.fill_instant is not None)
+                        and _split_as(e.state, generation, count)
+                    ):
+                        reserved[e.limit.name] += e._initial_consumed * 1000
+            returns.append(_FillReturn(entity_id, resource, shard_id, credits, xi, count, reserved))
         return returns
 
     def _fill_debits(
@@ -2113,19 +2150,20 @@ class SyncLease:
         outcomes = self._run_in_executor(*[lambda debit=debit: _send(debit) for debit in debits])
         return [exc for exc in outcomes if exc is not None]
 
-    def _send_fill_returns(
-        self, returns: list[tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int]]
-    ) -> list[Exception]:
+    def _send_fill_returns(self, returns: list[_FillReturn]) -> list[Exception]:
         """Send each exact return on its own; the errors of those that failed (#819)."""
         repo = self.repository
 
-        def _send(
-            ret: tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int],
-        ) -> Exception | None:
-            entity_id, resource, shard_id, credits, xi, count = ret
+        def _send(ret: _FillReturn) -> Exception | None:
             try:
                 repo.return_fill_instants(
-                    entity_id, resource, shard_id, credits, expressed_ms=xi, shard_count=count
+                    ret.entity_id,
+                    ret.resource,
+                    ret.shard_id,
+                    ret.returns,
+                    expressed_ms=ret.expressed_ms,
+                    shard_count=ret.shard_count,
+                    reserved=ret.reserved,
                 )
             except Exception as exc:
                 return exc
@@ -3073,6 +3111,51 @@ def _merged_guard_lost(repo: Any, merged: dict[tuple[str, str], tuple[int, int]]
         generation = repo._bucket_generations.get((repo._namespace_id, entity_id, resource), 0)
         lost = lost or count <= shard_id or generation != known
     return lost
+
+
+def _split_as(state: BucketState, generation: int | None, count: int) -> bool:
+    """Whether every raise that split a debit made at ``count`` shards also split this one.
+
+    ``generation`` and ``count`` are those of a fill-instant return, ``state``
+    that of another debit on the same item (#857). Shard counts compare only
+    within one bucket generation (ADR-157): there, a debit made at or below
+    the return's count was split by the same raises. A debit of a newer
+    generation was made after a collapse of the bucket, which the return
+    follows to the one shard it left, so only a debit made on that one shard
+    was split by every raise since. An unknown generation reads as 0, as an
+    item that stores none does.
+    """
+    own, theirs = (generation or 0, state.stored_generation or 0)
+    if theirs == own:
+        return state.shard_count <= count
+    return theirs > own and state.shard_count == 1
+
+
+def _refund_order(consumes: list["SyncLease"]) -> list["SyncLease"]:
+    """``consume()`` calls in the order a rollback refunds them (#857).
+
+    The one whose debits landed at the newest bucket generation and highest
+    shard count first, and the one that finished last on a tie: the order two
+    overlapping calls finished in is not the order their debits landed in.
+    Compared on the entities every call wrote a bucket of, in one fixed order,
+    by the generation and count of the item each call wrote there. A bucket
+    only some of the calls wrote (a cascade that began or ended in between)
+    says nothing about the others, so it is left out.
+    """
+    landed = [
+        {
+            e.entity_id: (e.state.stored_generation or 0, e.state.shard_count)
+            for e in lease.entries
+            if e.limit.name != WCU_LIMIT_NAME
+        }
+        for lease in consumes
+    ]
+    shared = sorted(set.intersection(*map(set, landed))) if landed else []
+    newest_first = reversed(range(len(consumes)))
+    order = sorted(
+        newest_first, key=lambda i: [landed[i][entity] for entity in shared], reverse=True
+    )
+    return [consumes[i] for i in order]
 
 
 def _group_generation(group: list[LeaseEntry]) -> int | None:
