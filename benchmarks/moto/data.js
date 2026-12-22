@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797940412223,
+  "lastUpdate": 1797950375385,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -74609,6 +74609,240 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00597591125143822",
             "extra": "mean: 300.095130400004 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2eb924c54b320306d27a79d3925455736630165b",
+          "message": "🐛 fix(repository): close a shard collapse before its flip, and drain in transactions (#908)\n\nCloses #859\nCloses #874\n\n## Summary\n\n`collapse_shards` could admit more than the limit while it ran (1500\nagainst 1000) and lost a shard's balance when it was interrupted or a\ndelete's reply was lost (500 + 499 left 500). A collapse now closes the\nwhole bucket, takes every closed balance into shard 0 in one write, then\ndeletes the closed shards, so a run stopped at any write is finished by\na re-run with nothing lost and nothing counted twice.\n\n```text\ncollapse_shards\n  refuse   a bucket whose flip does not fit one write    (before any write)\n  close    shard 0, then every shard below its count     (64 per transaction)\n  flip     shard 0: count 1, new generation,\n           every closed balance or debt taken in         (one write)\n  drain    delete the closed shards                      (16 per transaction)\n```\n\nThe bucket answers the contended 429 from the close to the flip (6 round\ntrips up to 65 shards, 77 at 2048). A lease open on a closed shard\nsettles on shard 0, where its balance ends up. A raise is refused until\nthe drain finishes. ADR-157 (still Proposed) is rewritten to match.\n\n## Evidence\n\n- **Before:** the ticket's five rows on `main`: 1500 admitted against\n1000; 500 + 499 killed before the fold leaves 500; 0.5 and -299.5 leaves\n0.5; a rolled-back lease of 300 leaves 699; a busy shard missing from\nthe index reports `drained=0, remaining=0` with the item still there.\n**After:** `TestTheTicketsTable` gets 1000, 999, -299, 999 and\n`drained=1`.\n- `TestInterrupted` stops a collapse before and after every write it\nsends, and loses every reply once: the re-run always ends at the same\ntotal.\n- `TestALargeBucket`: 2048 shards to 1; the largest transaction is 65\nitems and no expression passes 4 KB.\n- Local, on the head `a6153047`: `tests/unit/test_collapse_shards.py`\nhas 115 tests; the pre-push gate passed (full unit suite and gevent set)\nwith diff-cover 100% (416 lines); ruff, ruff format and mypy clean;\ngenerated sync files up to date. The capacity benchmark (58 passed) and\nthe strict docs build are recorded for `69d95f16`, not for this head.\n- Not run locally: the LocalStack integration and e2e suites (CI runs\nthem). The AWS e2e suite ran in CI on an earlier head (below).\n\n## AWS e2e\n\n- Commit `1aa7faea`, 2026-12-22: 84 passed, 2 skipped, 1 xfailed, 2\nxpassed, 0 failed. Run:\nhttps://github.com/zeroae/zae-limiter/actions/runs/51036413840\n- **It covers neither `69d95f16` nor `a6153047`.** That run is on the\nhead before `main` was merged in (`85a80cd2`); both commits came after\nit.\n\n## Merged with `main`\n\n`main` was merged in as `85a80cd2`. It brought #914, the refund that\nfollows its room across a raise (Refs #857). That refund redirect and\nthis PR's redirect to shard 0 met on a bucket a collapse had closed, and\n`69d95f16` settles it: a refund is never spread over shards a collapse\nclosed. `_return_after_raise` hands such a refund back, and it is sent\nwhole to its shard, or to shard 0 when the collapse closed or deleted\nthat shard.\n\n- On the bare merge\n`test_a_refund_follows_the_first_past_a_second_one_closing` failed (399\nwhere 699 should be); it passes on `69d95f16`.\n- Two new tests in `TestARefundSplitByARaise`: a collapse closing under\nthe refund's plan (599 where 799 should be without the change) and one\nfinishing under it (799 where 999 should be).\n\n## Merge Danger\n\n**Door:** two-way\n\nCollapse is unreleased (v0.19.0) and nothing is migrated. Shard 0 gains\n`drain_count` and the fence value of the raise marker; a build without\nthem ignores both.\n\n**Blast Radius:** wide\n\nEvery lease refund and debit, the parameter sync (client and\nprovisioner), the raise and the doubling gained a branch for a closed\nshard. A collapse costs `4S + 4 + 2·⌈(S − 1) / 16⌉` WCU where it cost `S\n+ 3` (136 at 32 shards).\n\n## Ticket\n\n- [x] A unit test covers each of the five rows and gets the expected\nvalue\n- [x] A collapse interrupted at any write, or whose reply is lost,\nfinishes on a re-run without losing a balance or applying one twice\n- [x] A bucket at 2048 shards collapses to 1, and no transaction exceeds\n100 items or a 4 KB expression\n- [x] A raise never splits a sibling left by an unfinished collapse\n- [x] ADR-157, `docs/operations/rate-limits.md` and the CLAUDE.md\ncollapse cost and writer rows describe the new protocol\n- [x] The `design-validator` agent has reviewed the protocol (twice; the\nsecond run, on the close-then-flip protocol, found it sound with named\nchanges, all made)\n- [x] A drain whose first send landed and whose reply was lost still\nfolds that shard's balance or debt onto shard 0, and\n`ShardCollapseResult.drained` counts it (widened from #874)\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #859 collapse_shards can over-admit, and loses balances when\ninterrupted; #874 Collapse drain reports a shard absent when its\ndelete's reply is lost, and never folds its balance\n\n## Also built\n\n- **#874, widened into #859:** a drain that landed with its reply lost\nis counted and its balance kept once. Both tickets need one protocol, so\nits criterion was added to #859.\n\n## New issues\n\nFound in review, not built here, all unassigned on v0.19.0:\n\n- #895 The collapse flip is not pinned on everything it converts from\n- #896 A collapse does not carry leases and strays on pre-v0.18 (`tk`)\nbucket items to shard 0\n- #897 `sibling_shard_count` counts a deleted sibling GSI3 still lists\n- #898 With `speculative_writes=False` a process never learns a bucket's\nshard count\n- #900 `collapse_shards` drops a dripping limit a sibling holds and\nshard 0 does not\n- #905 A limit change on a pre-v0.18 (`tk`) item applies the new refill\nrate back to its `rf` (on `main` too)\n- #906 A positive lease adjustment for a stray shard the collapse\nalready deleted is skipped\n- #907 A refund overtaken by a collapse finishing, a raise and a second\ncollapse closing is dropped\n- #915: a positive lease adjustment is skipped when its bucket was\ncollapsed twice inside the open lease and the second collapse has\ndeleted the shard at its key (predates this PR; not under a spec).\n\n## Council review\n\nRounds: 5 (the review's limit). The round-5 findings are fixed in\n`1aa7faea`, each with a test that fails without it; neither that commit\nnor `69d95f16`, written after `main` was merged in, has had a council\nround.\n\nAfter round 5, one fresh reviewer (same model, not a council round)\nreviewed `1aa7faea` and `69d95f16`, including how `69d95f16` composes\nwith #914: score 8.5/10, no must-fix findings. It found one behaviour\n`1aa7faea` had changed toward over-admission, fixed in `a6153047`: a\npositive lease adjustment was skipped (899 where 599 should be) when a\ncollapse had closed a shard of another generation at the lease's key; it\nis charged to shard 0 again. `a6153047` also adds a test pinning the\nrefund path when a collapse and a raise both land while a refund split\nby an earlier raise is being planned. `a6153047` itself has had no\nreview.\n\n| Delegate | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |\n| --- | --- | --- | --- | --- | --- |\n| Claude Opus | 6/10 | 6/10 | 8/10 | 7/10 | 6/10 |\n| GPT Sol | 5/10 | no score | 5/10 | 6/10 | 5/10 |\n| Gemini Neon | 7/10 | 6/10 | 9/10 | 8/10 | 7/10 |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-22T09:37:21-05:00",
+          "tree_id": "9cbd6b50aa5f96318b08c38ea17d92259b6af96a",
+          "url": "https://github.com/zeroae/zae-limiter/commit/2eb924c54b320306d27a79d3925455736630165b"
+        },
+        "date": 1797950373961,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_single_limit_latency",
+            "value": 129.31798929050407,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00026028346828987404",
+            "extra": "mean: 7.732876187500626 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_two_limits_latency",
+            "value": 110.50535851535324,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00015881359634914669",
+            "extra": "mean: 9.04933492307582 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_cascade_latency",
+            "value": 66.5775264603377,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000472500087452536",
+            "extra": "mean: 15.020083400000317 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_available_check_latency",
+            "value": 197.3458028068545,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011303548998438269",
+            "extra": "mean: 5.067247368715089 msec\nrounds: 179"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_stored_limits_latency",
+            "value": 131.50767367001137,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001578522645044383",
+            "extra": "mean: 7.604119000000509 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_baseline_no_cascade",
+            "value": 132.49105227914123,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008797869611428793",
+            "extra": "mean: 7.547679505881888 msec\nrounds: 85"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_with_cascade",
+            "value": 67.55869431803886,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001591708926314656",
+            "extra": "mean: 14.80194385185135 msec\nrounds: 54"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_one_limit",
+            "value": 131.77877948390764,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00021899637407734977",
+            "extra": "mean: 7.588475200000744 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_two_limits",
+            "value": 110.15948493658475,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003421957082592181",
+            "extra": "mean: 9.07774759999711 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_five_limits",
+            "value": 74.65658567841857,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00023686233710914362",
+            "extra": "mean: 13.39466559999778 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_single_limit",
+            "value": 128.19090511904494,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004114233195698554",
+            "extra": "mean: 7.800865428568012 msec\nrounds: 7"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_multiple_limits",
+            "value": 110.71721178375577,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009615769513627139",
+            "extra": "mean: 9.032019357144959 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_available_check",
+            "value": 197.94480030118368,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009348993373131555",
+            "extra": "mean: 5.05191345505639 msec\nrounds: 178"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_transactional_acquire",
+            "value": 131.9990081594372,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001730646216053309",
+            "extra": "mean: 7.575814500000888 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_without_cascade",
+            "value": 132.45126570068064,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001343447588358912",
+            "extra": "mean: 7.549946727272847 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_with_cascade",
+            "value": 63.19789700992811,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0023746803205381786",
+            "extra": "mean: 15.823311333332885 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_cascade_with_stored_limits",
+            "value": 58.51110200181846,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015186308895729304",
+            "extra": "mean: 17.090773644443086 msec\nrounds: 45"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_with_cached_config",
+            "value": 131.2624273745924,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003855748057074629",
+            "extra": "mean: 7.618326279661376 msec\nrounds: 118"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cold_config",
+            "value": 15.04107859574584,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002200054273860356",
+            "extra": "mean: 66.48459375000115 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cascade_with_cached_config",
+            "value": 62.44340496028023,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011270019027326103",
+            "extra": "mean: 16.01450146154093 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_sequential_acquisitions",
+            "value": 13.143965592251975,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005668425667455328",
+            "extra": "mean: 76.0805400000038 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_same_entity_sequential",
+            "value": 13.25119126451131,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007977391954886215",
+            "extra": "mean: 75.46491330769264 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_disabled",
+            "value": 62.49058467053358,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00024830233871678254",
+            "extra": "mean: 16.002410687502078 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_enabled",
+            "value": 62.53792684733044,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00017472602196076244",
+            "extra": "mean: 15.990296615383999 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_sequential",
+            "value": 25.602169331790346,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002282301263903797",
+            "extra": "mean: 39.05919014285617 msec\nrounds: 21"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_batched",
+            "value": 23.50453511778648,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006414858247131206",
+            "extra": "mean: 42.544980999997506 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_cold",
+            "value": 64.98456912360122,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005501079544723132",
+            "extra": "mean: 15.388268530302806 msec\nrounds: 66"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_warm",
+            "value": 63.68623777658074,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010744350414721034",
+            "extra": "mean: 15.701979500000057 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_disabled",
+            "value": 15.591136160531422,
+            "unit": "iter/sec",
+            "range": "stddev: 0.07358492810903815",
+            "extra": "mean: 64.13900755555426 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_enabled",
+            "value": 4.013340082369316,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0025304534761873263",
+            "extra": "mean: 249.1690162000026 msec\nrounds: 5"
           }
         ]
       }
