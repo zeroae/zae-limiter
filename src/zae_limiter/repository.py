@@ -203,6 +203,60 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
     return bool(exc.response.get("Error", {}).get("Code") == "TransactionConflictException")
 
 
+# The cancellation reasons that mean another writer got to the items first
+# (#860). DynamoDB also cancels a transaction that can never succeed (a
+# `ValidationError`, an item collection over its size limit), and those are
+# not a race.
+# https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html#API_TransactWriteItems_Errors
+_LOST_RACE_REASONS = frozenset({"ConditionalCheckFailed", "TransactionConflict"})
+# The reasons that mean the transaction was throttled: on an on-demand table
+# or index, and on a provisioned one. Not a race either, but it clears.
+_THROTTLE_REASONS = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
+# DynamoDB also reports a throttle on the call itself, under these error codes.
+_THROTTLE_CODES = frozenset(
+    {"ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded"}
+)
+
+
+def _cancellation_reasons(error: ClientError) -> set[str]:
+    """Why a ``TransactWriteItems`` was cancelled: its distinct reason codes.
+
+    DynamoDB gives one reason per item, with the code ``"None"`` for an item
+    that had no error; those are left out. Empty for any other error, and for
+    a cancellation that names no reason.
+    """
+    if error.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        return set()
+    codes = [reason.get("Code") for reason in error.response.get("CancellationReasons") or []]
+    return {code for code in codes if code and code != "None"}
+
+
+def _is_lost_race(error: ClientError) -> bool:
+    """Whether a failed write lost to another writer, and to nothing else.
+
+    True for a conflict reported on the call, and for a cancellation whose
+    every reason is a lost condition or a conflict. A cancellation that gives
+    no reason is unexplained, so it is not one.
+    """
+    if _is_item_transaction_conflict(error):
+        return True
+    reasons = _cancellation_reasons(error)
+    return bool(reasons) and reasons <= _LOST_RACE_REASONS
+
+
+def _is_throttled(error: ClientError) -> bool:
+    """Whether a failed write was throttled, and failed for nothing worse.
+
+    True for a throttle reported on the call (an ``UpdateItem`` as much as a
+    ``TransactWriteItems``), and for a cancellation with a throttle among its
+    reasons whose other reasons, if any, are a lost race.
+    """
+    if error.response.get("Error", {}).get("Code") in _THROTTLE_CODES:
+        return True
+    reasons = _cancellation_reasons(error)
+    return bool(reasons & _THROTTLE_REASONS) and reasons <= _THROTTLE_REASONS | _LOST_RACE_REASONS
+
+
 def _conflict_backoff_s(attempt: int) -> float:
     """Full-jitter delay before retry ``attempt`` (0-based) of a conflicted write."""
     return random.uniform(0, _ITEM_CONFLICT_BASE_DELAY_S * (2**attempt))
@@ -7191,17 +7245,29 @@ class Repository:
            shard created with a full ``wcu``, ADR-150's owner check.
         3. The transaction is sent with a fresh ``ClientRequestToken``.
 
-        Gives up, removing its own markers, when another raise's marker is
-        live, a shard already stores a larger count, the plan is empty, or the
-        transaction is cancelled (a write the marker does not hold off landed,
-        or the owner moved): the caller keeps the shard it has, and the next
-        ``wcu`` exhaustion raises. Cost: ``current_count`` marker writes, then
-        one transaction of at most ``2 × current_count`` items plus the check.
+        Gives up, removing its own markers (best effort: one that cannot be
+        removed lapses at its deadline), when another raise's marker is live,
+        a shard already stores a larger count, the plan is empty, the
+        transaction loses a race (a write the marker does not hold off landed,
+        or the owner moved), or a marker write or the transaction is
+        throttled, which is logged as a warning: the caller keeps the shard it
+        has, and the next ``wcu`` exhaustion raises.
+        Cost: ``current_count`` marker writes, then one transaction of at most
+        ``2 × current_count`` items plus the check.
 
         Returns:
             The shard count now cached: the new count when the raise landed,
             the larger count a shard stores when another writer raised first,
             otherwise ``current_count``.
+
+        Raises:
+            ClientError: A marker write or the transaction failed for any
+                other reason, once this raise's markers were removed (#860).
+                That includes a cancellation with a ``ValidationError`` or
+                ``ItemCollectionSizeLimitExceeded`` reason, and one that gives
+                no reason. An error that is not a ``ClientError`` (a
+                connection failure) propagates as it is, and the markers
+                already set lapse at their deadline.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
@@ -7228,8 +7294,10 @@ class Repository:
                 "SK": {"S": schema.sk_state()},
             }
 
+        failed: list[ClientError] = []
+
         async def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
-            """``(shard, image, count)``: count is -1 for a shard another raise holds."""
+            """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
             try:
                 response = await self._update_item_retrying_conflict(
                     client,
@@ -7247,7 +7315,10 @@ class Repository:
                     return shard, None, -1
                 if _is_item_transaction_conflict(e):
                     return shard, None, -1
-                raise
+                # Kept, not raised: raised here it would end the gather with
+                # the markers the other shards did take still set (#860).
+                failed.append(e)
+                return shard, None, -1
             image = cast(dict[str, Any], response.get("Attributes") or {})
             return shard, image, shard_raise.stored_count(image)
 
@@ -7268,6 +7339,31 @@ class Repository:
         images = {shard: image for shard, image, _count in results}
         stamped = [shard for shard, image, _count in results if image is not None]
         seen = max([count for _shard, _image, count in results] + [current_count])
+
+        async def give_up(error: ClientError) -> int:
+            """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
+            await release(stamped)
+            # Never the entity id in either message: it is routinely an API key.
+            if _is_throttled(error):
+                # Not a race, but it clears, and the bucket still works. The
+                # raise runs inside acquire(), where a propagated throttle
+                # would read as an outage: ALLOW would admit with no limit and
+                # BLOCK would refuse. The caller's slow path decides the
+                # request on the shard it has instead.
+                logger.warning("shard raise for resource=%s throttled; left at %d", resource, seen)
+            elif _is_lost_race(error):
+                logger.debug("shard raise for resource=%s cancelled; left at %d", resource, seen)
+            else:
+                # A cancellation that is neither (a ValidationError, an item
+                # collection over its size limit, one that gives no reason),
+                # or another error altogether. Read as a lost race it failed
+                # on every attempt with nothing above debug in the log.
+                raise error
+            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
+
+        if failed:
+            # A throttle is kept only when every failed marker write was one.
+            return await give_up(next((e for e in failed if not _is_throttled(e)), failed[0]))
         if any(count < 0 for _shard, _image, count in results) or seen > current_count:
             await release(stamped)
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
@@ -7294,16 +7390,7 @@ class Repository:
                 TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
             )
         except ClientError as e:
-            if e.response.get("Error", {}).get("Code") not in (
-                "TransactionCanceledException",
-                "TransactionConflictException",
-            ):
-                await release(stamped)
-                raise
-            await release(stamped)
-            # Never the entity id: it is routinely an API key.
-            logger.debug("shard raise for resource=%s cancelled; left at %d", resource, seen)
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            return await give_up(e)
         for shard in range(current_count):
             self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
         return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
