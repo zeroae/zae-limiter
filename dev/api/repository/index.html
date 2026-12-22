@@ -14317,7 +14317,7 @@ one (#858). Every token is positional (#634).</p>
 
 
 <a href="#zae_limiter.repository.Repository.build_fill_return" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_fill_return</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">returns</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">now_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">build_fill_return</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">returns</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">now_ms</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">portions</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -14337,6 +14337,12 @@ omitted, ADR-156): a raise in progress is pinned on every fill instant.
 It is also pinned on the bucket generation the states were read at
 (ADR-157, #858): a return never lands on the item that replaced the
 debit's own. States not read off an item carry none and pin nothing.</p>
+<p><code>portions</code> is for a return spread over the shards its own was split
+into (#857, :meth:<code>_return_after_raise</code>). It maps a limit to the part
+this shard takes, in the fill instant's own units, in place of the
+whole return's span, and to the lowest fill instant the write may find,
+or None for no floor: below it, another return has taken the room the
+plan gave this shard. <code>tc</code> still goes back by the whole return.</p>
 
 
     </div>
@@ -14355,7 +14361,7 @@ debit's own. States not read off an item carry none and pin nothing.</p>
   </span>
 
 <a href="#zae_limiter.repository.Repository.return_fill_instants" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">return_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">returns</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">return_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">returns</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">reserved</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -14370,7 +14376,14 @@ So is one whose item now belongs to another bucket generation
 (ADR-157, #858): the bucket was replaced, and the replacement never
 lent these tokens. The one generation change a return follows is a
 collapse of this very bucket (:func:<code>_follows_collapse</code>), whose shard 0
-still holds the debit.
+still holds the debit.</p>
+<p>A return that finds its shard split since the debit, at a higher
+<code>shard_count</code> than the one passed in, is spread over that shard and
+the shards split from it (:meth:<code>_return_after_raise</code>, #857): the raise
+left the shard at most one new share, so the room the debit made may
+now be on another. <code>reserved</code> is the caller's own debit per limit in
+millitokens, and the most of each return that may follow to another
+shard; a limit it does not name may follow whole.
 Returns whether it landed. Any other error is raised.</p>
 
 
@@ -20107,6 +20120,25 @@ one that was never made must not be returned. The default, an empty set,
 is right for a backend that debits every limit in the admission write.</p>
 </div>
 <div class="admonition warning">
+<p class="admonition-title">Changing in v0.19.0: <code>return_fill_instants(reserved=)</code> (#857)</p>
+<p>A custom backend must accept the keyword
+<strong><code>return_fill_instants(reserved=)</code></strong>, which a lease passes on every
+rollback, <code>release()</code> and negative <code>adjust()</code> of a fill instant. It maps a
+limit to the lease's own debit in millitokens: one known to have landed,
+made at or below <code>shard_count</code> in the same bucket generation or, after a
+collapse of the bucket, on the one shard it left. <code>shard_count</code> is the
+count the debit was made at. A raise (ADR-156) since then has left the shard at
+most one new share and moved the rest of its balance to the shard it split
+off, so a return sent to that shard alone is mostly capped away. A backend
+that raises shards should spread it over the shard and the shards split from
+it, all or nothing (<code>zae_limiter.shard_return</code> plans which shard takes what),
+returning the <code>tc</code> counter on the debit's own shard only. <code>reserved</code> is the
+most of a limit's return that may land on another shard, so a <code>release()</code>
+larger than the debit moves no more than the debit; a limit it does not name,
+or <code>None</code>, may follow whole. A backend that never splits a shard can ignore
+the keyword.</p>
+</div>
+<div class="admonition warning">
 <p class="admonition-title">Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)</p>
 <p>Debits, refunds and adjustments add to or subtract from a balance, so a
 write that landed and is sent again is applied twice. The DynamoDB backend
@@ -23836,7 +23868,7 @@ a debt between shards (ADR-157), which is not new consumption. Only
   </span>
 
 <a href="#zae_limiter.repository_protocol.RepositoryProtocol.return_fill_instants" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">return_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">returns</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">return_fill_instants</span><span class="p">(</span><span class="n">entity_id</span><span class="p">,</span> <span class="n">resource</span><span class="p">,</span> <span class="n">shard_id</span><span class="p">,</span> <span class="n">returns</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expressed_ms</span><span class="p">,</span> <span class="n">shard_count</span><span class="p">,</span> <span class="n">counter</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">reserved</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -23849,6 +23881,17 @@ False) with no balance condition, pinned on the fill instant existing,
 the state's stored <code>cp</code> / <code>ra</code> / <code>rp</code>, <code>shard_count</code> and
 <code>expressed_ms</code> (the item's <code>xi</code>). Returns False when a pin failed and
 the return was dropped (an under-admission).</p>
+<p><code>shard_count</code> is the count the debit was made at. A return that finds
+its shard split since (ADR-156) is spread over that shard and the shards
+split from it (#857), since the raise may have moved the room the debit
+made. <code>reserved</code> maps a limit to the caller's own debit in
+millitokens, the most of its return that may land on another shard; a
+limit it does not name may follow whole. It counts only a debit known
+to have landed that every raise since split too: one made at or below
+<code>shard_count</code> in the same bucket generation (ADR-157), or, after a
+collapse of the bucket, on the one shard it left. A backend must
+accept the keyword from v0.19.0; one that never splits a shard can
+ignore it.</p>
 
 
     </div>

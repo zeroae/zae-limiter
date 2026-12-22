@@ -4923,6 +4923,13 @@ atomicity and cost characteristics:</p>
 <td>Independent per item</td>
 </tr>
 <tr>
+<td>Refund after a shard raise (#857)</td>
+<td><code>Repository.return_fill_instants()</code></td>
+<td>the refused <code>UpdateItem</code>, then one <code>UpdateItem</code>, or one <code>TransactWriteItems</code> when it reaches several shards</td>
+<td>1 WCU + 1 WCU, or + 2 per shard reached</td>
+<td>Cross-item atomic</td>
+</tr>
+<tr>
 <td>Aggregator quota reset or roll</td>
 <td><code>try_refill_bucket()</code></td>
 <td><code>UpdateItem</code></td>
@@ -4963,6 +4970,12 @@ call (1 WCU each). This is safe because:</p>
 <li>Partial success is acceptable -- each item's delta is self-contained</li>
 <li>No cross-item invariant needs to hold between adjustment writes</li>
 </ul>
+<p>The exception is a fill instant's return whose shard was raised since its debit (#857). The
+raise moved part of the room that debit made to the shards it split off, so the return is
+spread over the debit's shard and those shards (<code>shard_return.py</code>), in one <code>TransactWriteItems</code>
+when it reaches more than one. Each part is still an exact return, pinned on its own item and on
+the room the plan gave it; a plan that loses to another writer is made again from a fresh read,
+up to 8 times, and then dropped (under-admission).</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># write_each: each item written independently</span>
 </span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="c1"># Item 1: ADD child bucket delta    (1 WCU)</span>
 </span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="c1"># Item 2: ADD parent bucket delta   (1 WCU)</span>
@@ -5205,28 +5218,29 @@ reads a fill instant's balance at any instant with nothing to refill.</p>
 </span><span id="__span-20-8"><a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a>├── fill_images.py         # Cached shard images for the fill-instant fast path
 </span><span id="__span-20-9"><a id="__codelineno-20-9" name="__codelineno-20-9" href="#__codelineno-20-9"></a>├── fill_sync.py           # Re-expressing fill instants on a parameter change (ADR-155)
 </span><span id="__span-20-10"><a id="__codelineno-20-10" name="__codelineno-20-10" href="#__codelineno-20-10"></a>├── shard_raise.py         # Shard raise planner, shared with the aggregator (ADR-156)
-</span><span id="__span-20-11"><a id="__codelineno-20-11" name="__codelineno-20-11" href="#__codelineno-20-11"></a>├── schema.py              # DynamoDB key builders (namespace-prefixed)
-</span><span id="__span-20-12"><a id="__codelineno-20-12" name="__codelineno-20-12" href="#__codelineno-20-12"></a>├── repository_protocol.py # RepositoryProtocol for backend abstraction
-</span><span id="__span-20-13"><a id="__codelineno-20-13" name="__codelineno-20-13" href="#__codelineno-20-13"></a>├── repository.py          # DynamoDB operations
-</span><span id="__span-20-14"><a id="__codelineno-20-14" name="__codelineno-20-14" href="#__codelineno-20-14"></a>├── config_cache.py        # Client-side config caching with TTL
-</span><span id="__span-20-15"><a id="__codelineno-20-15" name="__codelineno-20-15" href="#__codelineno-20-15"></a>├── lease.py               # Lease context manager
-</span><span id="__span-20-16"><a id="__codelineno-20-16" name="__codelineno-20-16" href="#__codelineno-20-16"></a>├── limiter.py             # RateLimiter, SyncRateLimiter
-</span><span id="__span-20-17"><a id="__codelineno-20-17" name="__codelineno-20-17" href="#__codelineno-20-17"></a>├── local.py               # LocalStack management commands
-</span><span id="__span-20-18"><a id="__codelineno-20-18" name="__codelineno-20-18" href="#__codelineno-20-18"></a>├── cli.py                 # CLI commands (deploy, delete, status, list, local, ...)
-</span><span id="__span-20-19"><a id="__codelineno-20-19" name="__codelineno-20-19" href="#__codelineno-20-19"></a>├── version.py             # Version tracking and compatibility
-</span><span id="__span-20-20"><a id="__codelineno-20-20" name="__codelineno-20-20" href="#__codelineno-20-20"></a>├── migrations/            # Schema migration framework
-</span><span id="__span-20-21"><a id="__codelineno-20-21" name="__codelineno-20-21" href="#__codelineno-20-21"></a>├── visualization/         # Usage snapshot formatting and display
-</span><span id="__span-20-22"><a id="__codelineno-20-22" name="__codelineno-20-22" href="#__codelineno-20-22"></a>└── infra/
-</span><span id="__span-20-23"><a id="__codelineno-20-23" name="__codelineno-20-23" href="#__codelineno-20-23"></a>    ├── stack_manager.py    # CloudFormation stack operations
-</span><span id="__span-20-24"><a id="__codelineno-20-24" name="__codelineno-20-24" href="#__codelineno-20-24"></a>    ├── lambda_builder.py   # Lambda deployment package builder
-</span><span id="__span-20-25"><a id="__codelineno-20-25" name="__codelineno-20-25" href="#__codelineno-20-25"></a>    ├── discovery.py        # Multi-stack discovery and listing
-</span><span id="__span-20-26"><a id="__codelineno-20-26" name="__codelineno-20-26" href="#__codelineno-20-26"></a>    └── cfn_template.yaml   # CloudFormation template
-</span><span id="__span-20-27"><a id="__codelineno-20-27" name="__codelineno-20-27" href="#__codelineno-20-27"></a>
-</span><span id="__span-20-28"><a id="__codelineno-20-28" name="__codelineno-20-28" href="#__codelineno-20-28"></a>src/zae_limiter_aggregator/   # Lambda aggregator (top-level package)
-</span><span id="__span-20-29"><a id="__codelineno-20-29" name="__codelineno-20-29" href="#__codelineno-20-29"></a>├── __init__.py               # Re-exports handler, processor types
-</span><span id="__span-20-30"><a id="__codelineno-20-30" name="__codelineno-20-30" href="#__codelineno-20-30"></a>├── handler.py                # Lambda entry point (returns refills_written count)
-</span><span id="__span-20-31"><a id="__codelineno-20-31" name="__codelineno-20-31" href="#__codelineno-20-31"></a>├── processor.py              # Stream processing: usage snapshots, quota resets, shard raises
-</span><span id="__span-20-32"><a id="__codelineno-20-32" name="__codelineno-20-32" href="#__codelineno-20-32"></a>└── archiver.py               # S3 audit archival (gzip JSONL)
+</span><span id="__span-20-11"><a id="__codelineno-20-11" name="__codelineno-20-11" href="#__codelineno-20-11"></a>├── shard_return.py        # Where a refund goes once its shard was split (#857)
+</span><span id="__span-20-12"><a id="__codelineno-20-12" name="__codelineno-20-12" href="#__codelineno-20-12"></a>├── schema.py              # DynamoDB key builders (namespace-prefixed)
+</span><span id="__span-20-13"><a id="__codelineno-20-13" name="__codelineno-20-13" href="#__codelineno-20-13"></a>├── repository_protocol.py # RepositoryProtocol for backend abstraction
+</span><span id="__span-20-14"><a id="__codelineno-20-14" name="__codelineno-20-14" href="#__codelineno-20-14"></a>├── repository.py          # DynamoDB operations
+</span><span id="__span-20-15"><a id="__codelineno-20-15" name="__codelineno-20-15" href="#__codelineno-20-15"></a>├── config_cache.py        # Client-side config caching with TTL
+</span><span id="__span-20-16"><a id="__codelineno-20-16" name="__codelineno-20-16" href="#__codelineno-20-16"></a>├── lease.py               # Lease context manager
+</span><span id="__span-20-17"><a id="__codelineno-20-17" name="__codelineno-20-17" href="#__codelineno-20-17"></a>├── limiter.py             # RateLimiter, SyncRateLimiter
+</span><span id="__span-20-18"><a id="__codelineno-20-18" name="__codelineno-20-18" href="#__codelineno-20-18"></a>├── local.py               # LocalStack management commands
+</span><span id="__span-20-19"><a id="__codelineno-20-19" name="__codelineno-20-19" href="#__codelineno-20-19"></a>├── cli.py                 # CLI commands (deploy, delete, status, list, local, ...)
+</span><span id="__span-20-20"><a id="__codelineno-20-20" name="__codelineno-20-20" href="#__codelineno-20-20"></a>├── version.py             # Version tracking and compatibility
+</span><span id="__span-20-21"><a id="__codelineno-20-21" name="__codelineno-20-21" href="#__codelineno-20-21"></a>├── migrations/            # Schema migration framework
+</span><span id="__span-20-22"><a id="__codelineno-20-22" name="__codelineno-20-22" href="#__codelineno-20-22"></a>├── visualization/         # Usage snapshot formatting and display
+</span><span id="__span-20-23"><a id="__codelineno-20-23" name="__codelineno-20-23" href="#__codelineno-20-23"></a>└── infra/
+</span><span id="__span-20-24"><a id="__codelineno-20-24" name="__codelineno-20-24" href="#__codelineno-20-24"></a>    ├── stack_manager.py    # CloudFormation stack operations
+</span><span id="__span-20-25"><a id="__codelineno-20-25" name="__codelineno-20-25" href="#__codelineno-20-25"></a>    ├── lambda_builder.py   # Lambda deployment package builder
+</span><span id="__span-20-26"><a id="__codelineno-20-26" name="__codelineno-20-26" href="#__codelineno-20-26"></a>    ├── discovery.py        # Multi-stack discovery and listing
+</span><span id="__span-20-27"><a id="__codelineno-20-27" name="__codelineno-20-27" href="#__codelineno-20-27"></a>    └── cfn_template.yaml   # CloudFormation template
+</span><span id="__span-20-28"><a id="__codelineno-20-28" name="__codelineno-20-28" href="#__codelineno-20-28"></a>
+</span><span id="__span-20-29"><a id="__codelineno-20-29" name="__codelineno-20-29" href="#__codelineno-20-29"></a>src/zae_limiter_aggregator/   # Lambda aggregator (top-level package)
+</span><span id="__span-20-30"><a id="__codelineno-20-30" name="__codelineno-20-30" href="#__codelineno-20-30"></a>├── __init__.py               # Re-exports handler, processor types
+</span><span id="__span-20-31"><a id="__codelineno-20-31" name="__codelineno-20-31" href="#__codelineno-20-31"></a>├── handler.py                # Lambda entry point (returns refills_written count)
+</span><span id="__span-20-32"><a id="__codelineno-20-32" name="__codelineno-20-32" href="#__codelineno-20-32"></a>├── processor.py              # Stream processing: usage snapshots, quota resets, shard raises
+</span><span id="__span-20-33"><a id="__codelineno-20-33" name="__codelineno-20-33" href="#__codelineno-20-33"></a>└── archiver.py               # S3 audit archival (gzip JSONL)
 </span></code></pre></div>
 <h2 id="key-design-decisions">Key Design Decisions<a class="headerlink" href="#key-design-decisions" title="Permanent link">&para;</a></h2>
 <ol>
@@ -5235,7 +5249,7 @@ reads a fill instant's balance at any instant with nothing to refill.</p>
 <li><strong>Cascade is per-entity config</strong>: Set <code>cascade=True</code> on <code>create_entity()</code> to auto-cascade to parent on every <code>acquire()</code></li>
 <li><strong>Stored limits are the default (v0.5.0+)</strong>: Limits resolved from System/Resource/Entity config automatically. Pass <code>limits</code> parameter to override</li>
 <li><strong>Initial writes are atomic</strong>: Multi-entity initial consumption uses <code>transact_write()</code> for cross-item atomicity</li>
-<li><strong>Adjustments and rollbacks use independent writes</strong>: <code>write_each()</code> dispatches each item as a single-item API call (1 WCU each), avoiding transaction overhead; each write is exact on the item it lands on, so none needs cross-item atomicity</li>
+<li><strong>Adjustments and rollbacks use independent writes</strong>: <code>write_each()</code> dispatches each item as a single-item API call (1 WCU each), avoiding transaction overhead; each write is exact on the item it lands on, so none needs cross-item atomicity, except a refund spread over the shards a raise split its own into (one transaction, #857)</li>
 <li><strong>Speculative writes skip reads</strong>: With <code>speculative_writes=True</code>, <code>acquire()</code> tries a conditional UpdateItem first, saving 1 round trip and 1 RCU when the bucket has sufficient tokens</li>
 <li><strong>Entity metadata cache enables parallel cascade</strong>: <code>Repository._entity_cache</code> stores <code>(cascade, parent_id, shard_counts)</code> per entity. The cache has no TTL: a bucket item the fast path returns overrules it (<code>parent_id</code> moves only through <code>set_parent()</code>, ADR-150), and <code>shard_counts</code> (<code>dict[str, int]</code>) is updated when the shard count grows. After first acquire, cascade speculative writes run concurrently via <code>asyncio.gather</code></li>
 <li><strong>Nothing refills a dripping limit</strong>: a dripping limit stores its fill instant (ADR-154), whose balance is exact at any instant, so the aggregator only counts usage, applies quota resets, and backs up the client's sharding</li>

@@ -5380,7 +5380,7 @@
 <td><code>acquire()</code> rollback (on exception)</td>
 <td>0</td>
 <td>+1 per entity</td>
-<td>Independent compensating writes (1 WCU each)</td>
+<td>Independent compensating writes (1 WCU each). More when the bucket was split while the lease was open, see <a href="#write-sharding-automatic-pre-shard-buckets">below</a></td>
 </tr>
 <tr>
 <td>Aggregator bucket refill (per active bucket)</td>
@@ -5772,6 +5772,12 @@ created.</p>
 write-sharding behaviour. A raise costs <code>5S + 2</code> WCU from <code>S</code> to <code>2S</code> shards (82 WCU at the last
 step, 16 to 32); a quota-only bucket's new shard costs one slow-path acquire to create, once,
 instead of being pre-created from the stream.</p>
+<p><strong>Refunds across a split:</strong> when a bucket is raised while a lease is open, a rollback,
+<code>release()</code> or negative <code>adjust()</code> of a dripping limit follows the tokens to the shards split
+from the one it was debited on (#857). It costs 2 WCU instead of 1 when the refund fits on its
+own shard. Otherwise it reads the shards split from it (1 RCU each) and writes one transaction:
+1 RCU + 5 WCU at two shards, 7 RCU + 17 WCU at eight when the refund reaches all of them. Each
+such refund pays this once; a refund with no split in between still costs 1 WCU.</p>
 <p><strong>Known limitation — a single request cannot exceed <code>capacity // shard_count</code>.</strong> No shard ever
 holds more than its share, so once a bucket has sharded, a request larger than one share is
 rejected on <em>every</em> shard even while the entity is well under its configured limit. For
@@ -5972,8 +5978,9 @@ overhead is ~4% (20ms / 500ms) vs ~7% when calling from external networks.</p>
 <p class="admonition-title">Single-item vs Transaction writes</p>
 <p>Non-cascade <code>acquire()</code> writes a single composite bucket item, so <code>transact_write()</code>
 dispatches it as a plain UpdateItem (1 WCU). Cascade mode with 2 items uses
-TransactWriteItems (2 WCU per item). Adjustments and rollbacks always use
-independent single-item writes via <code>write_each()</code> (1 WCU each).</p>
+TransactWriteItems (2 WCU per item). Adjustments and rollbacks use
+independent single-item writes (1 WCU each), except a refund that a shard split spread
+over several shards, which is one transaction (#857).</p>
 </div>
 <h3 id="environment-selection">Environment Selection<a class="headerlink" href="#environment-selection" title="Permanent link">&para;</a></h3>
 <table>
