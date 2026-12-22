@@ -5,8 +5,8 @@ over-admits and a debit under-admits. botocore re-sends a request whose reply
 never arrived, or arrived as a 5xx, so a write that landed was applied again.
 A single-item bucket write is now sent once when its outcome is unknown; a
 multi-item transaction is re-sent under its `ClientRequestToken`, which
-DynamoDB answers without applying it again. A stamp, which cannot be applied
-twice, keeps the SDK's retries.
+DynamoDB answers without applying it again. A stamp, which writes the same
+values when sent twice or is refused, keeps the SDK's retries.
 
 Each test lets a write land, replaces its reply below the SDK's retry loop
 (`tests/fixtures/lost_reply.py`) and counts what reached DynamoDB.
@@ -225,7 +225,7 @@ class TestWhatIsStillRetried:
 
 
 class TestAStampIsStillRetried:
-    """A stamp cannot be applied twice, and its callers count on the retries.
+    """A stamp sent twice changes nothing more, and its callers count on the retries.
 
     Without them one transient 5xx on a sibling's shard-count stamp left that
     shard on its old count, and so on too large a share, for good.

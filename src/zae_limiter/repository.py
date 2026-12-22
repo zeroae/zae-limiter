@@ -4939,7 +4939,7 @@ class Repository:
                 metadata = e.response.get("ResponseMetadata")
                 if resent and metadata is not None:
                     metadata["RetryAttempts"] = max(1, metadata.get("RetryAttempts", 0))
-                resent = resent or _was_resent(e)
+                resent = resent or (stamp and _was_resent(e))
                 if attempt == _ITEM_CONFLICT_MAX_RETRIES or not _is_item_transaction_conflict(e):
                     raise
                 delay = _conflict_backoff_s(attempt)
