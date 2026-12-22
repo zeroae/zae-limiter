@@ -15116,14 +15116,14 @@ class TestAnAcquireCancelledBeforeItsLease:
     The request was never admitted, so the debits known to have landed are
     returned before the ``CancelledError`` propagates. A write still in flight
     when the cancellation arrives is left alone: its outcome is unknown (#731).
-    Async only: a sync call cannot be cancelled.
+    The cancelled cases are async only: a sync call cannot be cancelled.
     """
 
     @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
     def test_interrupted_while_the_parents_soft_limit_is_debited(self, sync_limiter, warm):
         """The same window, ended by something raised inside the write itself
-        rather than by a cancellation of the caller. The sync twin runs the
-        pair on workers, which must list what they landed all the same."""
+        rather than by a cancellation of the caller, so the sync twin has it
+        too (on workers: ``test_cascade_ledger_workers.py``)."""
         _a_cascade(sync_limiter, warm=warm, soft="org")
         repo = sync_limiter._repository
         before = _consumed_by_limit(sync_limiter)

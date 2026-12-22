@@ -33,20 +33,30 @@ async with limiter.acquire(
       landed are returned, and the cancellation propagates unchanged. The
       refund is best effort. A write still in flight when the cancellation
       arrives may land afterwards and is not returned, since its outcome is
-      unknown; the tokens come back as the bucket refills.
+      unknown; the tokens come back as the bucket refills, or at a quota's
+      next reset.
     - **Inside the block**: the consumption stays, including every
       `lease.consume()` call that was admitted. Nothing is written at the exit,
       so an `adjust()` or `release()` made in the block before the
       cancellation is not applied. The lease is closed: `consume()`,
-      `adjust()` and `release()` on it raise `LeaseExpiredError`. Work
+      `adjust()` and `release()` on it raise `LeaseExpiredError` (the
+      [no-op lease](unavailability.md#no-op-lease-behavior) handed out under
+      `on_unavailable=ALLOW` during an outage stays the no-op it is). Work
       cancelled midway, such as a model call, has probably used its tokens
       upstream already, and returning them would undercount real usage.
+      Closing an async generator that is suspended inside the block ends the
+      block the same way.
 
-    Where a timeout sits decides which of the two it is. Around the work
-    inside the block (`async with asyncio.timeout(5):` or
-    `asyncio.wait_for(...)` within it), the block ends on `TimeoutError`, an
-    `Exception`, and the lease is rolled back. Around the `acquire()` itself,
-    the block ends on the cancellation and the consumption stays.
+    With asyncio, where a timeout sits decides whether the lease is rolled
+    back or keeps its consumption. Around the work inside the block
+    (`async with asyncio.timeout(5):` or `asyncio.wait_for(...)` within it),
+    the block ends on `TimeoutError`, an `Exception`, and the lease is rolled
+    back. Around the `acquire()` itself, a timeout that fires once the block
+    has started ends it on the cancellation, and the consumption stays.
+    A plain gevent `Timeout` is not an `Exception`, so once the block has
+    started the consumption stays wherever the timeout sits; one given an
+    `Exception` class to raise (`gevent.Timeout(5, MyError)`) rolls the lease
+    back like any other exception.
 
 Limits are resolved automatically from stored config (Entity > Resource > System). See [Configuration Hierarchy](config-hierarchy.md) for details.
 

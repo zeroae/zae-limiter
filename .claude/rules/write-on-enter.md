@@ -16,6 +16,9 @@ try:
 except Exception:
     await lease._rollback()  # WRITE: compensating deltas via write_each()
     raise
+except BaseException:
+    lease._close_keeping_consumption()  # no write: a cancelled block keeps its consumption (#869)
+    raise
 ```
 
 ## Prohibited Pattern
