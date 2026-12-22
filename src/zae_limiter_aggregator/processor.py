@@ -7,7 +7,7 @@ import time as time_module
 import traceback
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import boto3
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
@@ -1769,6 +1769,9 @@ def raise_bucket_shards(
         }
 
     images: dict[int, dict[str, Any] | None] = {}
+    # The shards this raise marked, or may have: a write that fails with no
+    # clear answer (a lost reply, a 5xx) may have landed all the same.
+    marked: list[int] = []
     busy = False
     failed: Exception | None = None
     seen = current_count
@@ -1781,29 +1784,45 @@ def raise_bucket_shards(
                 ReturnValuesOnConditionCheckFailure="ALL_OLD",
                 **marker,
             )
+            marked.append(shard)
+            image = response.get("Attributes") or {}
+            seen = max(seen, shard_raise.stored_count(image))
+            images[shard] = image
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                marked.append(shard)
                 failed = e
                 break
+            held = cast(dict[str, Any] | None, e.response.get("Item"))
+            if not held:
+                images[shard] = None  # no item at this slot
+                continue
+            ours = held.get(BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
+            if ours and int(e.response.get("ResponseMetadata", {}).get("RetryAttempts", 0)) > 0:
+                # The SDK sent this write twice and the first landed: the
+                # marker it fails on is this raise's own, and the image is the
+                # shard as it stands under it (as `Repository.raise_shards`).
+                marked.append(shard)
+                seen = max(seen, shard_raise.stored_count(held))
+                images[shard] = held
+                continue
             images[shard] = None
-            if e.response.get("Item"):
-                busy = True  # another raise's live marker
-                break
-            continue
+            busy = True  # another raise's live marker
+            break
         except Exception as e:
-            # No reply at all (a connection error). Kept, not raised: raised
-            # here it would leave the markers the earlier shards took set.
+            # No reply at all (a connection error), or a count that cannot be
+            # read. Kept, not raised: raised here it would leave the markers
+            # the earlier shards took set.
+            if shard not in marked:
+                marked.append(shard)
             failed = e
             break
-        image = response.get("Attributes") or {}
-        images[shard] = image
-        seen = max(seen, shard_raise.stored_count(image))
 
     def release() -> None:
+        # Conditioned on this raise's own deadline, so a shard it never
+        # marked, or one another raise holds, is left as it is.
         undo = shard_raise.release_write(deadline_ms)
-        for shard, image in images.items():
-            if image is None:
-                continue
+        for shard in marked:
             try:
                 client.update_item(TableName=table_name, Key=key(shard), **undo)
             except Exception:

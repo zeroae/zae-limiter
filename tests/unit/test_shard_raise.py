@@ -3458,6 +3458,77 @@ class TestTheAggregatorRaiseSaysWhyItFailed:
         assert [record["level"] for record in records] == ["ERROR"]
         assert not any(_names_the_entity(record) for record in records)
 
+    async def test_a_marker_that_landed_before_its_reply_was_lost_is_removed(
+        self, two_shards, clock, capsys
+    ) -> None:
+        """The shard whose write failed was never released: it answered 429s for 2 s."""
+        from unittest.mock import MagicMock
+
+        from botocore.exceptions import EndpointConnectionError
+
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = two_shards
+        real = TestTheAggregatorRaise._client()
+        mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+
+        def update_item(**kwargs):
+            reply = real.update_item(**kwargs)
+            if kwargs.get("UpdateExpression") == mark and kwargs["Key"]["PK"]["S"].endswith("#1"):
+                raise EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+            return reply
+
+        client = MagicMock(wraps=real)
+        client.update_item.side_effect = update_item
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 2, clock.now
+        )
+        assert raised == 2
+        await _assert_left_at_two_shards(repo)
+        assert [record["level"] for record in _aggregator_logs(capsys)] == ["ERROR"]
+
+    async def test_the_marker_its_own_resent_write_left_is_this_raises(
+        self, two_shards, clock, capsys
+    ) -> None:
+        """The SDK re-sends a write whose reply was lost: the second send fails on the first's.
+
+        Read as another raise's marker, the raise gave up and left its own
+        marker on that shard until the deadline.
+        """
+        from unittest.mock import MagicMock
+
+        from botocore.exceptions import ClientError
+
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = two_shards
+        real = TestTheAggregatorRaise._client()
+        mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+
+        def update_item(**kwargs):
+            reply = real.update_item(**kwargs)
+            if kwargs.get("UpdateExpression") == mark and kwargs["Key"]["PK"]["S"].endswith("#1"):
+                try:
+                    real.update_item(**kwargs)  # the SDK's second send
+                except ClientError as refused:
+                    refused.response["ResponseMetadata"]["RetryAttempts"] = 1
+                    raise
+            return reply
+
+        client = MagicMock(wraps=real)
+        client.update_item.side_effect = update_item
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 2, clock.now
+        )
+        assert raised == 4
+        for shard in range(4):
+            item = await _item(repo, "e1", shard)
+            assert schema.BUCKET_FIELD_RAISE not in item
+            assert item["shard_count"] == {"N": "4"}
+        assert [r["level"] for r in _aggregator_logs(capsys) if r["level"] != "DEBUG"] == []
+
     async def test_another_raises_live_marker_is_no_failure(self, limiter, clock, capsys) -> None:
         """A shard another raise holds is a lost race with nothing to report."""
         from zae_limiter_aggregator.processor import raise_bucket_shards
