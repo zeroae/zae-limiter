@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797913669280,
+  "lastUpdate": 1797928600223,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -42437,6 +42437,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0065016793257063965",
             "extra": "mean: 1.0885254882000026 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "228aefd5ff7ca35487524b6c8064813378fd33da",
+          "message": "🐛 fix(limiter): let the slow path decide when a shard raise fails (#899)\n\nCloses #868\nCloses #885\nCloses #886\nCloses #887\n\n## Summary\n\nWhen a hot shard could not be split (a shard raise, or a quota-only\nbucket's doubling, failed for a reason that does not heal), the error\nreached `acquire()` as an outage: `on_unavailable=allow` admitted every\nsuch request with no limit for as long as the failure lasted, and\n`block` refused a bucket that still worked. A failed split is now logged\nas an error and the request is decided on the shard it already has. An\nIAM denial and a fill-instant overflow are still refused under every\nmode.\n\n```diff\n _shard_after_wcu_exhaustion          (own shard, and a cascade parent's)\n   raise_shards / bump_shard_count\n-    error -> acquire(): ALLOW admits unlimited, BLOCK refuses\n+    IAM denial (#751), overflow (#824) -> propagate, refused under every mode\n+    anything else -> log \"shard split for resource=… failed (<codes>)\"\n+                     slow path decides on the shard it has\n```\n\nThe log line carries the resource and DynamoDB's error codes: never the\nentity id, the error's message or a traceback.\n\n## Evidence\n\n\n`tests/unit/test_shard_raise.py::TestARaiseThatFailsForGoodStillLimits::test_a_cascading_child_is_still_held_to_its_parent`,\n`on_unavailable=allow`, parent's raise cancelled with a\n`ValidationError`, parent at its limit:\n\n- **Before:** the request is admitted on a degraded lease, nothing\ndebited.\n**After:** `RateLimitExceeded` (not contended), child refunded, parent\nat 0, one error line naming the resource.\n\nDenial and overflow are pinned by\n`TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses`, the doubling by\n`TestADoublingThatFailsForGoodStillLimits`, the override by\n`TestAnOverrideReachesTheCascadeParent`.\n\nUnit suite 8659 passed, gevent set 45 passed, ruff, mypy and the sync\ncheck clean, patch coverage 100% (pre-push hook). Integration, e2e and\nAWS suites were not run locally; CI runs the first two.\n\n## Ticket checklist (#868)\n\n- [x] Decision recorded: option 1 (owner, on the issue)\n- [x] Under `allow`, a raise that fails with a `ValidationError`\ncancellation does not admit a request the bucket would reject\n- [x] The failure is logged above debug level without the entity id\n\n## Council review\n\nFive rounds, three reviewers each (score out of 10):\n\n| Round | Opus | GPT | Gemini |\n|-------|------|-----|--------|\n| 1 | 8.5 | 7 | 9 |\n| 2 | 8 | 6.5 | 8 |\n| 3 | 9 | 7 | 8.5 |\n| 4 | 9.5 | 7.5 | 9.5 |\n| 5 | 9.5 | 8 | 9.5 |\n\nRound 5 was the last allowed. Two reviewers would open as is; GPT would\nnot, over which wrapped denial a raise still recognises. That is left\ndeliberately narrow: a reply is classified by its own code plus what it\nwas raised `from`, never by an implicit context, which can be an error\nthe caller of `acquire()` was already handling. The docs now say so and\nthe open cases are recorded on #891.\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #868 A shard raise that fails for good admits without a limit\nunder on_unavailable=allow\n\n## Also built\n\n- A throttled doubling keeps the count and logs a warning, as a\nthrottled raise does, so it never reaches the new catch (serves #885).\n- The error line lists DynamoDB's codes only (`limiter._failure_codes`),\nso a message or traceback cannot carry an entity id (serves #868).\n\n## Also fixed\n\n- #885: a quota-only bucket's doubling that failed for good had the same\nunlimited admission as the raise.\n- #886: a cascading child's `acquire(limits=...)` override was dropped\non the parent-only slow path; such a request now takes the full slow\npath, on the redo of a lost commit too.\n- #887: an IAM denial or overflow could be lost behind another marker\nwrite's error, a failed marker removal, or an error chained by\n`__context__`.\n- Refs #890: the refund of such an override's child left a soft-stamped\nlimit's debit (a second charge), and a refund could return a soft debit\nthat never landed. The refund now returns exactly the soft debits known\nto have landed. The other fast-path refunds are still open on #890.\n- Refs #889: a marker write that gets no reply is raised once the other\nshards' markers are removed. The transaction and planner cases are still\nopen on #889.\n\n## New issues\n\nNone is under a spec.\n\n- #888 A doubling whose shard-0 write landed but answered an error\nleaves its siblings on the old count\n- #889 `raise_shards` leaves its markers set when planning or a\nnon-`ClientError` fails\n- #890 A fast-path refund leaves a soft-stamped limit's debit when a\n`limits=` override declares it hard\n- #891 `acquire()` inside an `except` block handling an unrelated\n`AccessDeniedException` raises `PermissionDenied` for a different\nfailure\n- #892 Flaky: tests that mark a shard hot with `mark_wcu_hot` fail when\nthe runner stalls\n- #893 Warning logs on the acquire path pass `exc_info=True`, which can\nwrite an entity id to the log\n- #894 A refund of a fast-path quota debit beside a soft dripping limit\nlands in the next quota period\n\nNotes were also left on #864, #870 and #882.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-22T03:29:27-05:00",
+          "tree_id": "75774692149bc0b4370656d2bbcad2492536eb48",
+          "url": "https://github.com/zeroae/zae-limiter/commit/228aefd5ff7ca35487524b6c8064813378fd33da"
+        },
+        "date": 1797928599002,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 26.805798610105608,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009273820212301413",
+            "extra": "mean: 37.30536122221729 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 19.286442750937628,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007670715585037572",
+            "extra": "mean: 51.849893363636696 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 27.064092938468345,
+            "unit": "iter/sec",
+            "range": "stddev: 0.07156878803593994",
+            "extra": "mean: 36.94932626316179 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 43.67367302294116,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0033936988879802905",
+            "extra": "mean: 22.89708949999956 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 26.766280518090085,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012037137816150864",
+            "extra": "mean: 37.36043935294433 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 98.220196912862,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0017477873007918625",
+            "extra": "mean: 10.181205408162334 msec\nrounds: 49"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 31.482217985997547,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005444692301562408",
+            "extra": "mean: 31.763962769229707 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 33.190871150777085,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004247082656927183",
+            "extra": "mean: 30.128766294119618 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 32.650975686381805,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005743171347211355",
+            "extra": "mean: 30.626956131576915 msec\nrounds: 38"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 26.20059735231162,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0071844678003728625",
+            "extra": "mean: 38.16706873333071 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 34.05630753145388,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007886606961253501",
+            "extra": "mean: 29.363136302325653 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 30.72843159262262,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002870560173582796",
+            "extra": "mean: 32.54315134782483 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 40.76348361733092,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004042175860502441",
+            "extra": "mean: 24.531760076924385 msec\nrounds: 39"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.928358848523275,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008721424079045683",
+            "extra": "mean: 518.5756794000213 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9198523936385354,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014657363506713924",
+            "extra": "mean: 520.873377199996 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.958092310545822,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003006678946489683",
+            "extra": "mean: 1.0437407637999967 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9333960858010788,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011720264692272645",
+            "extra": "mean: 1.07135653900001 sec\nrounds: 5"
           }
         ]
       }
