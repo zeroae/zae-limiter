@@ -3,7 +3,7 @@ name: issue
 description: Use when user says "/issue", "create issue", "file issue", "report bug", "request feature", "update issue", "check off", "verify issue", "view issue", or needs to manage GitHub issues.
 allowed-tools: Bash(gh:*), AskUserQuestion, Grep, Read, Edit, Write, TodoWrite
 user-invocable: true
-argument-hint: view <number> | comment <number> | verify <number> [--all] [--dry-run] | ralph-loop <number> [--max-iterations <n>] | scan [--milestone <name>] [--fix]
+argument-hint: view <number> | comment <number> | verify <number> [--all] [--dry-run] | scan [--milestone <name>] [--fix]
 context: fork
 ---
 
@@ -21,7 +21,6 @@ Create, update, and manage GitHub issues following ZeroAE conventions. Infer as 
 | **Comment** | `/issue comment <number>`, "comment on #123", "post findings on #123" | Post a new comment (never touches the body) |
 | **Progress** | "check off", "mark complete", "done with", "finished" | Check checkboxes based on work done |
 | **Verify** | `/issue verify <number> [--all] [--dry-run]` | Validate unchecked criteria, prompt to check off |
-| **Ralph Loop** | `/issue ralph-loop <number> [--max-iterations <n>]` | Iteratively work until all criteria pass |
 | **Scan** | `/issue scan [--milestone <name>] [--fix]` | Flag subjective acceptance criteria |
 
 ## Mode Detection
@@ -33,7 +32,6 @@ When this skill is invoked, arguments follow the skill name (e.g., `/issue view 
 | Arguments | Mode | Instructions |
 |-----------|------|--------------|
 | `view <number>` | View | Read `view.md` |
-| `ralph-loop <number>` | Ralph Loop | Read `ralph-loop.md` |
 | `scan [--milestone <name>]` | Scan | Read `scan.md` |
 | `verify <number>` | Verify | Read `verify.md` |
 | `comment <number>` | Comment | Read `comment.md` |
@@ -68,7 +66,6 @@ See [conventions.md](conventions.md) for full gitmoji-to-type mapping.
 - [comment.md](comment.md) - Comment mode (post a comment; never edits the body)
 - [progress.md](progress.md) - Progress tracking mode
 - [verify.md](verify.md) - Acceptance criteria verification mode
-- [ralph-loop.md](ralph-loop.md) - Ralph Loop mode (iterative issue resolution)
 - [scan.md](scan.md) - Scan mode (flag subjective acceptance criteria)
 - [templates.md](templates.md) - Issue body templates for each type
 - [conventions.md](conventions.md) - Label taxonomy, title formatting, milestone rules
