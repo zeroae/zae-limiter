@@ -9432,7 +9432,9 @@ class SyncRepository:
 
         A sibling N>0 of another bucket generation than shard 0's is left out
         of the plan (ADR-157, #858): it neither covers a slot nor donates.
-        Shard 0's image, when read, teaches the generation first.
+        Shard 0's image, when read, teaches the generation first; when it
+        disagrees with the one this process knew, shard 0 is read again,
+        strongly consistent (+1 RCU, only then).
 
         Returns:
             ``(count, {quota_name: QuotaGrant}, debits)``. Grants and debits
@@ -9444,18 +9446,21 @@ class SyncRepository:
         if not quotas or shard_count <= 1:
             return (shard_count, {}, [])
         stored: dict[int, dict[str, Any]] = {}
+        shard_0: dict[str, Any] | None = None
         for item in self._entity_bucket_items(entity_id, resource):
             sibling_id = schema.parse_bucket_pk(item["PK"]["S"])[3]
+            if sibling_id == 0:
+                shard_0 = item
             if sibling_id != shard_id:
                 stored[sibling_id] = item
-        if 0 in stored:
+        generation_key = (self._namespace_id, entity_id, resource)
+        if shard_0 is not None:
             self._learn_shard_count(
-                entity_id,
-                resource,
-                self._stored_shard_count(stored[0]),
-                sgen=_stamped_sgen(stored[0]),
+                entity_id, resource, self._stored_shard_count(shard_0), sgen=_stamped_sgen(shard_0)
             )
-        generation = self._bucket_generations.get((self._namespace_id, entity_id, resource))
+            if self._bucket_generations.get(generation_key) != _stamped_sgen(shard_0):
+                self.refresh_bucket_generation(entity_id, resource)
+        generation = self._bucket_generations.get(generation_key)
         if generation is not None:
             stored = {
                 sid: item

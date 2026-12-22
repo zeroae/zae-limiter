@@ -11294,7 +11294,9 @@ class Repository:
 
         A sibling N>0 of another bucket generation than shard 0's is left out
         of the plan (ADR-157, #858): it neither covers a slot nor donates.
-        Shard 0's image, when read, teaches the generation first.
+        Shard 0's image, when read, teaches the generation first; when it
+        disagrees with the one this process knew, shard 0 is read again,
+        strongly consistent (+1 RCU, only then).
 
         Returns:
             ``(count, {quota_name: QuotaGrant}, debits)``. Grants and debits
@@ -11306,24 +11308,34 @@ class Repository:
         if not quotas or shard_count <= 1:
             return shard_count, {}, []
         stored: dict[int, dict[str, Any]] = {}
+        shard_0: dict[str, Any] | None = None
         for item in await self._entity_bucket_items(entity_id, resource):
             sibling_id = schema.parse_bucket_pk(item["PK"]["S"])[3]
+            if sibling_id == 0:
+                shard_0 = item
             if sibling_id != shard_id:
                 stored[sibling_id] = item
-        # Only a shard of this bucket's generation covers a slot or donates
-        # (ADR-157, #858): an orphan a collapse has not deleted, or an item
-        # that replaced a sibling, holds another bucket's tokens. Shard 0 says
-        # which generation that is, so its image is learned from first, like
-        # any image of shard 0. Shard 0 itself is never dropped: a donor's
-        # debit is pinned on the generation read here.
-        if 0 in stored:
+        # A sibling N>0 of another generation than shard 0's is an orphan, or a
+        # bucket that replaced a sibling: it holds another bucket's tokens
+        # (ADR-157, #858). Shard 0 says which generation that is, so its image,
+        # the recipient's own included, is learned from first like any image
+        # of shard 0. When this process still knows another generation than
+        # the one read (a bucket re-created at a lower one, or an image older
+        # than a collapse), shard 0 is asked, strongly consistent (1 RCU), and
+        # the plan and the commit's sibling check agree on its answer. Shard 0
+        # itself is never dropped: a donor's debit is pinned on the generation
+        # read here.
+        generation_key = (self._namespace_id, entity_id, resource)
+        if shard_0 is not None:
             self._learn_shard_count(
                 entity_id,
                 resource,
-                self._stored_shard_count(stored[0]),
-                sgen=_stamped_sgen(stored[0]),
+                self._stored_shard_count(shard_0),
+                sgen=_stamped_sgen(shard_0),
             )
-        generation = self._bucket_generations.get((self._namespace_id, entity_id, resource))
+            if self._bucket_generations.get(generation_key) != _stamped_sgen(shard_0):
+                await self.refresh_bucket_generation(entity_id, resource)
+        generation = self._bucket_generations.get(generation_key)
         if generation is not None:
             stored = {
                 sid: item

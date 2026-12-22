@@ -1619,9 +1619,10 @@ class SyncLease:
                             raise _contention_rejection(self.entries, now_ms) from retry_exc
                         if _generation_moved(retry_exc, retry_groups, retry_items):
                             raise _contention_rejection(self.entries, now_ms) from retry_exc
-                        if _still_unseeded(retry_unseeded, images, bool(retry_maybe_missing)) and (
-                            not _genuinely_short(retry_groups, images, now_ms)
-                        ):
+                        if (
+                            lost_put
+                            or _still_unseeded(retry_unseeded, images, bool(retry_maybe_missing))
+                        ) and (not _genuinely_short(retry_groups, images, now_ms)):
                             raise SeedNotAppliedError(
                                 _contention_rejection(self.entries, now_ms).statuses
                             ) from retry_exc
@@ -3097,9 +3098,9 @@ def _check_sibling_generations(
     """Settle each existing sibling's generation against shard 0 before a commit (#858).
 
     Only shard 0 says which generation a bucket is in. A sibling (shard N>0)
-    read at another generation than the one this process knows, or read
-    before this process asked shard 0 at all, costs one strongly consistent
-    read of shard 0: shard 0 no longer counting the shard is a lost shard
+    read before this process asked shard 0 at all costs one strongly
+    consistent read of it, and one read at another generation than shard 0's
+    costs one more: shard 0 no longer counting the shard is a lost shard
     guard (the caller re-plans), and one that still disagrees is contention.
     Nothing is written in either case. A repository without
     ``_bucket_generations`` checks nothing.
