@@ -66,9 +66,9 @@ generation a plan was made on is kept with the pass. Its commit is planned again
 the client no longer knows that generation (another task learned a newer one), when shard 0
 was read at another, or when the commit's own read of shard 0 moves it. Every bucket of the
 commit is settled before that is decided, so one new plan serves an entity whose resources
-were all replaced together. The one sibling a generation is learned from is the highest one found when shard 0 does not exist (the check before shard 0
-is created beside others): there is no shard 0 to ask, and the shard about to be created
-must join the siblings' generation. An item with no `sgen`, written before v0.19.0, counts as
+were all replaced together. The one sibling a generation is learned from is the highest one
+found when shard 0 does not exist (the check before shard 0 is created beside others): there
+is no shard 0 to ask, and the shard about to be created must join the siblings' generation. An item with no `sgen`, written before v0.19.0, counts as
 generation 0.
 
 ## Consequences
@@ -125,6 +125,14 @@ generation 0.
   client that knows no generation and lists no shard 0 can still seed from such a plan: the
   exposure any eventually consistent sibling read already had. So can any plan whose index
   query did not list a donor at all.
+- Three interleavings inside one process are left open. A plan's settled read answered after
+  another task learned a newer generation is still planned from, and can grant a fresh share
+  beside a live donor (#880). The commit's check compares each bucket's plan generation
+  before it reads for the next bucket, so in a commit of several buckets a generation learned
+  during that read is missed, with the same result (#881). And a refresh of shard 0 adopts
+  its answer whatever the client learned meanwhile, and can lower the cached count within
+  one generation (#882). Each needs a bucket replaced or collapsed during one round trip of
+  a request that is planning a quota shard on it.
 - Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
   the API/CLI parity rule.
 
