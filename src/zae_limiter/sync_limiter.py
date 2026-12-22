@@ -130,40 +130,46 @@ def _is_custom_config(config_source: str | None) -> bool:
 _ACCESS_DENIED = "AccessDeniedException"
 
 
-def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
-    """The fill-instant overflow in ``error``'s cause chain, if there is one (#824)."""
+def _error_chain(error: BaseException) -> Iterator[BaseException]:
+    """``error`` and every error behind it, each once.
+
+    Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
+    another while a third was being handled keeps that third in
+    ``__context__`` only. Each link once, so a cycle ends.
+    """
     seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        if isinstance(current, FillInstantOverflowError):
-            return current
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
+    pending: list[BaseException] = [error]
+    while pending:
+        link = pending.pop()
+        if id(link) in seen:
+            continue
+        seen.add(id(link))
+        yield link
+        pending.extend(e for e in (link.__cause__, link.__context__) if e is not None)
+
+
+def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
+    for link in _error_chain(error):
+        if isinstance(link, FillInstantOverflowError):
+            return link
     return None
 
 
 def _access_denied_in(exc: BaseException) -> ClientError | None:
     """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
 
-    Walks ``__cause__`` and ``__context__`` (each link once, so a cycle ends),
-    since the denial may arrive wrapped: a ``RateLimiterUnavailable`` raised
-    from it, or an error raised while handling it. DynamoDB reports a denied
+    The denial may arrive wrapped: a ``RateLimiterUnavailable`` raised from
+    it, or an error raised while handling it. DynamoDB reports a denied
     single-item write and a denied item inside ``TransactWriteItems`` the same
     way, as this code, never as ``TransactionCanceledException``.
     """
-    seen: set[int] = set()
-    pending: list[BaseException] = [exc]
-    while pending:
-        link = pending.pop()
-        if id(link) in seen:
-            continue
-        seen.add(id(link))
+    for link in _error_chain(exc):
         if (
             isinstance(link, ClientError)
             and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
         ):
             return link
-        pending.extend(e for e in (link.__cause__, link.__context__) if e is not None)
     return None
 
 
@@ -3126,7 +3132,8 @@ class SyncRateLimiter:
         Among the rest, an IAM denial outranks any other error (review M4):
         returned behind, say, a throttle on another resource, it would reach
         ``on_unavailable=ALLOW`` as an outage and admit the call unlimited,
-        where #751 raises ``PermissionDenied`` under every mode.
+        where #751 raises ``PermissionDenied`` under every mode. A
+        fill-instant overflow likewise (#824, #887).
         """
         for error in errors:
             if isinstance(error, ResourceDisabled):
@@ -3138,8 +3145,15 @@ class SyncRateLimiter:
                 statuses + self._admitted_statuses(admitted),
                 contended=all(error.contended for error in rejections),
             )
-        denied = next((error for error in errors if _access_denied_in(error) is not None), None)
-        return denied if denied is not None else errors[0]
+        refused = next(
+            (
+                error
+                for error in errors
+                if _access_denied_in(error) is not None or _overflow_in(error) is not None
+            ),
+            None,
+        )
+        return refused if refused is not None else errors[0]
 
     def _do_acquire(
         self,

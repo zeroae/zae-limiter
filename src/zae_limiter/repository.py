@@ -233,6 +233,11 @@ def _cancellation_reasons(error: ClientError) -> set[str]:
     return {code for code in codes if code and code != "None"}
 
 
+def _is_access_denied(error: ClientError) -> bool:
+    """Whether IAM refused the call (#751): on a write or on an item of a transaction."""
+    return error.response.get("Error", {}).get("Code") == "AccessDeniedException"
+
+
 def _is_lost_race(error: ClientError) -> bool:
     """Whether a failed write lost to another writer, and to nothing else.
 
@@ -7792,8 +7797,11 @@ class Repository:
                     await self._update_stamp(
                         client, TableName=self.table_name, Key=key(shard), **undo
                     )
-                except ClientError:
-                    pass  # gone already, or lapses at its deadline
+                except Exception:
+                    # Gone already, or lapses at its deadline. Best effort for
+                    # any failure: raised from here it would replace the error
+                    # the raise is giving up on, an IAM denial included (#887).
+                    pass
 
             await asyncio.gather(*[one(shard) for shard in stamped])
 
@@ -7826,8 +7834,12 @@ class Repository:
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)
 
         if failed:
-            # A throttle is kept only when every failed marker write was one.
-            return await give_up(next((e for e in failed if not _is_throttled(e)), failed[0]))
+            # One error stands for them all: an IAM denial first, which
+            # acquire() refuses under every mode (#751, #887), then any that is
+            # not a throttle. A throttle is kept only when every failed marker
+            # write was one.
+            failed.sort(key=lambda e: (not _is_access_denied(e), _is_throttled(e)))
+            return await give_up(failed[0])
         if any(count < 0 for _shard, _image, count in results) or seen > current_count:
             await release(stamped)
             return self._learn_shard_count(entity_id, resource, seen, meta=meta)

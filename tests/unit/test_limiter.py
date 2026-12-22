@@ -17586,3 +17586,20 @@ class TestAmountBounds:
             with pytest.raises(RateLimiterUnavailable, match="exact range"):
                 async with limiter.acquire("e1", "gpt-4", {"rpm": 1}, on_unavailable=mode) as lease:
                     assert not lease.degraded  # never reached
+
+    def test_an_overflow_is_found_beside_an_explicit_cause(self):
+        """An error raised ``from`` another while an overflow was being handled
+        keeps the overflow in ``__context__``. Following ``__cause__`` alone lost
+        it, and ALLOW admitted the request (#887)."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+        from zae_limiter.limiter import _overflow_in
+
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        try:
+            try:
+                raise overflow
+            except FillInstantOverflowError:
+                raise RuntimeError("cleanup failed") from ValueError("unrelated")
+        except RuntimeError as wrapped:
+            assert _overflow_in(wrapped) is overflow
+        assert _overflow_in(RuntimeError("no overflow anywhere")) is None

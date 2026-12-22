@@ -596,6 +596,17 @@ class TestCombinedError:
         assert limiter._combined_error([throttled, denied], []) is denied
         assert limiter._combined_error([throttled], []) is throttled
 
+    def test_an_overflow_outranks_another_error(self, repo):
+        """A fill-instant overflow on one resource behind another's backend error
+        reached ALLOW as an outage and the call was admitted unlimited, where
+        #824 refuses it under every mode (#887)."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        broken = ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        limiter = SyncRateLimiter(repository=repo)
+        assert limiter._combined_error([broken, overflow], []) is overflow
+
 
 class TestValidation:
     @pytest.fixture
