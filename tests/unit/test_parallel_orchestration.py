@@ -55,3 +55,77 @@ class TestRunParallel:
 
     def test_the_pool_is_created_once(self):
         assert _parallel._orchestration_pool() is _parallel._orchestration_pool()
+
+
+def _fail_while_handling(inner: Exception):
+    """A call that raises a wrapper, with no ``from``, while it handles ``inner``."""
+
+    def fail() -> None:
+        try:
+            raise inner
+        except Exception:
+            raise RuntimeError("a wrapper raised while handling it")
+
+    return fail
+
+
+class TestAPooledErrorKeepsItsContext:
+    """An error raised on a worker reaches the caller as it was raised (#891).
+
+    ``Future.result()`` raises the worker's error again on the caller's
+    thread. Python sets the ``__context__`` of whatever is raised to the
+    error being handled there, so inside an ``except`` block the caller's
+    error replaced the one the worker's error was raised while handling: an
+    IAM denial held only as context was lost, and ``acquire()`` degraded.
+    """
+
+    def test_on_the_orchestration_pool(self):
+        inner = ValueError("what the worker was handling")
+        repo = SimpleNamespace(_parallel_mode="threadpool", _executor_fn=None)
+
+        try:
+            raise KeyError("what the caller is handling")
+        except KeyError:
+            try:
+                run_parallel(repo, [_fail_while_handling(inner), lambda: 1])
+            except RuntimeError as error:
+                assert error.__context__ is inner
+            else:
+                raise AssertionError("the worker's error was not raised")
+
+    def test_on_the_repositorys_own_pool(self):
+        from zae_limiter.sync_repository import SyncRepository
+
+        inner = ValueError("what the worker was handling")
+        repo = SyncRepository(
+            name="test",
+            region="us-east-1",
+            _skip_deprecation_warning=True,
+            parallel_mode="threadpool",
+        )
+        try:
+            try:
+                raise KeyError("what the caller is handling")
+            except KeyError:
+                try:
+                    repo._run_in_executor(_fail_while_handling(inner), lambda: 1)
+                except RuntimeError as error:
+                    assert error.__context__ is inner
+                else:
+                    raise AssertionError("the worker's error was not raised")
+        finally:
+            repo._cleanup_thread_pool()
+
+    def test_an_error_with_no_context_takes_the_callers_as_before(self):
+        repo = SimpleNamespace(_parallel_mode="threadpool", _executor_fn=None)
+
+        def fail() -> None:
+            raise RuntimeError("raised while handling nothing")
+
+        try:
+            raise KeyError("what the caller is handling")
+        except KeyError as handled:
+            try:
+                run_parallel(repo, [fail, lambda: 1])
+            except RuntimeError as error:
+                assert error.__context__ is handled
