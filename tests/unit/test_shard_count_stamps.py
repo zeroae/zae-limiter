@@ -55,6 +55,14 @@ async def _counts(repo, shards: int = 2) -> list[int]:
     return [int(row["shard_count"]["N"]) for row in rows if row is not None]
 
 
+async def _put_generation(repo, entity_id: str, shard: int, generation: int) -> None:
+    """Rewrite one shard of ``entity_id`` as carrying ``generation``."""
+    row = await _item(repo, entity_id, shard)
+    row["sgen"] = {"N": str(generation)}
+    client = await repo._get_client()
+    await client.put_item(TableName=repo.table_name, Item=row)
+
+
 def _generation(row: dict) -> int:
     return int(row["sgen"]["N"])
 
@@ -238,10 +246,7 @@ async def test_a_real_rejection_outranks_a_parent_shard_of_another_generation(
     await _spend_on(limiter, "parent", 1, rpm=1)
     async with limiter.acquire("child", RESOURCE, {"rpm": 5}):
         pass
-    row = await _item(repo, "parent", 1)
-    row["sgen"] = {"N": str(other)}
-    client = await repo._get_client()
-    await client.put_item(TableName=repo.table_name, Item=row)
+    await _put_generation(repo, "parent", 1, other)
     limiter._speculative_writes = False
     drawn = repo.select_shard
 
@@ -279,10 +284,7 @@ async def test_a_rejection_quotes_no_balance_of_a_stray_parent_shard(limiter, cl
     with pinned_shard(0):
         async with limiter.acquire("child", RESOURCE, {"rpm": 5}):
             pass
-    row = await _item(repo, "parent", 1)
-    row["sgen"] = {"N": str(other)}
-    client = await repo._get_client()
-    await client.put_item(TableName=repo.table_name, Item=row)
+    await _put_generation(repo, "parent", 1, other)
     limiter._speculative_writes = False
     drawn = repo.select_shard
 
@@ -300,6 +302,64 @@ async def test_a_rejection_quotes_no_balance_of_a_stray_parent_shard(limiter, cl
     if quoted == {"child"}:
         assert exc.value.primary_violation.entity_id == "child"
         assert exc.value.retry_after_seconds < 60
+
+
+async def test_a_rejection_keeps_a_parent_shard_only_the_cache_was_behind_on(limiter, clock):
+    """Child and parent are both short, on shards of their own buckets, and this
+    process still knows the parent's earlier generation. Asking shard 0 shows
+    the shard is the bucket's: its rejection stands with the child's. Read as
+    a stray, it was left out, and the 429 quoted 12 s where 173 s was right."""
+    repo = limiter._repository
+    await limiter.create_entity("parent")
+    await limiter.create_entity("child", parent_id="parent", cascade=True)
+    await repo.set_limits("parent", [PER_DAY], resource=RESOURCE)
+    await repo.set_limits("child", [Limit.per_minute("rpm", 5)], resource=RESOURCE)
+    await _spend_on(limiter, "parent", 0, rpm=1)
+    assert await repo.raise_shards("parent", RESOURCE, 1) == 2
+    await _spend_on(limiter, "parent", 1, rpm=499)
+    with pinned_shard(0):
+        async with limiter.acquire("child", RESOURCE, {"rpm": 5}):
+            pass
+    repo._adopt_bucket_generation("parent", RESOURCE, 2, T0 - 1)
+    limiter._speculative_writes = False
+
+    with pinned_shard(1):
+        with pytest.raises(RateLimitExceeded) as exc:
+            async with limiter.acquire("child", RESOURCE, {"rpm": 1}):
+                pass
+    assert not exc.value.contended
+    assert {status.entity_id for status in exc.value.violations} == {"child", "parent"}
+    assert exc.value.primary_violation.entity_id == "parent"
+    assert exc.value.retry_after_seconds > 60
+    assert repo._cached_bucket("parent", RESOURCE) == (T0, 2)
+
+
+async def test_a_contended_rejection_quotes_no_balance_of_a_stray_parent_shard(limiter, clock):
+    """The child's slot was granted nothing because its moves kept conflicting,
+    and the parent is short on a shard that is not its bucket's: the contended
+    429 is the child's alone. Built from every entry of the pass, it put the
+    stray shard's balance back."""
+    repo = limiter._repository
+    await limiter.create_entity("parent")
+    await limiter.create_entity("child", parent_id="parent", cascade=True)
+    await repo.set_limits("parent", [PER_DAY], resource=RESOURCE)
+    await repo.set_limits("child", [Limit.quota("rpm", 1000, cron="0 0 * * *")], resource=RESOURCE)
+    await _spend_on(limiter, "parent", 0, rpm=1)
+    assert await repo.raise_shards("parent", RESOURCE, 1) == 2
+    await _spend_on(limiter, "parent", 1, rpm=499)
+    with pinned_shard(0):
+        async with limiter.acquire("child", RESOURCE, {"rpm": 1}):
+            pass
+    assert await repo.bump_shard_count("child", RESOURCE, 1) == 2
+    await _put_generation(repo, "parent", 1, T0 + 1)
+
+    with pinned_shard(1):
+        with pytest.raises(RateLimitExceeded) as exc:
+            await limiter._do_acquire(
+                "child", RESOURCE, None, {"rpm": 1}, disable_moves=True, moves_contended=True
+            )
+    assert exc.value.contended
+    assert {status.entity_id for status in exc.value.statuses} == {"child"}
 
 
 @pytest.mark.parametrize("other", [T0, T0 + 1], ids=["its-own", "another"])

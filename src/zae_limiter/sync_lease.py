@@ -3353,7 +3353,9 @@ def settle_rejected_siblings(
     nothing about the answer. And one bucket that is short on a shard of its
     own generation settles it: a real "no" outranks a shard that is not this
     bucket's (#724), so a child out of its own allowance is not told to retry
-    in 0.1 s for as long as its parent has a stray shard.
+    in 0.1 s for as long as its parent has a stray shard. A shard the check
+    refused only because this process knew an earlier generation of its
+    bucket is the bucket's own once shard 0 has answered, and short for real.
 
     Returns:
         The entities whose rejection was read off a shard that is not their
@@ -3372,6 +3374,9 @@ def settle_rejected_siblings(
         try:
             _check_sibling_generations(repo, [group], entries, now_ms)
         except RateLimitExceeded as exc:
+            if _is_bucket_shard(repo, *group):
+                real.add(group[0][0])
+                continue
             stray.add(group[0][0])
             if lost is None or isinstance(exc, ShardGuardLostError):
                 lost = exc
@@ -3380,6 +3385,25 @@ def settle_rejected_siblings(
     if lost is not None and (not real):
         raise lost
     return stray - real
+
+
+def _is_bucket_shard(
+    repo: "SyncRepositoryProtocol", key: tuple[str, str, int], group: list[LeaseEntry]
+) -> bool:
+    """Whether a shard the check refused is one of the bucket this process now knows.
+
+    Asked after :func:`_check_sibling_generations` read shard 0: the shard
+    carries the generation now cached, sits below the count now cached, and
+    no quota plan on it was made on another generation.
+    """
+    entity_id, resource, shard_id = key
+    known = known_generation(repo, entity_id, resource)
+    if known is None or _group_generation(group) != known:
+        return False
+    if any(e._plan_generation not in (None, known) for e in group):
+        return False
+    backend: Any = repo
+    return shard_id < int(backend._cached_shard_count(entity_id, resource))
 
 
 def read_off_another_generation(repo: "SyncRepositoryProtocol", entry: LeaseEntry) -> bool:

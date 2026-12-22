@@ -3500,6 +3500,7 @@ class SyncRateLimiter:
                 anchor=not violations,
             )
         if violations:
+            stray: set[str] = set()
             try:
                 stray = settle_rejected_siblings(
                     self._repository, entries, {v.entity_id for v in violations}, now_ms
@@ -3522,7 +3523,9 @@ class SyncRateLimiter:
             else:
                 self._fix_rejected_stamps(entries, now_ms)
             if moves_contended and all((v.entity_id, v.limit_name) in zeroed for v in violations):
-                raise _contention_rejection(entries, now_ms, consume)
+                raise _contention_rejection(
+                    [e for e in entries if e.entity_id not in stray], now_ms, consume
+                )
             raise RateLimitExceeded(statuses)
         return SyncLease(
             repository=self._repository,

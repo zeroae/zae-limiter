@@ -4536,6 +4536,7 @@ class RateLimiter:
                 anchor=not violations,
             )
         if violations:
+            stray: set[str] = set()
             try:
                 # A short sibling of another generation than shard 0's quotes
                 # a balance that is not this bucket's (#863): contended, or
@@ -4570,8 +4571,11 @@ class RateLimiter:
                 await self._fix_rejected_stamps(entries, now_ms)
             if moves_contended and all((v.entity_id, v.limit_name) in zeroed for v in violations):
                 # Short only because a busy donor's move was given up (#724):
-                # nothing is debited, and the quota is not spent.
-                raise _contention_rejection(entries, now_ms, consume)
+                # nothing is debited, and the quota is not spent. Nothing of
+                # a shard that is not its bucket's is quoted here either.
+                raise _contention_rejection(
+                    [e for e in entries if e.entity_id not in stray], now_ms, consume
+                )
             raise RateLimitExceeded(statuses)
 
         return Lease(
