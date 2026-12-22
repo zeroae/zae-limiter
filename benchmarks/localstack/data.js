@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797962268963,
+  "lastUpdate": 1797964646078,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -43009,6 +43009,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.06792865636262153",
             "extra": "mean: 1.134108362799998 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3fbe65e3caca59b1880548c873f99c84271f710f",
+          "message": "🐛 fix(limiter): refund what an acquire that failed or was cancelled had debited (#936)\n\nFixes #870\nFixes #869\nFixes #862\n\n## Summary\n\nThree ways a request that was never admitted, or a lease that was rolled\nback, kept its tokens until refill:\n\n- **#870** One write of a cascade's fast path raised after the other had\nlanded. The landed debit is now refunded, and when both raise, an access\ndenial or an overflow is the error raised, so ALLOW no longer admits\nbehind a 5xx.\n- **#869** An acquire cancelled before its lease was yielded kept what\nit had debited. It now refunds every debit known to have landed and\nre-raises the cancellation unchanged. A cancellation inside the block\nkeeps its consumption (owner decision on the ticket, relayed to this\nthread by the coordinating agent and confirmed on the issue); the lease\nis closed, and the rule is in the guide and `CLAUDE.md`.\n- **#862** A lease whose acquire seeded every user limit on the bucket,\nor whose create lost its `Put` race, dropped every rollback, `release()`\nand negative `adjust()` without a word. It is now refunded.\n\nA write whose own outcome is unknown is still never refunded (#731).\n\n```diff\n acquire()\n   fast path: child write + parent write\n-    one raises            -> the other's debit stays\n+    one raises            -> the one that landed is refunded\n-    cancelled             -> debits stay\n+    cancelled             -> debits known to have landed are refunded\n   yield lease\n-    block cancelled       -> consumption kept, lease left open\n+    block cancelled       -> consumption kept, lease closed\n```\n\n## Evidence\n\n- **Before:** parent's write raises on a warm cascade: `user` counts 42\nwhere 2 were (#870); cancelled after the child's write: 7 where 2 were\n(#869); rollback after seeding every limit: 600 held where 1000 was\nright (#862).\n  **After:** each counter is back at its value before the acquire.\n- Full unit suite 8885 passed (the pre-push hook's run, with 100% patch\ncoverage); gevent 45 passed; `tests/benchmark/test_capacity.py` 58\npassed (a warm acquire and a rollback are still 0 RCU + 1 WCU each);\n`tests/unit/test_ambiguous_writes.py` passes.\n- The pre-push run failed five times on wall-clock tests of the #892\nkind while other worktrees were running the suite on the same machine:\nfour times on one to three `drain_wcu` / `mark_wcu_hot` tests, once on\n`test_cache_miss_cascade_parent_disabled_compensates_child_and_raises`,\nwhich also fails on `main` with a pause added. The pushed head passed\nwhole on a quieter machine.\n- Not run: LocalStack integration/e2e and AWS e2e locally; CI runs the\nfirst two.\n\n## Ticket\n\n**#870**\n- [x] Warm path: the parent's write raises and the child's lands; the\nchild is refunded\n- [x] Warm path: the child's write raises and the parent's lands; the\nparent is refunded\n- [x] Cold-cache path: the parent's write raises; the child is refunded\n- [x] One write raises an ordinary error and the other a denial, under\nALLOW: `PermissionDenied`, no lease\n- [x] The write whose own outcome is unknown gets no refund\n- [x] Sync twins regenerated and passing\n- [x] A denied parent write, warm and cold: `PermissionDenied` and the\nchild refunded (the comment's criterion)\n\n**#869**\n- [x] A decision between the options is recorded on the issue (option 2)\n- [x] Cancelled after the child's fast-path write landed, before the\nlease is yielded: child and parent refunded\n- [x] `CancelledError` propagates unchanged\n- [x] The refund is best effort: its own error never replaces the\ncancellation\n- [x] The lease body's behaviour is stated in\n`docs/guide/basic-usage.md` and `CLAUDE.md`\n- [x] A test per window: warm pair, cold parent write, the parent's\nraise or doubling, the parent-only acquire\n- [x] A test pins the lease body's behaviour\n(`TestACancellationInsideTheLeaseBody`)\n\n**#862**\n- [x] Rollback, `release()` and negative `adjust()` after a seed of\nevery limit, for a rate limit and a calendar quota\n- [x] A replaced bucket (another `sgen`) is left unchanged by the refund\n- [x] `test_quota_conservation_fuzz.py` and `test_admission_bound.py`\npass\n- [x] A warm acquire and an ordinary rollback are still 0 RCU + 1 WCU\neach\n- [x] The related case: a quota create that loses its `Put` race is\nrefunded, alone and in a multi-resource commit\n\n## Council review\n\n| Round | Reviewed | Claude Opus | Gemini Neon | GPT Sol |\n|---|---|---|---|---|\n| 1 | `2eb924c5..a34cfb20` | 8.5 | 7 | no score (provider filter refused\nthe task, twice) |\n| 2 | `a34cfb20..a4f0aa17` | 8 | 7 | 6 |\n| 3 | `a4f0aa17..3db3ebd9` | 9 | 9.5 | 8 |\n| 4 | `3db3ebd9..62496487` | 9 | 10 | 8 |\n\nRounds 3 and 4 found no bug in the lines under review. A test added\nafter round 4 for the patch-coverage gate (`cf8375ca`, one hand-built\ncase for `_written_image`) was not reviewed. Round 4 left two wording\npoints in the guide (gevent's `Timeout`, the spelling of the ALLOW mode)\nand one in a commit message; they are fixed on the head and were not\nreviewed again, and the two round-4 commits were rewritten for it (now\n`032acfd3`, `e67e7c34`).\n\nDeclined, with the reason: a second cancellation arriving during a\nrefund replaces the first (it is still a cancellation); rewriting the\nearlier commits for subject length (their SHAs are cited on the issues);\nmoving the worker tests' helpers into `tests/fixtures/` (importing from\nsibling test modules is common here); a closing footer on the\nlease-close commit (it has no issue of its own).\n\n## Also built\n\n- **#869, widened:** a cancellation while a soft limit's debit is in\nflight (child, cascade parent warm and cold, a probed shard) refunds the\nwrite that admitted the request; `_commit_initial()` rolls its own lease\nback when cancelled after its commit landed; the refund of a parent the\nchild's item overruled. The sync twin's threadpool and gevent modes hand\nthe ledger to their workers. All listed on #869.\n- **#862, widened:** a lost create takes the winner's item as its image,\nso its refund lands; #914's raise-following return reads the same `xi`.\nListed on #862.\n\n## Also fixed\n\n- A lease whose block ended on a cancellation stayed open: `consume()`\non a kept reference was admitted and debited, and `adjust()` was queued\nand never written. It is now closed (`3db3ebd9`).\n- In the sync threadpool and gevent modes a cascade's child and parent\nwrites each drew on a write budget of their own instead of the acquire's\none. The pair's workers are now handed it (`032acfd3`). It never\nover-admitted; a contended request there can now get the contended 429\nafter fewer writes, as the async API already did.\n- `_combined_error` duplicated `repository._first_refused`; a stale\n`limiter._overflow_in` reference in `CLAUDE.md`.\n\n## New issues\n\nNone is under a spec.\n\n- #924: a disabled cascade parent is admitted under ALLOW when the\nchild's fast-path write fails\n- #925: replacing every resource or system default limit fails the\nbucket fan-out on an unused `#ttl` name\n- #926: a seed on a sharded item holding only `wcu` is sized at one\nshard\n- #927: the sync parallel modes do not wait for a worker still running\nwhen the caller is interrupted (needs an owner decision)\n- #930: the cold-cache parent write and a probed shard each start a\nwrite budget of their own\n- A comment on #864: the new refund sites inherit it\n\nObserved, not filed: a lost rf-lock can leave a lease's return pin on an\n`xi` the retry never stamped (one extra failed write); a rollback\ncancelled part-way drops the refunds not yet sent (under-admission); a\ncancelled `asyncio.gather` can raise before a sibling that unwinds more\nslowly lists its debit (seen only with an injected delay, recorded in\n`CLAUDE.md`).\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #870, #869, #862\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-22T13:29:36-05:00",
+          "tree_id": "5ae810371b7c9e313b30833db2cdda5ea4629ff5",
+          "url": "https://github.com/zeroae/zae-limiter/commit/3fbe65e3caca59b1880548c873f99c84271f710f"
+        },
+        "date": 1797964644704,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 11.964430779650387,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05313831441202093",
+            "extra": "mean: 83.58107614286529 msec\nrounds: 7"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 8.961707971608215,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1066319982793941",
+            "extra": "mean: 111.58587215384858 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 31.543775205250114,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01447375468466684",
+            "extra": "mean: 31.701975857143474 msec\nrounds: 21"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 30.70395887634986,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017329801540811474",
+            "extra": "mean: 32.569089999995526 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 16.13463911951306,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03641875767733593",
+            "extra": "mean: 61.97845471428057 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 100.42159496105613,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0019060421844255802",
+            "extra": "mean: 9.958017499998917 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 15.93941444322028,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03504702094510074",
+            "extra": "mean: 62.737561882352786 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 19.398371558955297,
+            "unit": "iter/sec",
+            "range": "stddev: 0.024691535706701472",
+            "extra": "mean: 51.55071893332964 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 13.640237268888272,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0848894835903786",
+            "extra": "mean: 73.3125077142814 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 17.625595565567565,
+            "unit": "iter/sec",
+            "range": "stddev: 0.052552947851310004",
+            "extra": "mean: 56.73567150000577 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 17.023178954103923,
+            "unit": "iter/sec",
+            "range": "stddev: 0.09150268296175455",
+            "extra": "mean: 58.74343462499532 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 16.487544562776673,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04456594288309353",
+            "extra": "mean: 60.651845166663776 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 19.10437153576015,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06545997309148596",
+            "extra": "mean: 52.344040636362685 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9213372438356746,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004134107848885302",
+            "extra": "mean: 520.4708351999898 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9313818934465887,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0027193135186814963",
+            "extra": "mean: 517.7639924000118 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9379654869460978,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017887565546715913",
+            "extra": "mean: 1.0661373088000061 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.7742744381863881,
+            "unit": "iter/sec",
+            "range": "stddev: 0.21124906792472686",
+            "extra": "mean: 1.2915317240000035 sec\nrounds: 5"
           }
         ]
       }
