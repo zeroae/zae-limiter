@@ -5749,6 +5749,17 @@ infrastructure limit tracks per-partition write pressure.</p>
 refill across any window (<a href="../adr/153-admission-contract-for-dripping-limits/">ADR-153</a>). A
 raise splits each shard's balance at the new share in the same transaction that creates the
 new shards, so there is no transient above the configured capacity.</p>
+<p><strong>When a split fails:</strong> a hot shard is split by a raise (a bucket holding a dripping limit) or
+by a doubling (a quota-only bucket). One that loses a race or is throttled is tried again at the
+next <code>wcu</code> exhaustion; a throttle is logged as a warning. One that fails for any other reason is
+logged at <code>ERROR</code> by the client, as <code>shard split for resource=&lt;resource&gt; failed (&lt;error codes&gt;);
+the request is decided on the shard it has</code>, and the slow path decides the request on that shard
+(#868): the bucket keeps limiting, but its hot shard is not split while the failure lasts, so
+alert on that message. After a connection failure the raise's markers can stay until they lapse
+(2 s), and a request that meets one gets the short contended 429. The entity id is never logged.
+A split that IAM denies raises <code>PermissionDenied</code> instead, and one whose arithmetic overflows
+raises <code>RateLimiterUnavailable</code>, each under both <code>on_unavailable</code> modes
+(<a href="../guide/unavailability/#allow-never-covers-permission-errors">ALLOW never covers permission errors</a>).</p>
 <p>A <strong>quota</strong> (<code>Limit.quota()</code>) never refills, so it is handled differently: a new shard is funded
 by an atomic move off the shard whose grant covers it — or, when no shard covers it, by a fresh
 share — and each shard's ceiling is the share it was granted, not the current share. A doubling
@@ -6390,13 +6401,14 @@ See <a href="#rejection-cache">Rejection Cache</a>.</p>
 </span><span id="__span-30-9"><a id="__codelineno-30-9" name="__codelineno-30-9" href="#__codelineno-30-9"></a>   |  +- No ALL_OLD (missing) -&gt; Compensate child, SLOW PATH
 </span><span id="__span-30-10"><a id="__codelineno-30-10" name="__codelineno-30-10" href="#__codelineno-30-10"></a>   |  +- Missing limit -&gt; Compensate child, SLOW PATH
 </span><span id="__span-30-11"><a id="__codelineno-30-11" name="__codelineno-30-11" href="#__codelineno-30-11"></a>   |  +- Refill won't help -&gt; Compensate child, RateLimitExceeded
-</span><span id="__span-30-12"><a id="__codelineno-30-12" name="__codelineno-30-12" href="#__codelineno-30-12"></a>   |  +- Refill would help -&gt; Parent-only slow path (keep child)
-</span><span id="__span-30-13"><a id="__codelineno-30-13" name="__codelineno-30-13" href="#__codelineno-30-13"></a>   |     +- Parent acquire succeeds -&gt; DONE (2 RT, 0.5 RCU, 3 WCU)
-</span><span id="__span-30-14"><a id="__codelineno-30-14" name="__codelineno-30-14" href="#__codelineno-30-14"></a>   |     +- Parent acquire fails -&gt; Compensate child, SLOW PATH
-</span><span id="__span-30-15"><a id="__codelineno-30-15" name="__codelineno-30-15" href="#__codelineno-30-15"></a>   +- BOTH FAIL -&gt; Check child ALL_OLD, fall back or fast-reject
+</span><span id="__span-30-12"><a id="__codelineno-30-12" name="__codelineno-30-12" href="#__codelineno-30-12"></a>   |  +- Refill would help, limits= override -&gt; Compensate child, SLOW PATH
+</span><span id="__span-30-13"><a id="__codelineno-30-13" name="__codelineno-30-13" href="#__codelineno-30-13"></a>   |  +- Refill would help -&gt; Parent-only slow path (keep child)
+</span><span id="__span-30-14"><a id="__codelineno-30-14" name="__codelineno-30-14" href="#__codelineno-30-14"></a>   |     +- Parent acquire succeeds -&gt; DONE (2 RT, 0.5 RCU, 3 WCU)
+</span><span id="__span-30-15"><a id="__codelineno-30-15" name="__codelineno-30-15" href="#__codelineno-30-15"></a>   |     +- Parent acquire fails -&gt; Compensate child, SLOW PATH
+</span><span id="__span-30-16"><a id="__codelineno-30-16" name="__codelineno-30-16" href="#__codelineno-30-16"></a>   +- BOTH FAIL -&gt; Check child ALL_OLD, fall back or fast-reject
 </span></code></pre></div>
 <p>The <code>ReturnValuesOnConditionCheckFailure=ALL_OLD</code> response provides the current bucket state on failure, allowing the limiter to determine whether refill would help without an additional read.</p>
-<p><strong>Deferred cascade compensation:</strong> When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails.</p>
+<p><strong>Deferred cascade compensation:</strong> When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails. A request carrying <code>acquire(limits=...)</code> is the exception (#886): the parent-only path plans the parent from its stored config, so such a request compensates the child and takes the full slow path, about 4 WCU more plus the child's read.</p>
 <p><strong>Entity metadata cache (issue #318):</strong> <code>Repository._entity_cache</code> stores <code>{entity_id: (cascade, parent_id)}</code> as immutable metadata with no TTL. After the first acquire populates the cache (from <code>ALL_NEW</code> on speculative success or from the entity META record on slow path), subsequent cascade acquires fire child and parent speculative writes concurrently via <code>asyncio.gather</code> inside <code>speculative_consume()</code>. This reduces cascade latency from 2 sequential round trips to 1 parallel round trip while maintaining the same WCU cost. In sync mode, <code>asyncio.gather</code> is transformed to <code>self._run_in_executor(lambda: a, lambda: b)</code> using a lazy <code>ThreadPoolExecutor(max_workers=2)</code> for true parallel execution.</p>
 <h3 id="cost-comparison">Cost Comparison<a class="headerlink" href="#cost-comparison" title="Permanent link">&para;</a></h3>
 <table>

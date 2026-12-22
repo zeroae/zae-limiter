@@ -14630,13 +14630,13 @@ entity cache with the new shard_count.</p>
     <table>
       <thead>
         <tr>
-          <th>Type</th>
+<th>Name</th>          <th>Type</th>
           <th>Description</th>
         </tr>
       </thead>
       <tbody>
           <tr class="doc-section-item">
-            <td>
+<td></td>            <td>
                   <code><span title="int">int</span></code>
             </td>
             <td>
@@ -14646,7 +14646,7 @@ entity cache with the new shard_count.</p>
             </td>
           </tr>
           <tr class="doc-section-item">
-            <td>
+<td></td>            <td>
                   <code><span title="int">int</span></code>
             </td>
             <td>
@@ -14656,7 +14656,7 @@ entity cache with the new shard_count.</p>
             </td>
           </tr>
           <tr class="doc-section-item">
-            <td>
+<td></td>            <td>
                   <code><span title="int">int</span></code>
             </td>
             <td>
@@ -14666,7 +14666,7 @@ entity cache with the new shard_count.</p>
             </td>
           </tr>
           <tr class="doc-section-item">
-            <td>
+<td></td>            <td>
                   <code><span title="int">int</span></code>
             </td>
             <td>
@@ -14676,12 +14676,78 @@ entity cache with the new shard_count.</p>
             </td>
           </tr>
           <tr class="doc-section-item">
-            <td>
+<td></td>            <td>
                   <code><span title="int">int</span></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>landing back on the exhausted shard (issue #439).</p>
+                <p>landing back on the exhausted shard (issue #439). The count this</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>process already knows (<code>current_count</code>, or a larger one learned</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>since) when the write is throttled or still conflicts after its</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td><code>retries</code></td>            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>nothing was doubled, and a warning is logged for a</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>throttle (#885).</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="botocore.exceptions.ClientError">ClientError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Any other failure of the write. Inside <code>acquire()</code>
+the limiter logs it and decides the request on the shard it
+has (#885), except an IAM denial, which <code>acquire()</code> raises
+as <code>PermissionDenied</code> under every mode (#751).</p>
               </div>
             </td>
           </tr>
@@ -14798,9 +14864,28 @@ Cost: <code>current_count</code> marker writes, then one transaction of at most
 other reason, once this raise's markers were removed (#860).
 That includes a cancellation with a <code>ValidationError</code> or
 <code>ItemCollectionSizeLimitExceeded</code> reason, and one that gives
-no reason. An error that is not a <code>ClientError</code> (a
-connection failure) propagates as it is, and the markers
-already set lapse at their deadline.</p>
+no reason. An IAM denial of a marker write on any shard is
+the one raised, whatever the others failed with (#887): the
+denial itself, also when it was behind a client wrapper's
+own error or a reply raised <code>from</code> it. A reply of another
+code holding a denial only as implicit context is classified
+by its own code (#891).</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="Exception">Exception</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>A marker write got no reply at all (a connection
+failure, not a <code>ClientError</code>) and none was denied: raised
+as it is once the markers the other shards took were
+removed; its own marker, if it landed, lapses at its
+deadline. The same failure on the transaction, or an error
+out of the planner, propagates with the markers still set
+(#889).</p>
               </div>
             </td>
           </tr>
@@ -19966,9 +20051,20 @@ read). It returns the count now cached: the old count when the
 transaction lost a race (a lost condition or a conflict), or when a
 marker write or the transaction was throttled. Any other failure, such
 as a cancellation with a <code>ValidationError</code> reason or with no reason, is
-raised once the markers are removed (#860), and the limiter treats it as
-a backend error. The removal is best effort: a marker that cannot be
-removed, or one left by a connection error, lapses at its deadline. Every
+raised once the markers are removed (#860). The limiter logs it as an
+error, with the resource and never the entity id, and lets the slow path
+decide the request on the shard it has (#868); it does the same when
+<code>bump_shard_count</code> raises, which a throttled doubling does not: it keeps
+the count and logs a warning. Only an IAM denial or a fill-instant
+overflow still reaches <code>acquire()</code>, which refuses both under every
+<code>on_unavailable</code> mode; when several marker writes fail, a denial is the
+error raised (#887), also beside one that got no reply, and also a denial
+behind another error (a client wrapper's own, or a reply raised <code>from</code>
+the denial): the denial itself is then raised. A reply of another code
+that holds a denial only as implicit context is classified by its own
+code (#891). The removal is
+best effort: a marker that cannot be removed, or one left by a connection
+error, lapses at its deadline. Every
 write that moves a fill instant, <code>xi</code> or the shard count must refuse a
 live marker (<code>schema.raise_guard</code>). It is optional: on a backend without
 it the limiter calls <code>bump_shard_count</code>, as for a quota-only bucket.</p>
@@ -19996,6 +20092,19 @@ key. For a custom backend:</p>
 </ul>
 <p>The lease's commit pins nothing on a backend without the generation cache
 (<code>_bucket_generations</code>).</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">New in v0.19.0: <code>SpeculativeResult.soft_debits_lost</code> (#890)</p>
+<p>A backend that debits a soft limit by a separate write after admission
+(ADR-154) names, in <code>soft_debits_lost</code> on a successful result, each soft
+limit whose debit it does not know to have landed: the write gave up or
+failed (also when its reply was lost, so the debit may in fact have
+landed), or it skipped a limit the item no longer held. The limiter
+leaves those limits out of the refund of a cascade child whose parent's
+write failed, balance and <code>tc</code> both: for a request carrying a <code>limits=</code>
+override that refund returns the child's soft debits with the rest, and
+one that was never made must not be returned. The default, an empty set,
+is right for a backend that debits every limit in the admission write.</p>
 </div>
 <div class="admonition warning">
 <p class="admonition-title">Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)</p>
@@ -24105,7 +24214,77 @@ parallel cascade write (ADR-147 phase 2), on the same terms.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The new shard_count, or current_count if another client already doubled.</p>
+                <p>The new shard_count; the winner's count if another client already</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>doubled; or the count already known (current_count, or a larger</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>one the backend learned since) when nothing was doubled: the cap,</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>a write that stayed contended, or a throttle, which is not raised</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>(the caller is inside <code>acquire()</code>, where it would read as an</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>outage, #885). Any other failure is raised; <code>acquire()</code> logs it</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>and decides the request on the shard it has, except an IAM</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>denial, which it raises as <code>PermissionDenied</code> (#751).</p>
               </div>
             </td>
           </tr>

@@ -11700,7 +11700,7 @@ property.</p>
   </span>
 
 <a href="#zae_limiter.repository_protocol.SpeculativeResult" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">SpeculativeResult</span><span class="p">(</span><span class="n">success</span><span class="p">,</span> <span class="n">buckets</span><span class="o">=</span><span class="n"><span title="list">list</span></span><span class="p">(),</span> <span class="n">cascade</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">old_buckets</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">parent_result</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">shard_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">failure_reason</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bypassed</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">pgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pinc</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">debited_parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">stale</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">SpeculativeResult</span><span class="p">(</span><span class="n">success</span><span class="p">,</span> <span class="n">buckets</span><span class="o">=</span><span class="n"><span title="list">list</span></span><span class="p">(),</span> <span class="n">cascade</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">old_buckets</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">parent_result</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">shard_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">shard_count</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">failure_reason</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bypassed</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">pgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">pinc</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sgen</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">debited_parent_id</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">stale</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">soft_debits_lost</span><span class="o">=</span><span class="n"><span title="frozenset">frozenset</span></span><span class="p">())</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents first">
@@ -11878,6 +11878,23 @@ None when no parallel parent write was issued.</p>
                 <p>On an <code>UNDECIDED</code> failure, the shard is a sibling of another
 bucket generation than shard 0's (ADR-157, #858): nothing was
 written, and its image says nothing about this bucket.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="zae_limiter.repository_protocol.SpeculativeResult.soft_debits_lost">soft_debits_lost</span></code></td>
+            <td>
+                  <code><span title="frozenset">frozenset</span>[<span title="str">str</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>On success, the request's soft fill instants whose
+debit, sent after admission (ADR-154), is not known to have
+landed: it gave up or failed (<code>buckets</code> is then the image before
+it), or it skipped a limit the item no longer held (#839). A
+refund must leave these limits out: it would return a debit that
+was never made. Empty when every debit landed, and for a backend
+that debits every limit in its admission write.</p>
               </div>
             </td>
           </tr>
