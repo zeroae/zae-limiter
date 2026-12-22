@@ -1551,6 +1551,44 @@ class TestAnOverrideReachesTheCascadeParent:
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
         assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
 
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_it_reaches_the_parent_when_the_slow_commit_loses_its_race(
+        self, limiter, clock, monkeypatch, stored
+    ) -> None:
+        """The redo of a lost slow-path commit is the fast path again (ADR-155)."""
+        repo = limiter._repository
+        await repo.create_entity("org")
+        await repo.create_entity("e1", parent_id="org", cascade=True)
+        if stored:  # config that never names the override's limit
+            await repo.set_limits("org", [TPM], resource=RESOURCE)
+            await repo.set_limits("e1", [TPM], resource=RESOURCE)
+            async with limiter.acquire("e1", RESOURCE, consume={"tpm": 1}):
+                pass
+        for _ in range(3):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}, limits=[RPM]):
+                pass
+        await _drain_wcu(repo, "org", clock.now)
+        client = await repo._get_client()
+        real = client.transact_write_items
+        commits: list[dict[str, Any]] = []
+
+        async def lose_the_first_commit(**kwargs):
+            if _is_the_raise(kwargs):
+                raise _cancelled("ThrottlingError", "None", "None")
+            commits.append(kwargs)
+            if len(commits) == 1:  # another writer moved an item since the read
+                raise _cancelled(*["ConditionalCheckFailed"] * len(kwargs["TransactItems"]))
+            return await real(**kwargs)
+
+        monkeypatch.setattr(client, "transact_write_items", lose_the_first_commit)
+
+        async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, limits=[RPM]) as lease:
+            assert not lease.degraded
+
+        assert commits  # the slow path was taken, and its first commit lost
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [957_000]
+        assert await _balances(repo, "org", "rpm", 1, clock.now) == [957_000]
+
 
 class TestTheAggregatorRaise:
     """`processor.raise_bucket_shards`, through a wire-format client on moto."""

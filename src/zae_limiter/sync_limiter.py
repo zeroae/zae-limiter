@@ -1045,7 +1045,8 @@ class SyncRateLimiter:
         use_rejection_cache: bool = True,
         prechecked: tuple[frozenset[int], frozenset[int]] | None = None,
         write_budget: WriteBudget | None = None,
-        overridden: bool = False,
+        *,
+        overridden: bool,
     ) -> tuple[SyncLease | None, int, int | None, _ParentHint | None]:
         """Try the speculative fast path for acquire (issue #315).
 
@@ -1080,6 +1081,7 @@ class SyncRateLimiter:
         ``overridden`` is True when the caller passed ``limits=``: a cascade
         parent the fast path could not debit is then left to the full slow
         path, the only one that plans the parent from the override (#886).
+        Required, so that no route into the fast path can leave it out.
 
         Raises:
             RateLimitExceeded: If the bucket is truly exhausted (refill
@@ -1308,7 +1310,7 @@ class SyncRateLimiter:
         result: "SpeculativeResult",
         now_ms: int,
         *,
-        overridden: bool = False,
+        overridden: bool,
     ) -> tuple[SyncLease | None, _ParentHint | None]:
         """Handle parent failure from nested SpeculativeResult (issue #318).
 
@@ -2738,6 +2740,7 @@ class SyncRateLimiter:
                         consume=consume,
                         prechecked=avoid,
                         write_budget=budget,
+                        overridden=False,
                     )
                 except Exception as exc:
                     return exc
@@ -3056,6 +3059,7 @@ class SyncRateLimiter:
                     consume=consume,
                     use_rejection_cache=False,
                     write_budget=budget,
+                    overridden=limits is not None,
                 )
             except Exception as exc:
                 return exc
