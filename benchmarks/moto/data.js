@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797950375385,
+  "lastUpdate": 1797962369878,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -74843,6 +74843,240 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0025304534761873263",
             "extra": "mean: 249.1690162000026 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7f9d5263794e91ada637bd2d2c8ff1a9ce3005f8",
+          "message": "🐛 fix(repository): convert a quota's leftover tk, predict config fan-outs from a pre-read (#935)\n\nCloses #867\nCloses #872\n\n## Summary\n\nTwo limit changes left buckets in use wrong, with no error.\n\n- **A quota replaced by a rate limit of the same name** answered\n\"contended, retry in 0.1 s\" on every request, for good, while the bucket\nheld tokens. The first request after the change now takes the slow pass\nthat converts the balance, and the fast path is back on the next one. A\nrequest the leftover balance cannot cover is rejected by the fast path,\nor served by another shard that can.\n- **A resource- or system-level change whose config write the SDK sent\ntwice** (first reply lost) returned normally and touched no bucket:\nlowered limits were not applied, and a deleted level's `disabled` and\ncascade stamps stayed. The setters now decide their fan-outs from a read\nof the level taken before the write; the write's returned image can only\nadd to that.\n\n```diff\n set_resource_defaults / set_system_defaults / delete_*\n+  before = strongly consistent read of the level\n   image  = config write, returning the old item\n-  fan out what `image` shows changed\n+  fan out what `before` OR `image` shows changed\n```\n\nCause of the first, traced: the leftover quota balance made the fast\npath guard its write on the \"config changed\" stamp, which that same\nchange had set, and nothing on the item sent the request to the slow\npath. Checked at entity, entity-default, resource and system level and\non a sharded bucket: all stuck before, all fixed. A former session quota\nwhose window had opened never got the permanent 429 (its leftover window\nstart already sent requests to the slow path), but a shard of one too\nshort for the request paid the slow path on every rejection; that is\nfixed too. One whose window never opened (a bucket created under bypass)\nwas stuck like a calendar quota, and is fixed.\n\nThe entity-level `delete_limits` already read before deleting. Its read\nis now strongly consistent, and its delete of an item the registry does\nnot count is a one-item transaction where it was a plain `DeleteItem`: a\ntransaction the SDK sends twice is applied once, so success means this\ncall deleted the item and its fan-outs run.\n\n## Evidence\n\n- **Before:** quota to rate limit, then 6 requests: 6 of 6 refused as\ncontended, item unchanged. Resource-level limit lowered with the write's\nreply lost: bucket keeps `(1000000, 1000000, 60000)`.\n**After:** first request admitted and converted, one write per request\nafter that. The bucket takes the new limits whether the write is sent\nonce or twice.\n- New tests: 25 for the first, 24 for the second. Full unit suite: 8849\npassed, 1 failed, a shard-raise test in the known wall-clock flaky set\n(#892) that passed on re-run; gevent tests: 45 passed. Capacity\nbenchmarks: 58 passed. Not run: LocalStack and AWS suites.\n\n## Merge Danger\n\n**Blast Radius:** cost\n\nEach of the four resource- and system-level setters now pays one\nstrongly consistent read per call (+0.5 RCU on `set_resource_defaults`\nand `delete_system_defaults`, +1 RCU on the other two). The entity-level\n`delete_limits` pays +0.5 RCU, and 2 WCU where it paid 1 when the item\nis one the registry does not count. Admin paths only; `acquire()` is\nunchanged.\n\nWith speculative writes on, a process whose cached config still calls\nthe limit a quota can now reach a case `speculative_writes=False`\nalready had: within the config cache TTL of the change, at the old\nquota's reset edge, it grants the new capacity in one lump (910 admitted\nin a second where about 25 had refilled). Recorded on #844, which has\nthe same cause.\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #867 a calendar quota changed into a rate limit answers the\ncontended 429 on every request; #872 a re-sent config write hides the\nchange from its own fan-out\n\n## Council review\n\nThree reviewers (Claude Opus, GPT, Gemini), five rounds; each round\nafter the first reviewed only the fixes of the round before. Round 5\nfound no bug; its two wording notes are applied.\n\n| Round | Claude Opus | GPT | Gemini |\n|---|---|---|---|\n| 1 | 8 | 7 | 9 |\n| 2 | 8 | 7 | 9 |\n| 3 | 9.5 | 7 | 8.5 |\n| 4 | 9 | 8 | 8.5 |\n| 5 | 10 | 9.5 | 10 |\n\n## Also fixed\n\nFound by the review, in the code this change wrote:\n\n- A shard whose leftover quota balance was too short for the request\nwent to the slow path, which rejects and writes nothing: it never\nconverted, paid two reads per rejection, and a sibling shard holding\nenough was never tried. The same held on a bucket that also carries\nanother quota or a schedule, and for a former session quota.\n- That check floored a shard's refill rate where the slow pass computes\nit exactly, so at 16 shards it refused a request the slow pass admits.\nThe 429 it produced, and the state it left in the rejection cache, still\nread the floored figure: `available=0` on a shard holding one token, and\na later one-token request steered off that shard.\n- Any other request on such a shard (one naming another limit of the\nbucket, or one that fits) still left the floored balance in the\nrejection cache, so for up to the cache's TTL a request for a token the\nshard held was steered off it or rejected locally. The cache now keeps\nthe balance the slow pass reads.\n- Two callers deleting one entity config both wrote a `limits_deleted`\naudit event, also when the second caller's delete was throttled on its\nfirst send.\n- An entity-level delete sent twice, with another caller's `set_limits`\nlanding between the sends, skipped its fan-outs.\n- A process that lost a concurrent delete kept the deleted limits in its\nconfig cache and reconciled the bucket back to them.\n\n## New issues\n\nNone is under a spec.\n\n- #917: re-running a resource- or system-level setter after it raised\ndoes not reconcile the buckets.\n- #918: `test_zero_estimate_lease.py` asserts an exact balance on the\nreal clock and fails when the runner stalls 3.6 s.\n- #919: config setters read a level, then replace it unconditionally, so\na change made in between is lost or escapes its fan-out.\n- #920: a session quota removed at resource or system level leaves its\nwindow length on the bucket, and a rate limit reusing the name is\nrefused.\n- #921: entity-wide `delete_limits()` leaves buckets on the deleted\nlimits when only a resource default exists.\n- #922: a positive `adjust()` on a lease opened before a quota became a\nrate limit writes a stray `tk` and is never charged.\n- #923: a re-sent `set_parent()` audits the new parent as the old one\nand bumps the parent generation twice.\n- #931: a config read in flight across `set_limits()` or\n`delete_limits()` puts the old entity limits back in the config cache,\nso `delete_limits` can reconcile the bucket to the limits it just\ndeleted.\n\n## Notes\n\nSmaller observations, no issue:\n\n-\n`tests/unit/test_processor.py::TestProactiveShardingFeedback::test_self_fed_doubling_stops_at_max_shard_count`\nfailed once in a full unit run and passed 99 times after, alone and\nunder 32 workers. Cause not found.\n- One full unit run, made while three reviewers were running tests on\nthe same machine, had 2 failures whose names were not captured; the\nre-run on the same tree passed. Cause not found.\n- The last full unit run failed\n`tests/unit/test_shard_raise.py::TestACancelledRaiseIsNotAlwaysALostRace::test_a_throttled_raise_inside_acquire_still_limits_the_request[transaction-OnUnavailable.BLOCK]`\nonce, while another worktree's suite was running on the same machine.\nIts file then passed three times (190 tests each). It drains `wcu` and\nthen acquires, the shape #892 describes.\n- After a quota becomes a rate limit the item keeps the quota's grant\ncount.\n- On a shard not yet converted, a request above the new per-shard share\nis sent to the slow path instead of rejected by the fast path, as on any\nitem written before v0.18. It ends once the shard converts.\n- A config item that will not decode makes a setter's fan-out prediction\nraise after its write, and `delete_system_defaults` before its delete.\nNot reachable through the API.\n- A system-level change of `on_unavailable` alone does not clear this\nprocess's config cache (not verified).\n- First-time resource defaults that omit a limit the system defaults had\nleave that limit's attributes on buckets.\n- `Repository.delete_limits` (what the CLI's `entity delete-limits`\ncalls) does not reconcile the bucket; only `RateLimiter.delete_limits`\ndoes. Noted on #921.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-22T12:52:18-05:00",
+          "tree_id": "b2542d9124f83d3cb85fb7693b66f2251c32e02f",
+          "url": "https://github.com/zeroae/zae-limiter/commit/7f9d5263794e91ada637bd2d2c8ff1a9ce3005f8"
+        },
+        "date": 1797962368687,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_single_limit_latency",
+            "value": 168.06347488546297,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00028342916390657904",
+            "extra": "mean: 5.950132833332826 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_two_limits_latency",
+            "value": 81.34441861327757,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021497728273699328",
+            "extra": "mean: 12.293406444443791 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_cascade_latency",
+            "value": 80.23301915285808,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008112623435092843",
+            "extra": "mean: 12.46369650000112 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_available_check_latency",
+            "value": 247.1399339111573,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007965175850931439",
+            "extra": "mean: 4.046290634517542 msec\nrounds: 197"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_stored_limits_latency",
+            "value": 168.81495147724172,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003033149058553555",
+            "extra": "mean: 5.923645928570563 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_baseline_no_cascade",
+            "value": 170.71487797186091,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002410777540926201",
+            "extra": "mean: 5.857720263636488 msec\nrounds: 110"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_with_cascade",
+            "value": 82.40739845188482,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002741115779378486",
+            "extra": "mean: 12.13483277941203 msec\nrounds: 68"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_one_limit",
+            "value": 166.04373146892604,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004342207037103992",
+            "extra": "mean: 6.022509799998943 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_two_limits",
+            "value": 140.1832835685785,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004139655430275147",
+            "extra": "mean: 7.133518166670664 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_five_limits",
+            "value": 93.65565802162786,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00046375626786898417",
+            "extra": "mean: 10.677411499997902 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_single_limit",
+            "value": 162.41195948135166,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006557137573204872",
+            "extra": "mean: 6.157182040001317 msec\nrounds: 25"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_multiple_limits",
+            "value": 127.50658942669581,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009462640732792972",
+            "extra": "mean: 7.842731928571465 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_available_check",
+            "value": 235.62666468123902,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00021348029298929027",
+            "extra": "mean: 4.244001846534738 msec\nrounds: 202"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_transactional_acquire",
+            "value": 166.1707439289879,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002187857424393913",
+            "extra": "mean: 6.017906499999448 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_without_cascade",
+            "value": 163.82525415436706,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005733261090134124",
+            "extra": "mean: 6.104065000001364 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_with_cascade",
+            "value": 73.60043076860019,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0025678632589205296",
+            "extra": "mean: 13.586877000000186 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_cascade_with_stored_limits",
+            "value": 81.58233237494404,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00023088030743836956",
+            "extra": "mean: 12.25755590565985 msec\nrounds: 53"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_with_cached_config",
+            "value": 173.80291561426407,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006731511459449076",
+            "extra": "mean: 5.753643409638691 msec\nrounds: 166"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cold_config",
+            "value": 13.613663693725877,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04789511226281217",
+            "extra": "mean: 73.45561213333553 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cascade_with_cached_config",
+            "value": 61.080827965550455,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009497557472521014",
+            "extra": "mean: 16.371749259260195 msec\nrounds: 27"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_sequential_acquisitions",
+            "value": 16.810798926395638,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010540590625185454",
+            "extra": "mean: 59.485572599993475 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_same_entity_sequential",
+            "value": 14.08825498496461,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05187805833862236",
+            "extra": "mean: 70.9811116470584 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_disabled",
+            "value": 74.10408670240722,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00047594522397288627",
+            "extra": "mean: 13.494532413790827 msec\nrounds: 29"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_enabled",
+            "value": 62.38521764800092,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002190554316287348",
+            "extra": "mean: 16.029438346153533 msec\nrounds: 26"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_sequential",
+            "value": 25.45533763889414,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0023865925762443243",
+            "extra": "mean: 39.284491692306744 msec\nrounds: 26"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_batched",
+            "value": 22.00838655979899,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002569628610474514",
+            "extra": "mean: 45.43722445454599 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_cold",
+            "value": 84.64026678941754,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00013367584986461917",
+            "extra": "mean: 11.814707560976505 msec\nrounds: 82"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_warm",
+            "value": 61.52142918181421,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008289995379894643",
+            "extra": "mean: 16.254498851850485 msec\nrounds: 27"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_disabled",
+            "value": 13.707934799372302,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08810112758546626",
+            "extra": "mean: 72.95044911110831 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_enabled",
+            "value": 3.562915540389989,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1677818879069926",
+            "extra": "mean: 280.6690163333319 msec\nrounds: 6"
           }
         ]
       }
