@@ -3724,11 +3724,8 @@ class RateLimiter:
         for error in errors:
             refused = _refusal_in(error)
             if refused is not None:
-                # The denial or overflow itself, not an error that only holds
-                # it as context: the caller raises what this returns, and
-                # raised while another error is being handled (the acquire
-                # was called from an `except` block) that context is replaced
-                # and the refusal lost (#891).
+                # The refusal itself, since the caller raises what this
+                # returns (`_refusal_in`, #891).
                 return refused
         return errors[0]
 
