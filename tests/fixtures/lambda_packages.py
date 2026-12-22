@@ -31,18 +31,40 @@ def _requirement_roots(requirements: list[str]) -> set[str]:
     return roots
 
 
-def _imports(tree: ast.AST, package: str) -> set[str]:
-    """Every module name imported by one source file, relative ones resolved."""
-    found: set[str] = set()
+def _imports(tree: ast.AST, package: str) -> set[tuple[str, str | None]]:
+    """Every ``(module, name)`` one source file imports, relative ones resolved.
+
+    ``name`` is ``None`` for ``import module``, and each imported name for
+    ``from module import name``: when ``module`` is a package, ``name`` may be
+    a module of its own that the zip must hold.
+    """
+    found: set[tuple[str, str | None]] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            found.update(alias.name for alias in node.names)
+            found.update((alias.name, None) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                found.add(f"{package}.{node.module}" if node.module else package)
-            elif node.module:
-                found.add(node.module)
+                module = f"{package}.{node.module}" if node.module else package
+            else:
+                module = node.module or ""
+            if module:
+                found.update((module, alias.name) for alias in node.names)
     return found
+
+
+def _binds(init_source: str, name: str) -> bool:
+    """Whether a package's ``__init__`` gives it the attribute ``name``."""
+    for node in ast.walk(ast.parse(init_source)):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            bound = {alias.asname or alias.name.split(".")[0] for alias in node.names}
+            if name in bound or "*" in bound:
+                return True
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if node.name == name:
+                return True
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == name:
+            return True
+    return False
 
 
 def assert_package_imports_resolve(zip_bytes: bytes, requirements: list[str]) -> None:
@@ -64,18 +86,28 @@ def assert_package_imports_resolve(zip_bytes: bytes, requirements: list[str]) ->
 
     for path, source in sources.items():
         package = path.rsplit("/", 1)[0].replace("/", ".") if "/" in path else ""
-        for module in _imports(ast.parse(source), package):
+        for module, name in _imports(ast.parse(source), package):
             root = module.split(".")[0]
             if root in top_level_dirs:
                 # A packaged package: the exact submodule must be there too.
                 expected = module.replace(".", "/")
-                if f"{expected}.py" in names or f"{expected}/__init__.py" in names:
+                if f"{expected}.py" in names:
                     continue
-                # A name re-exported by the package's __init__ resolves at
-                # runtime even without a module file of its own.
-                if f"{root}/__init__.py" in names and "." not in module:
-                    continue
-                missing.append(f"{path} imports {module}, which is not in the package")
+                init = f"{expected}/__init__.py"
+                if init not in names:
+                    missing.append(f"{path} imports {module}, which is not in the package")
+                elif name not in (None, "*") and not (
+                    # `from package import name`: a module of the package, or
+                    # a name its __init__ binds. The stub's __init__ is empty,
+                    # so a module imported this way must be in the zip.
+                    f"{expected}/{name}.py" in names
+                    or f"{expected}/{name}/__init__.py" in names
+                    or _binds(sources[init], name)
+                ):
+                    missing.append(
+                        f"{path} imports {name} from {module}, which is neither a module "
+                        "in the package nor a name its __init__ binds"
+                    )
             elif root not in allowed_roots:
                 missing.append(f"{path} imports {module}, which is neither vendored nor declared")
 
