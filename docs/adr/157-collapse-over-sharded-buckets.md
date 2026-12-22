@@ -2,7 +2,7 @@
 
 **Status:** Proposed
 **Date:** 2026-12-14
-**Issue:** Refs [#747](https://github.com/zeroae/zae-limiter/issues/747), [#858](https://github.com/zeroae/zae-limiter/issues/858)
+**Issue:** Refs [#747](https://github.com/zeroae/zae-limiter/issues/747), [#858](https://github.com/zeroae/zae-limiter/issues/858), [#859](https://github.com/zeroae/zae-limiter/issues/859), [#874](https://github.com/zeroae/zae-limiter/issues/874)
 **Amends:** [ADR-156](156-dripping-shard-raises.md) (a raise requires shard 0 to still store the count it raises from, pinned on the generation)
 **Related:** [ADR-133](133-client-shard-creation.md), [ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-149](149-reset-and-top-up.md), [ADR-150](150-move-entity-to-new-parent.md), [ADR-153](153-admission-contract-for-dripping-limits.md), [ADR-155](155-fill-instant-writers.md)
 **Design:** [Collapse plan](../plans/2026-12-14-collapse-over-sharded-buckets-plan.md)
@@ -30,12 +30,29 @@ that bucket, only when it reads a newer generation, and ignores the count of an 
 an equal generation the count stays monotonic as before. A shard N>0 is created, by a client or an aggregator clone, only in a transaction that
 checks shard 0 still holds a count above N at the generation the creator knows; otherwise the
 client re-reads shard 0, takes its count and generation, and re-plans. A shard 0 created beside
-existing shards inherits their generation. `Repository.collapse_shards` lowers a bucket to one
-shard: it flips shard 0 to count 1 at a newer generation with its dripping balances
-re-expressed and every quota reset as an operator reset (ADR-149), deletes each other shard
-unless it already carries the new generation, and adds each deleted image's dripping balances,
-evaluated at the instant that shard was orphaned, to shard 0 as exact returns (ADR-155). A
-debt a deleted shard still owes is debited from shard 0.
+existing shards inherits their generation.
+
+`Repository.collapse_shards` lowers a bucket to one shard in two kinds of transaction (#859).
+The first closes every other shard with a fence, an ADR-156 raise marker that never lapses,
+and in the same transaction flips shard 0 to count 1 at a newer generation: its dripping
+balances re-expressed, every quota reset as an operator reset (ADR-149), and the count,
+generation and instant it replaced recorded on it. Each later transaction deletes up to 16
+closed shards, each pinned on the image its balance was read from, and moves what their
+dripping limits held at the flip onto shard 0: a balance as an exact return (ADR-155), a debt
+as the unbounded debit pair stamped at the flip. A shard's balance is deleted and moved
+together or not at all, so a collapse stopped at any write, or one whose reply is lost, is
+finished by a re-run from what shard 0 records, and the last write removes that record. A
+shard already carrying the new generation is left.
+
+The fence refuses every write that moves a balance on a shard N>0. A refund or a debit whose
+shard a collapse closed or deleted is written to shard 0 instead, where that balance ends up;
+a request drawn to a closed shard is served by shard 0 once the flip has landed. A bucket
+with more siblings than one transaction holds (64) is closed in batches: shard 0 takes the
+fence first, so no shard is created behind the walk, and the flip follows the last batch.
+Until then shard 0 and the shards already closed answer the contended 429 and the others keep
+serving. Writes that admit nothing (a return, a debit after admission, a parameter change's
+re-expression) pass the fence on shard 0. A raise or a doubling is refused while shard 0 is
+closed or records an unfinished drain, and a raise never splits shards of two generations.
 
 Each write an acquire or its lease makes to an existing bucket item is conditioned on the
 generation of the item it was planned against, as one more term of that same write (#858):
@@ -76,10 +93,15 @@ generation 0.
 **Positive:**
 - A running client recovers on its own: the first write it makes after the flip shows it the
   newer generation, and its create of a drained shard is refused.
-- Dripping limits conserve their total balance exactly, outstanding debt included, and a
-  lease's refund of a debit made before the collapse still lands.
-- A collapse that stops grants nothing by itself: the balances it has not folded are only
-  withheld, and a re-run folds them without the refill shard 0 has earned since.
+- Dripping limits conserve their total balance exactly, outstanding debt included, wherever
+  a collapse stops. A lease open on any shard still settles: its refund or extra spend lands
+  on shard 0.
+- No shard admits beside shard 0's full rate: the others are closed in the transaction that
+  flips it. The first build deleted them one by one afterwards, and a fresh and a warm client
+  together were admitted 1500 against 1000 in the minute after a stopped collapse.
+- A collapse that stops grants nothing by itself: the balances it has not moved sit on closed
+  shards, which admit nothing, and a re-run moves them as they stood at the flip, without the
+  refill shard 0 has earned since.
 - The generation is also what a later fix for swept shards coming back empty (#848) needs to
   tell "my count is from an older bucket" from "siblings exist".
 - What a client holds about one bucket never lands on the item that replaced it at the same
@@ -87,10 +109,20 @@ generation 0.
   credited the new bucket: 1400 tokens spendable against 1000.
 
 **Negative:**
-- From the flip until a shard is deleted, a client that has not read shard 0 yet can spend that
-  shard's refill while shard 0 earns at the full rate: up to the limit's refill over that time
-  beyond ADR-153's bound. 2048 shards took
-  about 5.5 s on AWS (at most 9% of a minute's refill, once); a stopped drain leaves it open until the re-run.
+- A collapse in batches that stops before its flip leaves shard 0 and the shards already
+  closed answering the contended 429 until it is run again, and a reset or top-up of a bucket
+  with a closed shard is refused until then. The fence does not lapse by design: see the
+  rejected timed marker below.
+- A collapse costs about four write units a shard instead of one: every shard is written in
+  one transaction to close it and in another to delete it.
+- A refund sent to shard 0 before the flip of a collapse in batches is capped at shard 0's own
+  share. A reset between the flip and the drain forgives shard 0's debt, and a closed shard's
+  debt is still moved onto it afterwards. Both under-admit.
+- A parameter change leaves a closed shard alone. Its balance moves to shard 0 as the amount
+  it held under the parameters it was closed with.
+- A shard an old process recreated beside a collapsed bucket carries no fence. A re-run moves
+  its balance as it stood when the bucket's generation was stamped, and a debt as it is owed
+  when the re-run reads it, so tokens it earned and spent in between are not charged again.
 - A quota loses its held balance and starts a new period at one shard: up to one extra
   allowance in the period of the collapse, audited (ADR-149). The balance on a drained quota
   shard is not folded.
@@ -103,10 +135,9 @@ generation 0.
   whose sibling disagrees with the generation it knows pays one strongly consistent read of
   shard 0 (1 RCU) before it retries or answers contended.
 - A refund dropped by the check is an under-admission of what it would have returned. That
-  includes a quota's refund after a collapse (the quota was reset) and any refund of a debit
-  made on a shard the collapse deleted.
-- A sibling orphaned by a collapse still carries the generation a client with the old count
-  knows, so the check does not close the window in the first Negative above.
+  includes a quota's refund after a collapse (the quota was reset).
+- A sibling a collapse closed still carries the generation a client with the old count knows.
+  The fence, not the generation check, is what keeps writes off it.
 - A positive lease adjustment is debited from whatever bucket is at the key when it lands
   (under-admission only), also when the same adjustment's credit is dropped, and two buckets
   created at one key in the same millisecond share a generation and are not told apart.
@@ -155,8 +186,15 @@ Rejected for this release because the grant bookkeeping (`gc`, coverage, windows
 the most intricate in the library, and the reset the operator already accepts in the runbook
 is simpler to verify than a new set of moves.
 
-### Fence shard 0 with the raise marker during the flip
-Rejected because the flip reads only shard 0 and the generation check already blocks creates once it lands, so the marker would only add contended 429s.
+### Delete each shard on its own, then add the deleted balances to shard 0
+The first build. Rejected because a balance was deleted before it was moved: a run killed in
+between, or a delete whose reply was lost (#874), lost it (500 + 499 left 500), and the shards
+not yet deleted kept admitting beside shard 0's full rate (#859).
+
+### Close shard 0 with a marker that lapses during a collapse in batches
+Rejected because a stopped collapse would reopen shard 0 at the old count beside siblings that
+stay closed, and shards could then be created behind the walk. A re-run is the one remedy in
+both designs, and the permanent fence keeps the bucket in a state a re-run can finish.
 
 ### Make shard 0's `shard_count` writable only through a fenced operator write
 Rejected because it does not reach running clients, which never read shard 0 to learn the count.

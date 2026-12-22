@@ -1041,7 +1041,7 @@ class RepositoryProtocol(Protocol):
         *,
         item: dict[str, Any] | None = None,
         attempts: int | None = None,
-        counter: bool = True,
+        generation: int | None = None,
     ) -> "list[BucketState] | None":
         """Debit fill instants with no admission test: ADR-154's debit pair (ADR-155).
 
@@ -1053,9 +1053,10 @@ class RepositoryProtocol(Protocol):
         the limit removed) has no debt to keep and is skipped; with none left
         it returns None (#839).
 
-        ``counter=False`` (v0.19.0) leaves ``tc`` alone: a shard collapse moves
-        a debt between shards (ADR-157), which is not new consumption. Only
-        ``Repository.collapse_shards`` passes it.
+        ``generation`` (v0.19.0) is the bucket generation the debt was made in
+        (ADR-157): a debit for a shard N>0 that a collapse of that generation
+        closed or deleted is written to shard 0, where the shard's balance
+        moves. The lease passes it; a backend with no shard collapse ignores it.
         """
         ...
 

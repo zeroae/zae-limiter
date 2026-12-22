@@ -745,9 +745,12 @@ zae-limiter entity collapse-shards --all --yes
 
 No client has to be stopped. A dripping limit keeps its total balance, debt included; a quota is reset to a
 fresh period, as `entity reset` does (up to one allowance is granted again). A collapse that
-stopped part-way is finished by running it again; the command exits 1 and says so when shards
-remain. It needs a stack whose Lambdas are **0.19.0 or later** and raises the stack's minimum
-client version to 0.19.0.
+stopped part-way is finished by running it again, and loses no balance wherever it stopped; the
+command exits 1 and says so when shards remain. Until it is finished, the balances on the shards
+not yet deleted cannot be spent, `entity reset` / `entity top-up` on that bucket are refused,
+and a bucket of more than 65 shards stopped before its flip keeps answering some requests with
+a short "contended" 429, so run it again promptly. It needs a stack whose Lambdas are
+**0.19.0 or later** and raises the stack's minimum client version to 0.19.0.
 
 ## Moving an Entity to a New Parent
 

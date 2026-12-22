@@ -6,6 +6,13 @@ raises the count on light traffic; its follow-on: swept shards come back empty),
 created full beside siblings GSI3 has not listed yet).
 **Status:** plan, owner decisions recorded (section 8); ADR-157 (Proposed) written; `design-validator` pass done, findings S1–S8 folded into 3.2–3.5. Next: PR 2 (`sgen` plumbing).
 
+> **Changed by #859 (2026-12-22).** The flip, drain and fold described below (one `UpdateItem`,
+> a `DeleteItem` per shard, then a separate return onto shard 0) lost a balance when a run
+> stopped between a delete and the fold, and let undeleted shards admit beside shard 0's full
+> rate. As built, the flip fences every other shard in its own transaction and each drain
+> transaction deletes shards and moves their balances together. ADR-157 and CLAUDE.md
+> (Pre-Shard Buckets) describe the protocol; this plan is kept as the record of the first design.
+
 ## 1. What the issue asks, and what changed since it was filed
 
 The issue was written against v0.16. Three things have moved since:

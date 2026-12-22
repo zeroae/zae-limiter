@@ -98,7 +98,10 @@ def stored_count(item: dict[str, Any]) -> int:
 def marker_write(deadline_ms: int, now_ms: int) -> dict[str, Any]:
     """The ``UpdateItem`` arguments stamping a raise marker with ``deadline_ms``.
 
-    Refused while another raise's marker is live; send it with
+    Refused while another raise's marker is live, or a collapse's fence,
+    which never lapses (ADR-157), and on a shard 0 whose collapse still has
+    shards to drain (``drain_count``, #859): the slots a raise would create
+    may still hold the shards that collapse retired. Send it with
     ``ReturnValues="ALL_NEW"`` (the raise's read of the shard) and
     ``ReturnValuesOnConditionCheckFailure="ALL_OLD"`` (a missing shard returns
     no image, a busy one its marker).
@@ -106,9 +109,13 @@ def marker_write(deadline_ms: int, now_ms: int) -> dict[str, Any]:
     return {
         "UpdateExpression": "SET #rx = :rxd",
         "ConditionExpression": (
-            "attribute_exists(PK) AND (attribute_not_exists(#rx) OR #rx <= :rxt)"
+            "attribute_exists(PK) AND attribute_not_exists(#rdc)"
+            " AND (attribute_not_exists(#rx) OR #rx <= :rxt)"
         ),
-        "ExpressionAttributeNames": {"#rx": schema.BUCKET_FIELD_RAISE},
+        "ExpressionAttributeNames": {
+            "#rx": schema.BUCKET_FIELD_RAISE,
+            "#rdc": schema.BUCKET_FIELD_DRAIN_COUNT,
+        },
         "ExpressionAttributeValues": {":rxd": _n(deadline_ms), ":rxt": _n(now_ms)},
     }
 
@@ -379,6 +386,10 @@ def plan_raise(
         stored_count(existing[0]) if 0 in existing else max(map(stored_count, existing.values()))
     )
     if reference != old_count:
+        return None
+    # One generation only (#859): a shard a collapse retired and has not
+    # deleted yet must never be split into the current generation.
+    if len({_number(item, schema.BUCKET_FIELD_SGEN) or 0 for item in existing.values()}) != 1:
         return None
     owners = {
         (

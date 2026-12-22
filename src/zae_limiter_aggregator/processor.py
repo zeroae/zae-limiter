@@ -57,6 +57,7 @@ from zae_limiter.schema import (
     BUCKET_FIELD_XI,
     BUCKET_PREFIX,
     BUCKET_SCHED_NONE,
+    COLLAPSE_FENCE,
     MAX_SHARD_COUNT,
     OVERDRAWN_COUNTER_SUFFIX,
     RAISE_MARKER_MS,
@@ -1689,10 +1690,16 @@ def try_proactive_shard(
                 "SK": sk_state(),
             },
             UpdateExpression="SET shard_count = :new",
-            ConditionExpression="shard_count = :old",
+            # Never while a collapse holds shard 0 closed or still has shards
+            # to drain (ADR-157, #859).
+            ConditionExpression=(
+                "shard_count = :old AND attribute_not_exists(drain_count)"
+                " AND (attribute_not_exists(rx) OR rx < :fence)"
+            ),
             ExpressionAttributeValues={
                 ":old": state.shard_count,
                 ":new": new_count,
+                ":fence": COLLAPSE_FENCE,
             },
         )
         logger.info(

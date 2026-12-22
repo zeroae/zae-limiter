@@ -106,6 +106,10 @@ class ReplyFaults:
         """
         self._faults.append(_Fault(operation, match or _any, land, status, code, corrupt, times))
 
+    def clear(self) -> None:
+        """Forget every fault not yet used, so the next call runs clean."""
+        self._faults.clear()
+
     def count(self, operation: str, match: Callable[[dict[str, Any]], bool] | None = None) -> int:
         return sum(
             1 for name, body in self.sends if name == operation and (match is None or match(body))

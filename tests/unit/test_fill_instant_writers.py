@@ -548,7 +548,7 @@ class TestBuildersPinXiAndNeverVu:
             )["Update"]["ConditionExpression"],
         }
         item = {
-            "PK": {"S": "x"},
+            "PK": {"S": "ns/BUCKET#e#r#0"},
             "xi": {"N": str(T0)},
             "shard_count": {"N": "1"},
             "b_rpm_fi": {"N": str(state.fill_instant)},
@@ -708,7 +708,7 @@ class TestFillSync:
 
     def _item(self, **extra: Any) -> dict[str, Any]:
         return {
-            "PK": {"S": "x"},
+            "PK": {"S": "ns/BUCKET#e#r#0"},
             "xi": {"N": str(T0)},
             "shard_count": {"N": "1"},
             "b_rpm_fi": {"N": str(fi.stamp(T0, P_RPM))},

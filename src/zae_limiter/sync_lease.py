@@ -56,6 +56,7 @@ from .schema import (
     BUCKET_FIELD_WA,
     BUCKET_FIELD_WS,
     BUCKET_FIELD_XI,
+    COLLAPSE_FENCE,
     WCU_LIMIT_NAME,
     bucket_attr,
     calculate_bucket_ttl_seconds,
@@ -1063,6 +1064,7 @@ class SyncLease:
             return
         now_ms = self.repository._now_ms()
         repo = self.repository
+        _check_fenced_siblings(repo, (*self.entries, *self._carriers), self.entries, now_ms)
         if any(
             entry.state.raise_until_ms is not None and entry.state.raise_until_ms > now_ms
             for entry in (*self.entries, *self._carriers)
@@ -2072,11 +2074,14 @@ class SyncLease:
 
     def _fill_debits(
         self, delta_of: Callable[[LeaseEntry], int]
-    ) -> list[tuple[str, str, int, dict[str, int]]]:
+    ) -> list[tuple[str, str, int, dict[str, int], int | None]]:
         """This lease's positive fill-instant adjustments, per bucket item (ADR-155).
 
-        ``(entity, resource, shard, debits)`` in millitokens: each written by
-        ADR-154's debit pair, never dropped. A bypassed item never debits.
+        ``(entity, resource, shard, debits, generation)`` in millitokens: each
+        written by ADR-154's debit pair, never dropped. A bypassed item never
+        debits. ``generation`` is the bucket generation the lease's states were
+        read at, so a debit for a shard a collapse retired follows its balance
+        to shard 0 (ADR-157, #859).
         """
         groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
         for entry in self.entries:
@@ -2091,19 +2096,21 @@ class SyncLease:
                 if e.state.fill_instant is not None and delta_of(e) > 0
             }
             if owed:
-                debits.append((entity_id, resource, shard_id, owed))
+                debits.append(
+                    (entity_id, resource, shard_id, owed, _group_generation(group_entries))
+                )
         return debits
 
     def _send_fill_debits(
-        self, debits: list[tuple[str, str, int, dict[str, int]]]
+        self, debits: list[tuple[str, str, int, dict[str, int], int | None]]
     ) -> list[Exception]:
         """Send each debit on its own; the errors of those that could not land (ADR-155)."""
         repo = self.repository
 
-        def _send(debit: tuple[str, str, int, dict[str, int]]) -> Exception | None:
-            entity_id, resource, shard_id, owed = debit
+        def _send(debit: tuple[str, str, int, dict[str, int], int | None]) -> Exception | None:
+            entity_id, resource, shard_id, owed, generation = debit
             try:
-                repo.debit_fill_instants(entity_id, resource, shard_id, owed)
+                repo.debit_fill_instants(entity_id, resource, shard_id, owed, generation=generation)
             except Exception as exc:
                 return exc
             return None
@@ -3106,6 +3113,40 @@ def known_generation(repo: "SyncRepositoryProtocol", entity_id: str, resource: s
     backend: Any = repo
     known: dict[tuple[str, str, str], int] = getattr(backend, "_bucket_generations", {})
     return known.get((getattr(backend, "_namespace_id", ""), entity_id, resource))
+
+
+def _check_fenced_siblings(
+    repo: "SyncRepositoryProtocol",
+    written: Iterable[LeaseEntry],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Send a commit that read a shard a collapse closed back to planning (ADR-157, #859).
+
+    A collapse closes every shard N>0 with a fence that never lapses and then
+    deletes it, so no commit can ever land there. Shard 0 is read again: once
+    it no longer counts the shard, or carries another generation than this
+    process knew, the collapse has flipped and the caller re-plans, on shard 0
+    (a lost shard guard). Until then the fence reads as any live marker does:
+    contention, raised by the caller. Nothing is written in either case.
+    """
+    known = getattr(repo, "_bucket_generations", None)
+    if not isinstance(known, dict):
+        return
+    checking: Any = repo
+    fenced = {
+        (entry.entity_id, entry.resource): entry._shard_id
+        for entry in written
+        if entry._shard_id and entry.state.raise_until_ms == COLLAPSE_FENCE
+    }
+    moved = False
+    for (entity_id, resource), shard_id in fenced.items():
+        key = (checking._namespace_id, entity_id, resource)
+        cached = known.get(key)
+        count = checking.refresh_bucket_generation(entity_id, resource)
+        moved = moved or count <= shard_id or known.get(key) != cached
+    if moved:
+        raise _shard_guard_lost(entries, now_ms)
 
 
 def _check_sibling_generations(

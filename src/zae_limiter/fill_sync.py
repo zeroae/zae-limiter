@@ -94,6 +94,21 @@ def expressed_now(
     return z, fill_instant.params_at(max(now_ms, xi), cp, ra, rp, sched, shards)
 
 
+def _shard_id(item: dict[str, Any]) -> int | None:
+    """The shard a bucket item is, from its key; None when it carries none."""
+    pk = item.get("PK", {}).get("S")
+    return schema.parse_bucket_pk(pk)[3] if pk else None
+
+
+def retired(item: dict[str, Any] | None) -> bool:
+    """Whether ``item`` is a shard N>0 a collapse has closed (ADR-157, #859).
+
+    Its balance moves to shard 0 when the collapse deletes it, read as the
+    fence left it, so a parameter sync leaves it alone.
+    """
+    return item is not None and schema.collapse_fenced(item) and bool(_shard_id(item))
+
+
 def reexpression(
     item: dict[str, Any],
     update_expr: str,
@@ -111,7 +126,9 @@ def reexpression(
     under and ``xi`` as read: a write landing in between fails it, and the
     caller retries from that failure's image. It also refuses a live raise
     marker (``schema.raise_guard``, ADR-156): the caller waits for the raise
-    and retries. Positional tokens (#634):
+    and retries. On shard 0 it passes a collapse's fence (ADR-157): the
+    collapse's flip is pinned on everything this writes. A fenced shard N>0
+    is :func:`retired` and never synced. Positional tokens (#634):
     ``#yf{k}`` / ``:yf{k}`` / ``:yb{k}`` and ``#yc`` / ``#ya`` / ``#yr`` with
     their values, and ``#yxi`` / ``:yxi`` / ``:yxir``.
     """
@@ -125,7 +142,9 @@ def reexpression(
         if attr.startswith(schema.BUCKET_ATTR_PREFIX)
         and attr.endswith(f"_{schema.BUCKET_FIELD_FI}")
     )
-    guard, guard_names, guard_values = schema.raise_guard(now_ms)
+    guard, guard_names, guard_values = schema.raise_guard(
+        now_ms, through_fence=_shard_id(item) == 0
+    )
     names = {**names, **guard_names}
     values = {**values, **guard_values}
     sets: list[str] = []

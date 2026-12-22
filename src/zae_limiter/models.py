@@ -2290,13 +2290,17 @@ class ShardCollapseResult:
     Attributes:
         entity_id: The entity operated on.
         resource: The resource operated on.
-        from_count: The ``shard_count`` shard 0 stored before the collapse (0
-            when the bucket does not exist; 1 when it was already one shard).
-        drained: Shard items deleted (an absent slot is not counted).
-        remaining: Shards another writer still held (a live raise marker the
-            drain could not wait out); re-run the call. Shards a hot entity
-            legitimately raised after the collapse are the new bucket's and
-            are not counted.
+        from_count: The ``shard_count`` shard 0 stored when this call found it
+            (0 when the bucket does not exist; 1 when it was already one
+            shard, which includes a call that finishes an earlier collapse).
+        drained: Shard items deleted, each with its dripping balances moved
+            onto shard 0 in the same transaction. A shard whose delete landed
+            while its reply was lost is counted; a slot that never held an
+            item is not.
+        remaining: Shards this call could not delete (another writer kept
+            changing them or shard 0 through every pass); re-run the call.
+            Shards a hot entity legitimately raised after the collapse are the
+            new bucket's and are not counted.
     """
 
     entity_id: str
