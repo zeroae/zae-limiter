@@ -10,9 +10,11 @@ DynamoDB's codes.
 
 The first test reads the source, the generated sync twins included, and
 fails on the ways a log line here has leaked or plainly could: a traceback, a
-handler's error or a name assigned from it inside the handler, and an entity
+handler's error, a name bound from it inside the handler (assigned, unpacked,
+added to, looped over, or a formatted traceback kept in a name), and an entity
 id passed by name. It is a guard, not a proof: an error kept and logged after
-its handler, or passed through a helper, is not seen. The rest make each line
+its handler, passed through a helper, or bound some other way (a ``with``, a
+comprehension, an attribute or an item) is not seen. The rest make each line
 that used to leak fail with an error quoting the entity id.
 """
 
@@ -82,29 +84,59 @@ def _called_name(call: ast.Call) -> str | None:
     return func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
 
 
+def _formats_the_error(node: ast.AST) -> str | None:
+    """The name of a call that returns the error being handled or its traceback."""
+    if not isinstance(node, ast.Call):
+        return None
+    name = _called_name(node)
+    if name in _TRACEBACKS:
+        return name
+    func = node.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        if (func.value.id, func.attr) == ("sys", "exception"):
+            return name
+    return None
+
+
 def _passed_raw(node: ast.AST, names: set[str]) -> bool:
-    """Whether one of ``names`` reaches ``node`` other than through a call in ``_SAFE``."""
+    """Whether one of ``names`` reaches ``node`` other than as its type or its codes."""
     if isinstance(node, ast.Call) and _called_name(node) in _SAFE:
+        return False
+    if isinstance(node, ast.Attribute) and node.attr == "__class__":
         return False
     if isinstance(node, ast.Name) and node.id in names:
         return True
     return any(_passed_raw(child, names) for child in ast.iter_child_nodes(node))
 
 
+def _bound(node: ast.AST) -> tuple[ast.AST | None, list[ast.expr]]:
+    """What a statement binds names from, and the targets it binds."""
+    if isinstance(node, ast.Assign):
+        return node.value, node.targets
+    if isinstance(node, ast.AnnAssign | ast.AugAssign | ast.NamedExpr):
+        return node.value, [node.target]
+    if isinstance(node, ast.For | ast.AsyncFor):
+        return node.iter, [node.target]
+    return None, []
+
+
 def _holding_the_error(handler: ast.ExceptHandler) -> set[str]:
-    """The handler's error and every name assigned from it inside the handler."""
+    """The handler's error and every name bound from it inside the handler."""
     assert handler.name is not None
     names = {handler.name}
     while True:
-        found = {
-            target.id
-            for node in ast.walk(handler)
-            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr)
-            and node.value is not None
-            and _passed_raw(node.value, names)
-            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-            if isinstance(target, ast.Name)
-        }
+        found = set()
+        for node in ast.walk(handler):
+            value, targets = _bound(node)
+            if value is None:
+                continue
+            if _passed_raw(value, names) or any(map(_formats_the_error, ast.walk(value))):
+                found |= {
+                    name.id
+                    for target in targets
+                    for name in ast.walk(target)
+                    if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)
+                }
         if found <= names:
             return names
         names |= found
@@ -123,10 +155,13 @@ def _leaks(source: str) -> list[str]:
         if any(keyword.arg in ("exc_info", "stack_info") for keyword in node.keywords):
             found.append(f"line {node.lineno}: exc_info logs a traceback")
         for part in ast.walk(node):
-            if isinstance(part, ast.Call) and _called_name(part) in _TRACEBACKS:
-                found.append(f"line {node.lineno}: {_called_name(part)}() logs a traceback")
+            formats = _formats_the_error(part)
+            if formats in _TRACEBACKS:
+                found.append(f"line {node.lineno}: {formats}() logs a traceback")
+            elif formats:
+                found.append(f"line {node.lineno}: sys.{formats}() logs the error being handled")
             named = part.id if isinstance(part, ast.Name) else getattr(part, "attr", None)
-            if named in _ENTITY_IDS and not isinstance(part, ast.Call):
+            if named in _ENTITY_IDS:
                 found.append(f"line {node.lineno}: logs the entity id {named!r}")
     for handler in ast.walk(tree):
         if not isinstance(handler, ast.ExceptHandler) or handler.name is None:
@@ -154,7 +189,12 @@ class TestTheSourceLogsNoExceptionText:
             ("logger.warning(f'x: {exc}')", "the error 'exc' itself"),
             ("logger.error('x', extra={'error': exc.response})", "the error 'exc' itself"),
             ("text = str(exc); logger.warning('x: %s', text)", "the error 'exc' itself"),
+            ("code, text = 1, str(exc); logger.warning('x: %s', text)", "the error 'exc' itself"),
+            ("text = ''; text += str(exc); logger.warning(text)", "the error 'exc' itself"),
+            ("for arg in exc.args: logger.warning('x: %s', arg)", "the error 'exc' itself"),
+            ("text = traceback.format_exc(); logger.warning(text)", "the error 'exc' itself"),
             ("logger.warning('x: %s', traceback.format_exc())", "format_exc() logs a traceback"),
+            ("logger.warning('x: %s', sys.exception())", "exception() logs the error"),
             ("logger.warning('x for %s', entity_id)", "the entity id 'entity_id'"),
             ("logger.warning('x for %s', entry.parent_id)", "the entity id 'parent_id'"),
         ],
@@ -167,6 +207,7 @@ class TestTheSourceLogsNoExceptionText:
         "line",
         [
             "logger.warning('x (%s)', type(exc).__name__)",
+            "logger.warning('x (%s)', exc.__class__.__name__)",
             "logger.warning('x (%s)', failure_codes(exc))",
             "logger.warning('x (%s)', write_errors.failure_codes(exc))",
             "logger.error('x (%s)', _failure_codes(exc))",
