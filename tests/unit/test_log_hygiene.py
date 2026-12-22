@@ -10,16 +10,18 @@ DynamoDB's codes.
 
 The first test reads the source, the generated sync twins included, and
 fails on the ways a log line here has leaked or plainly could: a traceback, a
-handler's error, a name bound from it inside the handler (assigned, unpacked,
-added to, looped over, or a formatted traceback kept in a name), and an entity
-id passed by name. It is a guard, not a proof: an error kept and logged after
-its handler, passed through a helper, or bound some other way (a ``with``, a
-comprehension, an attribute or an item) is not seen. The rest make each line
-that used to leak fail with an error quoting the entity id.
+handler's error, a name bound from it inside the handler, named by the handler
+or not (assigned, unpacked, added to, looped over, or a formatted traceback
+kept in a name), and an entity id passed by name. It is a guard, not a proof:
+an error kept and logged after its handler, passed through a helper, or bound
+some other way (a ``with``, a comprehension, an attribute or an item) is not
+seen. The rest make each line that used to leak fail with an error quoting the
+entity id.
 """
 
 import ast
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -84,7 +86,7 @@ def _called_name(call: ast.Call) -> str | None:
     return func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
 
 
-def _formats_the_error(node: ast.AST) -> str | None:
+def _yields_the_error(node: ast.AST) -> str | None:
     """The name of a call that returns the error being handled or its traceback."""
     if not isinstance(node, ast.Call):
         return None
@@ -98,15 +100,20 @@ def _formats_the_error(node: ast.AST) -> str | None:
     return None
 
 
+def _raw(node: ast.AST) -> Iterator[ast.AST]:
+    """``node`` and what is under it, short of what is reduced to a type or to codes."""
+    if isinstance(node, ast.Call) and _called_name(node) in _SAFE:
+        return
+    if isinstance(node, ast.Attribute) and node.attr == "__class__":
+        return
+    yield node
+    for child in ast.iter_child_nodes(node):
+        yield from _raw(child)
+
+
 def _passed_raw(node: ast.AST, names: set[str]) -> bool:
     """Whether one of ``names`` reaches ``node`` other than as its type or its codes."""
-    if isinstance(node, ast.Call) and _called_name(node) in _SAFE:
-        return False
-    if isinstance(node, ast.Attribute) and node.attr == "__class__":
-        return False
-    if isinstance(node, ast.Name) and node.id in names:
-        return True
-    return any(_passed_raw(child, names) for child in ast.iter_child_nodes(node))
+    return any(isinstance(part, ast.Name) and part.id in names for part in _raw(node))
 
 
 def _bound(node: ast.AST) -> tuple[ast.AST | None, list[ast.expr]]:
@@ -121,16 +128,15 @@ def _bound(node: ast.AST) -> tuple[ast.AST | None, list[ast.expr]]:
 
 
 def _holding_the_error(handler: ast.ExceptHandler) -> set[str]:
-    """The handler's error and every name bound from it inside the handler."""
-    assert handler.name is not None
-    names = {handler.name}
+    """The handler's error, if it names it, and every name bound from it inside the handler."""
+    names = {handler.name} if handler.name else set()
     while True:
         found = set()
         for node in ast.walk(handler):
             value, targets = _bound(node)
             if value is None:
                 continue
-            if _passed_raw(value, names) or any(map(_formats_the_error, ast.walk(value))):
+            if _passed_raw(value, names) or any(map(_yields_the_error, _raw(value))):
                 found |= {
                     name.id
                     for target in targets
@@ -154,22 +160,24 @@ def _leaks(source: str) -> list[str]:
             found.append(f"line {node.lineno}: logger.exception() logs a traceback")
         if any(keyword.arg in ("exc_info", "stack_info") for keyword in node.keywords):
             found.append(f"line {node.lineno}: exc_info logs a traceback")
+        for part in _raw(node):
+            yields = _yields_the_error(part)
+            if yields in _TRACEBACKS:
+                found.append(f"line {node.lineno}: {yields}() logs a traceback")
+            elif yields:
+                found.append(f"line {node.lineno}: sys.{yields}() logs the error being handled")
         for part in ast.walk(node):
-            formats = _formats_the_error(part)
-            if formats in _TRACEBACKS:
-                found.append(f"line {node.lineno}: {formats}() logs a traceback")
-            elif formats:
-                found.append(f"line {node.lineno}: sys.{formats}() logs the error being handled")
             named = part.id if isinstance(part, ast.Name) else getattr(part, "attr", None)
             if named in _ENTITY_IDS:
                 found.append(f"line {node.lineno}: logs the entity id {named!r}")
     for handler in ast.walk(tree):
-        if not isinstance(handler, ast.ExceptHandler) or handler.name is None:
+        if not isinstance(handler, ast.ExceptHandler):
             continue
         names = _holding_the_error(handler)
+        who = repr(handler.name) if handler.name else "being handled"
         for node in ast.walk(handler):
             if _is_log_call(node) and _passed_raw(node, names):
-                found.append(f"line {node.lineno}: logs the error {handler.name!r} itself")
+                found.append(f"line {node.lineno}: logs the error {who} itself")
     return found
 
 
@@ -206,11 +214,24 @@ class TestTheSourceLogsNoExceptionText:
     @pytest.mark.parametrize(
         "line",
         [
+            "text = traceback.format_exc(); logger.warning(text)",
+            "err = sys.exception(); logger.warning('x: %s', err)",
+            "_, err, _ = sys.exc_info(); logger.warning('x: %s', err)",
+        ],
+    )
+    def test_the_check_sees_a_handler_that_does_not_name_its_error(self, line) -> None:
+        source = f"try:\n    pass\nexcept Exception:\n    {line}\n"
+        assert len(_leaks(source)) == 1 and "the error being handled" in _leaks(source)[0]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
             "logger.warning('x (%s)', type(exc).__name__)",
             "logger.warning('x (%s)', exc.__class__.__name__)",
             "logger.warning('x (%s)', failure_codes(exc))",
             "logger.warning('x (%s)', write_errors.failure_codes(exc))",
             "logger.error('x (%s)', _failure_codes(exc))",
+            "logger.error('x (%s)', failure_codes(sys.exception()))",
             "logger.debug('x for resource=%s', resource)",
         ],
     )
