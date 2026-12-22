@@ -13,7 +13,7 @@ import boto3
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import BotoCoreError, ClientError
 
-from zae_limiter import fill_instant, shard_raise
+from zae_limiter import fill_instant, shard_raise, write_errors
 from zae_limiter.bucket import balance_milli_at, refill_bucket
 from zae_limiter.models import (
     BucketState,
@@ -1746,9 +1746,13 @@ def raise_bucket_shards(
     ``current_count`` (its ``ALL_NEW`` is the read), then one transaction from
     :func:`zae_limiter.shard_raise.plan_raise`. Gives up, removing its own
     markers, when another raise holds a shard, a shard stores a larger count,
-    the plan is empty or the transaction is cancelled; the client raises on its
-    next ``wcu`` exhaustion. Needs ``dynamodb:ConditionCheckItem`` (the owner
-    check), which the aggregator role holds for the Path 2 clone.
+    the plan is empty, or a marker write, the planner or the transaction
+    fails; the client raises on its next ``wcu`` exhaustion. A failure is
+    never raised from here, so it cannot fail the batch: it is logged by what
+    it was (:func:`_log_failed_raise`, #866), a lost race at debug, a throttle
+    as a warning and anything else as an error, without the entity id. Needs
+    ``dynamodb:ConditionCheckItem`` (the owner check), which the aggregator
+    role holds for the Path 2 clone.
 
     Returns:
         The new count when the raise landed, else the largest count seen.
@@ -1766,6 +1770,7 @@ def raise_bucket_shards(
 
     images: dict[int, dict[str, Any] | None] = {}
     busy = False
+    failed: Exception | None = None
     seen = current_count
     for shard in range(current_count):
         try:
@@ -1778,13 +1783,18 @@ def raise_bucket_shards(
             )
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
-                busy = True
+                failed = e
                 break
             images[shard] = None
             if e.response.get("Item"):
                 busy = True  # another raise's live marker
                 break
             continue
+        except Exception as e:
+            # No reply at all (a connection error). Kept, not raised: raised
+            # here it would leave the markers the earlier shards took set.
+            failed = e
+            break
         image = response.get("Attributes") or {}
         images[shard] = image
         seen = max(seen, shard_raise.stored_count(image))
@@ -1796,40 +1806,66 @@ def raise_bucket_shards(
                 continue
             try:
                 client.update_item(TableName=table_name, Key=key(shard), **undo)
-            except ClientError:
-                pass  # gone already, or lapses at its deadline
+            except Exception:
+                # Gone already, or lapses at its deadline. Best effort for any
+                # failure: raised from here it would replace the one reported.
+                pass
 
+    if failed is not None:
+        release()
+        _log_failed_raise(resource, failed)
+        return seen
     if busy or seen > current_count:
         release()
         return seen
-    plan = shard_raise.plan_raise(
-        table_name,
-        namespace_id,
-        entity_id,
-        resource,
-        images,
-        current_count,
-        now_ms,
-        deadline_ms,
-    )
-    if plan is None:
-        release()
-        return current_count
     try:
+        plan = shard_raise.plan_raise(
+            table_name,
+            namespace_id,
+            entity_id,
+            resource,
+            images,
+            current_count,
+            now_ms,
+            deadline_ms,
+        )
+        if plan is None:
+            release()
+            return current_count
         client.transact_write_items(
             TransactItems=plan.transact_items,
             ClientRequestToken=secrets.token_hex(16),
         )
-    except ClientError as e:
+    except Exception as e:
         release()
-        # Never the entity id: it is routinely an API key.
-        logger.debug(
-            "Shard raise cancelled - left to the client",
-            resource=resource,
-            error_code=e.response.get("Error", {}).get("Code"),
-        )
+        _log_failed_raise(resource, e)
         return current_count
     return plan.new_count
+
+
+def _log_failed_raise(resource: str, error: Exception) -> None:
+    """Say why a raise gave up, as loudly as the failure deserves (#866).
+
+    The classes are the client's (``Repository.raise_shards``, #860), decided
+    by the same functions: a lost race is nothing to report, a throttle
+    clears, and anything else (a ``ValidationError`` cancellation, an IAM
+    denial, an item collection over its size limit, a cancellation that gives
+    no reason, a write that got no reply) fails the same way on every batch
+    that finds the shard hot. Logged like a lost race, such a raise never
+    succeeded and nothing above debug said so.
+
+    Never raised: one bucket's failed raise must not put an error on the
+    batch. Never the entity id, DynamoDB's message or a traceback: the entity
+    id is routinely an API key, and DynamoDB's text can quote the item, whose
+    key holds it.
+    """
+    codes = write_errors.failure_codes(error)
+    if isinstance(error, ClientError) and write_errors.is_lost_race(error):
+        logger.debug("Shard raise cancelled - left to the client", resource=resource, error=codes)
+    elif isinstance(error, ClientError) and write_errors.is_throttled(error):
+        logger.warning("Shard raise throttled - left to the client", resource=resource, error=codes)
+    else:
+        logger.error("Shard raise failed - left to the client", resource=resource, error=codes)
 
 
 def _extract_limit_attrs(

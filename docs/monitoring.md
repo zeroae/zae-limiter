@@ -118,6 +118,34 @@ All log entries follow this JSON structure:
 }
 ```
 
+**Failed shard raise:**
+
+When write pressure on a bucket is high, the aggregator splits it across more
+shards (a raise). A raise that gives up is logged by what stopped it, and
+never fails the batch:
+
+| Level | `message` | Meaning |
+|-------|-----------|---------|
+| DEBUG | `Shard raise cancelled - left to the client` | Another writer got there first. Nothing to do. |
+| WARNING | `Shard raise throttled - left to the client` | DynamoDB throttled the raise. It clears on its own. |
+| ERROR | `Shard raise failed - left to the client` | Anything else: an IAM denial, a rejected transaction, an item collection over its size limit, no reply. It fails the same way on every batch until it is fixed. |
+
+```json
+{
+  "timestamp": "2024-01-15T10:30:01.000000+00:00",
+  "level": "ERROR",
+  "logger": "zae_limiter_aggregator.processor",
+  "message": "Shard raise failed - left to the client",
+  "resource": "gpt-4",
+  "error": "ClientError TransactionCanceledException [ValidationError]"
+}
+```
+
+`error` is the error's type and DynamoDB's error codes. These entries carry
+no entity id, message text or traceback. The limiter client still splits the
+bucket itself when it finds the shard busy, so rate limiting keeps working;
+an ERROR here means the aggregator's earlier split is not happening.
+
 ## CloudWatch Metrics
 
 ### Lambda Metrics

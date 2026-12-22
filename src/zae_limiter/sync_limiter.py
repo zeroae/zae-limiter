@@ -17,8 +17,6 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from botocore.exceptions import ClientError
-
 from .limiter import OnUnavailable as OnUnavailable
 
 if TYPE_CHECKING:
@@ -93,6 +91,7 @@ from .sync_lease import (
 )
 from .sync_repository import SyncRepository, _access_denied_in, _error_chain
 from .sync_repository_protocol import SpeculativeFailureReason
+from .write_errors import failure_codes as _failure_codes
 
 _UNSET: Any = object()
 logger = logging.getLogger(__name__)
@@ -133,23 +132,6 @@ def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
         if isinstance(link, FillInstantOverflowError):
             return link
     return None
-
-
-def _failure_codes(error: BaseException) -> str:
-    """What failed, for a log line: the error's type and DynamoDB's codes.
-
-    Never its message or a traceback: the text is DynamoDB's own, and a
-    cancellation reason can carry the item, whose key holds the entity id.
-    """
-    if not isinstance(error, ClientError):
-        return type(error).__name__
-    code = error.response.get("Error", {}).get("Code") or "Unknown"
-    reasons = {
-        str(reason["Code"])
-        for reason in error.response.get("CancellationReasons") or []
-        if reason.get("Code") and reason["Code"] != "None"
-    }
-    return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
 
 
 def _speculative_entries(

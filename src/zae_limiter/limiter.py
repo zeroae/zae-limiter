@@ -12,8 +12,6 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from botocore.exceptions import ClientError
-
 if TYPE_CHECKING:
     from .repository_protocol import RepositoryProtocol, SpeculativeResult
 
@@ -92,6 +90,7 @@ from .schedule import (
     retry_after_with_schedule,
 )
 from .schema import DEFAULT_RESOURCE, WCU_LIMIT_NAME
+from .write_errors import failure_codes as _failure_codes
 
 _UNSET: Any = object()  # sentinel for detecting explicitly-passed deprecated params
 
@@ -157,23 +156,6 @@ def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
         if isinstance(link, FillInstantOverflowError):
             return link
     return None
-
-
-def _failure_codes(error: BaseException) -> str:
-    """What failed, for a log line: the error's type and DynamoDB's codes.
-
-    Never its message or a traceback: the text is DynamoDB's own, and a
-    cancellation reason can carry the item, whose key holds the entity id.
-    """
-    if not isinstance(error, ClientError):
-        return type(error).__name__
-    code = error.response.get("Error", {}).get("Code") or "Unknown"
-    reasons = {
-        str(reason["Code"])
-        for reason in error.response.get("CancellationReasons") or []
-        if reason.get("Code") and reason["Code"] != "None"
-    }
-    return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
 
 
 def _speculative_entries(

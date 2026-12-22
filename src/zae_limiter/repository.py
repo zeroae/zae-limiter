@@ -28,6 +28,7 @@ from . import (
     shard_lower,
     shard_raise,
     shard_return,
+    write_errors,
 )
 from .bucket import (
     balance_milli_at,
@@ -215,34 +216,6 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
     return bool(exc.response.get("Error", {}).get("Code") == "TransactionConflictException")
 
 
-# The cancellation reasons that mean another writer got to the items first
-# (#860). DynamoDB also cancels a transaction that can never succeed (a
-# `ValidationError`, an item collection over its size limit), and those are
-# not a race.
-# https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html#API_TransactWriteItems_Errors
-_LOST_RACE_REASONS = frozenset({"ConditionalCheckFailed", "TransactionConflict"})
-# The reasons that mean the transaction was throttled: on an on-demand table
-# or index, and on a provisioned one. Not a race either, but it clears.
-_THROTTLE_REASONS = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
-# DynamoDB also reports a throttle on the call itself, under these error codes.
-_THROTTLE_CODES = frozenset(
-    {"ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded"}
-)
-
-
-def _cancellation_reasons(error: ClientError) -> set[str]:
-    """Why a ``TransactWriteItems`` was cancelled: its distinct reason codes.
-
-    DynamoDB gives one reason per item, with the code ``"None"`` for an item
-    that had no error; those are left out. Empty for any other error, and for
-    a cancellation that names no reason.
-    """
-    if error.response.get("Error", {}).get("Code") != "TransactionCanceledException":
-        return set()
-    codes = [reason.get("Code") for reason in error.response.get("CancellationReasons") or []]
-    return {code for code in codes if code and code != "None"}
-
-
 #: The DynamoDB error code for a call IAM refused (#751).
 _ACCESS_DENIED = "AccessDeniedException"
 
@@ -284,30 +257,11 @@ def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientErro
     return None
 
 
-def _is_lost_race(error: ClientError) -> bool:
-    """Whether a failed write lost to another writer, and to nothing else.
-
-    True for a conflict reported on the call, and for a cancellation whose
-    every reason is a lost condition or a conflict. A cancellation that gives
-    no reason is unexplained, so it is not one.
-    """
-    if _is_item_transaction_conflict(error):
-        return True
-    reasons = _cancellation_reasons(error)
-    return bool(reasons) and reasons <= _LOST_RACE_REASONS
-
-
-def _is_throttled(error: ClientError) -> bool:
-    """Whether a failed write was throttled, and failed for nothing worse.
-
-    True for a throttle reported on the call (an ``UpdateItem`` as much as a
-    ``TransactWriteItems``), and for a cancellation with a throttle among its
-    reasons whose other reasons, if any, are a lost race.
-    """
-    if error.response.get("Error", {}).get("Code") in _THROTTLE_CODES:
-        return True
-    reasons = _cancellation_reasons(error)
-    return bool(reasons & _THROTTLE_REASONS) and reasons <= _THROTTLE_REASONS | _LOST_RACE_REASONS
+# What a failed write was (a lost race, a throttle, something else) is decided
+# in `write_errors`, shared with the aggregator's raise (#866).
+_cancellation_reasons = write_errors.cancellation_reasons
+_is_lost_race = write_errors.is_lost_race
+_is_throttled = write_errors.is_throttled
 
 
 def _marker_denial(error: Exception) -> ClientError | None:
