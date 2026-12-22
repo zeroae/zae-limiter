@@ -21,7 +21,7 @@ Each zae-limiter operation has specific DynamoDB capacity costs. Use this table 
 | `acquire()` speculative cascade fallback (parent refill helps) | 1 | 3 | Child stays consumed; parent-only read of the parent's bucket and META (1 RCU, #684) + single-item write (1 WCU) |
 | `acquire()` retry (contention) | 0 | 1 | ADD-based writes don't require re-read |
 | `acquire()` with adjustments | 0 | +1 per entity | Independent writes via `write_each()` (1 WCU each) |
-| `acquire()` rollback (on exception) | 0 | +1 per entity | Independent compensating writes (1 WCU each) |
+| `acquire()` rollback (on exception) | 0 | +1 per entity | Independent compensating writes (1 WCU each). More when the bucket was split while the lease was open, see [below](#write-sharding-automatic-pre-shard-buckets) |
 | Aggregator bucket refill (per active bucket) | 0 | 1 | Proactive refill via Lambda; 1 WCU even if the lock is lost |
 | `acquire(limits=None)` with config cache miss | +3 | 0 | +3 GetItem operations for config hierarchy |
 | `acquire()` slow-path disabled walk (per entity) | +1.5 | 0 | ADR-125 gate: uncached 3-key BatchGetItem (entity, entity `_default_`, resource config). Cascade pays it per entity; the speculative fast path pays 0 |
@@ -304,6 +304,13 @@ write-sharding behaviour. A raise costs `5S + 2` WCU from `S` to `2S` shards (82
 step, 16 to 32); a quota-only bucket's new shard costs one slow-path acquire to create, once,
 instead of being pre-created from the stream.
 
+**Refunds across a split:** when a bucket is raised while a lease is open, a rollback,
+`release()` or negative `adjust()` of a dripping limit follows the tokens to the shards split
+from the one it was debited on (#857). It costs 2 WCU instead of 1 when the refund fits on its
+own shard. Otherwise it reads the shards split from it (1 RCU each) and writes one transaction:
+1 RCU + 5 WCU at two shards, 7 RCU + 17 WCU at eight when the refund reaches all of them. Each
+such refund pays this once; a refund with no split in between still costs 1 WCU.
+
 **Known limitation — a single request cannot exceed `capacity // shard_count`.** No shard ever
 holds more than its share, so once a bucket has sharded, a request larger than one share is
 rejected on *every* shard even while the entity is well under its configured limit. For
@@ -465,8 +472,9 @@ speculative acquire() latency breakdown (in-region, success):
 !!! note "Single-item vs Transaction writes"
     Non-cascade `acquire()` writes a single composite bucket item, so `transact_write()`
     dispatches it as a plain UpdateItem (1 WCU). Cascade mode with 2 items uses
-    TransactWriteItems (2 WCU per item). Adjustments and rollbacks always use
-    independent single-item writes via `write_each()` (1 WCU each).
+    TransactWriteItems (2 WCU per item). Adjustments and rollbacks use
+    independent single-item writes (1 WCU each), except a refund that a shard split spread
+    over several shards, which is one transaction (#857).
 
 ### Environment Selection
 

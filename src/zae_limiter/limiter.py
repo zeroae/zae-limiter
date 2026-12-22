@@ -176,6 +176,42 @@ def _failure_codes(error: BaseException) -> str:
     return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
 
 
+def _speculative_entries(
+    result: "SpeculativeResult", consume: dict[str, int], *, owner: bool
+) -> list[LeaseEntry]:
+    """The lease entries of one speculative write that landed, from its ``ALL_NEW``.
+
+    Keyed on membership in ``consume``, not on the amount. An estimate of 0 is
+    legitimate ("this limit is in play, I'll reconcile the cost afterwards")
+    and still needs a ``LeaseEntry``, or every later adjust()/consume()/
+    release() against it is a silent no-op. A limit the caller never named
+    stays out, which also keeps the reserved ``wcu`` infrastructure limit
+    (carried in ``result.buckets`` but never in ``consume``) out of the lease.
+
+    ``owner`` says the write was the acquiring entity's own, whose entries
+    carry its item's cascade stamps; a parent's, debited by its child's
+    acquire, carry none. Each entry records whether its soft debit is known
+    to have landed, so one that is not never counts toward what a refund may
+    send to another shard after a raise (#857).
+    """
+    return [
+        LeaseEntry(
+            entity_id=state.entity_id,
+            resource=state.resource,
+            limit=Limit.from_bucket_state(state),
+            state=state,
+            consumed=consume[state.limit_name],
+            _shard_id=result.shard_id,
+            _cascade=result.cascade if owner else False,
+            _parent_id=result.parent_id if owner else None,
+            _bypass=result.bypassed,
+            _debit_lost=state.limit_name in result.soft_debits_lost,
+        )
+        for state in result.buckets
+        if state.limit_name in consume
+    ]
+
+
 def _item_overrules_debited_parent(result: "SpeculativeResult") -> bool:
     """Whether the child's item says the warm path's parent write was wrong.
 
@@ -1424,32 +1460,7 @@ class RateLimiter:
             return None, result.shard_id, observed_count, parent_hint
 
         # Child succeeded — build entries from ALL_NEW
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            # Key on membership, not on the amount. An estimate of 0 is
-            # legitimate — "this limit is in play, I'll reconcile the cost
-            # afterwards" — and it still needs a LeaseEntry, or every later
-            # adjust()/consume()/release() against it is a silent no-op. A
-            # limit the caller never named stays out, which also keeps the
-            # reserved `wcu` infrastructure limit (carried in result.buckets
-            # but never in consume) from leaking into the lease.
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
 
         # The child's own item overrules the cache (ADR-146): the parallel path
         # debited the parent on the cache's guess, but this resource's policy,
@@ -1488,22 +1499,7 @@ class RateLimiter:
         # Handle parent result from parallel path (issue #318)
         if result.parent_result is not None:
             if result.parent_result.success:
-                for state in result.parent_result.buckets:
-                    if state.limit_name not in consume:
-                        continue
-                    amount = consume[state.limit_name]
-                    limit = Limit.from_bucket_state(state)
-                    entries.append(
-                        LeaseEntry(
-                            entity_id=state.entity_id,
-                            resource=state.resource,
-                            limit=limit,
-                            state=state,
-                            consumed=amount,
-                            _shard_id=result.parent_result.shard_id,
-                            _bypass=result.parent_result.bypassed,
-                        )
-                    )
+                entries.extend(_speculative_entries(result.parent_result, consume, owner=False))
             else:
                 # The parent shard the fast path judged (or the new one a wcu
                 # doubling added) is where the slow path must look: a missing
@@ -1530,22 +1526,7 @@ class RateLimiter:
             )
 
             if parent_result.success:
-                for state in parent_result.buckets:
-                    if state.limit_name not in consume:
-                        continue
-                    amount = consume[state.limit_name]
-                    limit = Limit.from_bucket_state(state)
-                    entries.append(
-                        LeaseEntry(
-                            entity_id=state.entity_id,
-                            resource=state.resource,
-                            limit=limit,
-                            state=state,
-                            consumed=amount,
-                            _shard_id=parent_result.shard_id,
-                            _bypass=parent_result.bypassed,
-                        )
-                    )
+                entries.extend(_speculative_entries(parent_result, consume, owner=False))
             else:
                 # Identical handling to the warm parallel path, which is what
                 # `_handle_nested_parent_failure` is: the first acquire of an
@@ -1769,32 +1750,7 @@ class RateLimiter:
             return None, parent_hint
 
         # Refill would help — build child entries for parent-only slow path
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            # Key on membership, not on the amount. An estimate of 0 is
-            # legitimate — "this limit is in play, I'll reconcile the cost
-            # afterwards" — and it still needs a LeaseEntry, or every later
-            # adjust()/consume()/release() against it is a silent no-op. A
-            # limit the caller never named stays out, which also keeps the
-            # reserved `wcu` infrastructure limit (carried in result.buckets
-            # but never in consume) from leaking into the lease.
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
 
         try:
             parent_lease = await self._try_parent_only_acquire(
@@ -2336,32 +2292,7 @@ class RateLimiter:
             consume: Amount per limit that was consumed
             result: Successful SpeculativeResult with ALL_NEW buckets
         """
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            # Key on membership, not on the amount. An estimate of 0 is
-            # legitimate — "this limit is in play, I'll reconcile the cost
-            # afterwards" — and it still needs a LeaseEntry, or every later
-            # adjust()/consume()/release() against it is a silent no-op. A
-            # limit the caller never named stays out, which also keeps the
-            # reserved `wcu` infrastructure limit (carried in result.buckets
-            # but never in consume) from leaking into the lease.
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
         # Mirror the sibling speculative path exactly: the UpdateItem has
         # already persisted the initial consumption, so mark it committed —
         # but via _initial_committed, not _committed. Both Lease.adjust() and
