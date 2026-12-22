@@ -278,6 +278,18 @@ refill across any window ([ADR-153](adr/153-admission-contract-for-dripping-limi
 raise splits each shard's balance at the new share in the same transaction that creates the
 new shards, so there is no transient above the configured capacity.
 
+**When a split fails:** a hot shard is split by a raise (a bucket holding a dripping limit) or
+by a doubling (a quota-only bucket). One that loses a race or is throttled is tried again at the
+next `wcu` exhaustion; a throttle is logged as a warning. One that fails for any other reason is
+logged at `ERROR` by the client, as `shard split for resource=<resource> failed (<error codes>);
+the request is decided on the shard it has`, and the slow path decides the request on that shard
+(#868): the bucket keeps limiting, but its hot shard is not split while the failure lasts, so
+alert on that message. After a connection failure the raise's markers can stay until they lapse
+(2 s), and a request that meets one gets the short contended 429. The entity id is never logged.
+A split that IAM denies raises `PermissionDenied` instead, and one whose arithmetic overflows
+raises `RateLimiterUnavailable`, each under both `on_unavailable` modes
+([ALLOW never covers permission errors](guide/unavailability.md#allow-never-covers-permission-errors)).
+
 A **quota** (`Limit.quota()`) never refills, so it is handled differently: a new shard is funded
 by an atomic move off the shard whose grant covers it — or, when no shard covers it, by a fresh
 share — and each shard's ceiling is the share it was granted, not the current share. A doubling
@@ -828,6 +840,7 @@ acquire(entity_id, resource, consume)   [cache hit: cascade=True, parent_id know
    |  +- No ALL_OLD (missing) -> Compensate child, SLOW PATH
    |  +- Missing limit -> Compensate child, SLOW PATH
    |  +- Refill won't help -> Compensate child, RateLimitExceeded
+   |  +- Refill would help, limits= override -> Compensate child, SLOW PATH
    |  +- Refill would help -> Parent-only slow path (keep child)
    |     +- Parent acquire succeeds -> DONE (2 RT, 0.5 RCU, 3 WCU)
    |     +- Parent acquire fails -> Compensate child, SLOW PATH
@@ -836,7 +849,7 @@ acquire(entity_id, resource, consume)   [cache hit: cascade=True, parent_id know
 
 The `ReturnValuesOnConditionCheckFailure=ALL_OLD` response provides the current bucket state on failure, allowing the limiter to determine whether refill would help without an additional read.
 
-**Deferred cascade compensation:** When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails.
+**Deferred cascade compensation:** When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails. A request carrying `acquire(limits=...)` is the exception (#886): the parent-only path plans the parent from its stored config, so such a request compensates the child and takes the full slow path, about 4 WCU more plus the child's read.
 
 **Entity metadata cache (issue #318):** `Repository._entity_cache` stores `{entity_id: (cascade, parent_id)}` as immutable metadata with no TTL. After the first acquire populates the cache (from `ALL_NEW` on speculative success or from the entity META record on slow path), subsequent cascade acquires fire child and parent speculative writes concurrently via `asyncio.gather` inside `speculative_consume()`. This reduces cascade latency from 2 sequential round trips to 1 parallel round trip while maintaining the same WCU cost. In sync mode, `asyncio.gather` is transformed to `self._run_in_executor(lambda: a, lambda: b)` using a lazy `ThreadPoolExecutor(max_workers=2)` for true parallel execution.
 

@@ -264,9 +264,20 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     transaction lost a race (a lost condition or a conflict), or when a
     marker write or the transaction was throttled. Any other failure, such
     as a cancellation with a `ValidationError` reason or with no reason, is
-    raised once the markers are removed (#860), and the limiter treats it as
-    a backend error. The removal is best effort: a marker that cannot be
-    removed, or one left by a connection error, lapses at its deadline. Every
+    raised once the markers are removed (#860). The limiter logs it as an
+    error, with the resource and never the entity id, and lets the slow path
+    decide the request on the shard it has (#868); it does the same when
+    `bump_shard_count` raises, which a throttled doubling does not: it keeps
+    the count and logs a warning. Only an IAM denial or a fill-instant
+    overflow still reaches `acquire()`, which refuses both under every
+    `on_unavailable` mode; when several marker writes fail, a denial is the
+    error raised (#887), also beside one that got no reply, and also a denial
+    behind another error (a client wrapper's own, or a reply raised `from`
+    the denial): the denial itself is then raised. A reply of another code
+    that holds a denial only as implicit context is classified by its own
+    code (#891). The removal is
+    best effort: a marker that cannot be removed, or one left by a connection
+    error, lapses at its deadline. Every
     write that moves a fill instant, `xi` or the shard count must refuse a
     live marker (`schema.raise_guard`). It is optional: on a backend without
     it the limiter calls `bump_shard_count`, as for a quota-only bucket.
@@ -293,6 +304,18 @@ Implement this protocol to use a different storage backend (e.g., for testing).
 
     The lease's commit pins nothing on a backend without the generation cache
     (`_bucket_generations`).
+
+!!! note "New in v0.19.0: `SpeculativeResult.soft_debits_lost` (#890)"
+    A backend that debits a soft limit by a separate write after admission
+    (ADR-154) names, in `soft_debits_lost` on a successful result, each soft
+    limit whose debit it does not know to have landed: the write gave up or
+    failed (also when its reply was lost, so the debit may in fact have
+    landed), or it skipped a limit the item no longer held. The limiter
+    leaves those limits out of the refund of a cascade child whose parent's
+    write failed, balance and `tc` both: for a request carrying a `limits=`
+    override that refund returns the child's soft debits with the rest, and
+    one that was never made must not be returned. The default, an empty set,
+    is right for a backend that debits every limit in the admission write.
 
 !!! warning "Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)"
     Debits, refunds and adjustments add to or subtract from a balance, so a
