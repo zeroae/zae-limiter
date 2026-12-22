@@ -1367,28 +1367,31 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
 
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
 
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
     @pytest.mark.parametrize("denied_shard", [0, 1])
     async def test_a_denial_is_not_hidden_behind_another_shards_failure(
-        self, two_shards, monkeypatch, denied_shard
+        self, limiter, two_shards, clock, monkeypatch, mode, denied_shard
     ) -> None:
         """Each shard's marker write fails on its own; the denial is the one raised (#887)."""
-        from botocore.exceptions import ClientError
-
         repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
         broken = _call_error("InternalServerError", "UpdateItem")
         await _fail_the_marker_write(repo, monkeypatch, 1 - denied_shard, broken)
         await _fail_the_marker_write(repo, monkeypatch, denied_shard, _denied("UpdateItem"))
 
-        with pytest.raises(ClientError, match="AccessDeniedException"):
-            await repo.raise_shards("e1", RESOURCE, 2)
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
 
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
     async def test_a_denial_survives_a_marker_removal_that_cannot_connect(
-        self, two_shards, monkeypatch
+        self, limiter, two_shards, clock, monkeypatch, mode
     ) -> None:
         """Removing the markers set is best effort: its failure never replaces the denial (#887)."""
-        from botocore.exceptions import ClientError, EndpointConnectionError
+        from botocore.exceptions import EndpointConnectionError
 
         repo = two_shards
+        await _drain_wcu(repo, "e1", clock.now)
         await _fail_the_marker_write(repo, monkeypatch, 1, _denied("UpdateItem"))
         client = await repo._get_client()
         real = client.update_item
@@ -1403,8 +1406,9 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
 
         monkeypatch.setattr(client, "update_item", fail)
 
-        with pytest.raises(ClientError, match="AccessDeniedException"):
-            await repo.raise_shards("e1", RESOURCE, 2)
+        with pinned_shard(0), pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
+                pass
         assert len(removals) == 1  # shard 0's marker, which lapses at its deadline
 
 

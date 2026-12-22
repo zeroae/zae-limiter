@@ -607,6 +607,31 @@ class TestCombinedError:
         limiter = SyncRateLimiter(repository=repo)
         assert limiter._combined_error([broken, overflow], []) is overflow
 
+    @pytest.mark.parametrize("on_unavailable", [OnUnavailable.BLOCK, OnUnavailable.ALLOW])
+    def test_an_overflow_on_another_resource_is_never_degraded(self, repo, on_unavailable):
+        """The whole acquire: one resource's backend error, the other's overflow (#887)."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        limiter = SyncRateLimiter(repository=repo)
+        before = _ledger(repo)
+
+        def fail(entity_id, resource, consume, **kwargs):
+            if resource == "search":
+                raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+            raise FillInstantOverflowError("fill instant value 10**40 is outside the range")
+
+        with patch.object(limiter, "_try_speculative_acquire", side_effect=fail):
+            with pytest.raises(RateLimiterUnavailable, match="every on_unavailable mode"):
+                with limiter.acquire(
+                    "user",
+                    "search",
+                    {"rpm": 1},
+                    also={"budget": {"weekly": 1}},
+                    on_unavailable=on_unavailable,
+                ) as lease:
+                    assert not lease.degraded
+        assert _ledger(repo) == before
+
 
 class TestValidation:
     @pytest.fixture
