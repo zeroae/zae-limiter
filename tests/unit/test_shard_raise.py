@@ -1345,6 +1345,67 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
         assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
 
 
+class TestADoublingThatFailsForGoodStillLimits:
+    """A quota-only bucket is doubled, not raised, and its failure took the same way out (#885).
+
+    ``bump_shard_count`` raises whatever is neither a lost condition nor a
+    conflict, inside ``acquire()``: ALLOW admitted on a degraded lease and
+    BLOCK refused a bucket that still works.
+    """
+
+    @staticmethod
+    async def _a_hot_quota_bucket(limiter, clock, monkeypatch, error) -> list[dict[str, Any]]:
+        """One quota-only shard about to double; the doubling's write fails with ``error``."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpd=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        client = await repo._get_client()
+        real = client.update_item
+        refused: list[dict[str, Any]] = []
+
+        async def fail(**kwargs):
+            if kwargs.get("UpdateExpression") != "SET shard_count = :new":
+                return await real(**kwargs)
+            refused.append(kwargs)
+            raise error
+
+        monkeypatch.setattr(client, "update_item", fail)
+        return refused
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_the_slow_path_decides_the_request_on_its_shard(
+        self, limiter, clock, monkeypatch, caplog, mode
+    ) -> None:
+        broken = _call_error("InternalServerError", "UpdateItem")
+        refused = await self._a_hot_quota_bucket(limiter, clock, monkeypatch, broken)
+
+        async with limiter.acquire(
+            "e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode
+        ) as lease:
+            assert not lease.degraded
+
+        assert len(refused) == 1
+        _assert_one_failure_logged(caplog, "InternalServerError")
+        item = await _item(limiter._repository, "e1", 0)
+        assert item["shard_count"] == {"N": "1"}
+        assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "99000"}
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_an_access_denial_is_a_permission_error_under_every_mode(
+        self, limiter, clock, monkeypatch, mode
+    ) -> None:
+        refused = await self._a_hot_quota_bucket(limiter, clock, monkeypatch, _denied("UpdateItem"))
+
+        with pytest.raises(PermissionDenied, match="dynamodb:ConditionCheckItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode):
+                pass
+
+        assert len(refused) == 1
+        item = await _item(limiter._repository, "e1", 0)
+        assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "499000"}
+
+
 class TestAFailedParentRaiseRefundsTheChild:
     """A cascading child is debited before its parent's shard is raised (#865).
 

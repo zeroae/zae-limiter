@@ -1473,7 +1473,7 @@ class SyncRateLimiter:
         a hot cascade parent has to spread off its shard exactly like a hot
         child, or every one of its children keeps hammering the same partition.
 
-        A raise that fails does not decide the request (#868): it
+        A raise or doubling that fails does not decide the request (#868): it
         is logged as an error and the slow path gets the shard it has. Since
         #860 a raise fails for good on anything but a lost race or a throttle,
         and out of ``acquire()`` that read as an outage: ALLOW admitted on a
@@ -1487,7 +1487,7 @@ class SyncRateLimiter:
             count.
 
         Raises:
-            Exception: A failed doubling, and a failed raise ``acquire()`` refuses under every
+            Exception: Only a failed split ``acquire()`` refuses under every
                 mode: an IAM denial (#751) or a fill-instant overflow (#824).
                 Neither heals, so neither is left to the slow path.
         """
@@ -1501,22 +1501,25 @@ class SyncRateLimiter:
         ):
             return (result.shard_id, result.shard_count)
         raise_shards = getattr(self._repository, "raise_shards", None)
-        if raise_shards is not None and any(
-            b.limit_name != WCU_LIMIT_NAME and b.is_dripping_state for b in result.old_buckets or []
-        ):
-            try:
+        try:
+            if raise_shards is not None and any(
+                b.limit_name != WCU_LIMIT_NAME and b.is_dripping_state
+                for b in result.old_buckets or []
+            ):
                 new_count = raise_shards(entity_id, resource, result.shard_count)
-            except Exception as error:
-                if _overflow_in(error) is not None or _access_denied_in(error) is not None:
-                    raise
-                logger.error(
-                    "shard raise for resource=%s failed (%s); the request is decided on the shard it has",
-                    resource,
-                    _failure_codes(error),
+            else:
+                new_count = self._repository.bump_shard_count(
+                    entity_id, resource, result.shard_count
                 )
-                return (result.shard_id, result.shard_count)
-        else:
-            new_count = self._repository.bump_shard_count(entity_id, resource, result.shard_count)
+        except Exception as error:
+            if _overflow_in(error) is not None or _access_denied_in(error) is not None:
+                raise
+            logger.error(
+                "shard raise for resource=%s failed (%s); the request is decided on the shard it has",
+                resource,
+                _failure_codes(error),
+            )
+            return (result.shard_id, result.shard_count)
         if new_count > result.shard_count:
             return (random.randrange(result.shard_count, new_count), new_count)
         return (result.shard_id, new_count)

@@ -266,7 +266,8 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     as a cancellation with a `ValidationError` reason or with no reason, is
     raised once the markers are removed (#860). The limiter logs it as an
     error, with the resource and never the entity id, and lets the slow path
-    decide the request on the shard it has (#868). Only an IAM denial or a fill-instant overflow
+    decide the request on the shard it has (#868); it does the same when
+    `bump_shard_count` raises. Only an IAM denial or a fill-instant overflow
     still reaches `acquire()`, which refuses both under every
     `on_unavailable` mode. The removal is best effort: a marker that cannot be
     removed, or one left by a connection error, lapses at its deadline. Every
