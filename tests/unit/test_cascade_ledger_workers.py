@@ -1,9 +1,10 @@
-"""A cascade's fast-path pair run on workers lists what it landed (#869, #870).
+"""A cascade's fast-path pair run on workers shares its caller's state (#869, #870).
 
 The sync twin's unit tests run in serial mode, where both writes share the
 caller's context. In threadpool mode each write runs on a pool thread, and in
 gevent mode on a greenlet. Neither inherits the caller's context variables,
-so the ledger of landed debits has to reach the worker by another route.
+so the ledger of landed debits and the acquire's write budget have to reach
+the worker by another route.
 """
 
 import warnings
@@ -18,6 +19,7 @@ from tests.unit.test_sync_limiter import (
     _tokens_consumed,
 )
 from zae_limiter import RateLimiterUnavailable
+from zae_limiter.fill_instant import WriteBudget
 from zae_limiter.sync_repository import SyncRepository
 
 
@@ -65,3 +67,17 @@ def test_interrupted_while_the_parents_soft_limit_is_debited(on_workers):
             pytest.fail("an interrupted acquire must not yield a lease")
 
     assert _consumed_by_limit(on_workers) == before
+
+
+def test_both_writes_draw_on_the_acquires_write_budget(on_workers):
+    """One budget per acquire (ADR-154): the child's write and the parent's
+    each spend from the one their caller passed."""
+    _a_cascade(on_workers)
+    budget = WriteBudget()
+
+    result = on_workers._repository.speculative_consume(
+        "user", "gpt-4", {"rpm": 1}, write_budget=budget
+    )
+
+    assert result.success
+    assert budget.sent == 2

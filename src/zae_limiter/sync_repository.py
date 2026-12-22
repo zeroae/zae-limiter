@@ -4840,9 +4840,11 @@ class SyncRepository:
                 else:
                     parent_shard_id, _parent_count = self.select_shard(parent_id_cached, resource)
                 landed = _LANDED_DEBITS.get()
+                budget = _WRITE_BUDGET.get()
 
                 def one(target: str, shard: int) -> SpeculativeResult | Exception:
-                    token = _LANDED_DEBITS.set(landed)
+                    ledger = _LANDED_DEBITS.set(landed)
+                    shared = _WRITE_BUDGET.set(budget)
                     try:
                         outcome = self._speculative_consume_single(
                             target, resource, consume, ttl_seconds, shard_id=shard, now_ms=now_ms
@@ -4850,7 +4852,8 @@ class SyncRepository:
                     except Exception as exc:
                         return exc
                     finally:
-                        _LANDED_DEBITS.reset(token)
+                        _WRITE_BUDGET.reset(shared)
+                        _LANDED_DEBITS.reset(ledger)
                     if outcome.success and landed is not None:
                         landed.append((target, outcome))
                     return outcome

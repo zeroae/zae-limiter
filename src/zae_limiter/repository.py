@@ -5601,7 +5601,8 @@ class Repository:
         # Every write of this call draws on one budget (ADR-154): a cascade's
         # child and parent, and every resource of a multi-resource acquire
         # when the limiter passes one. Carried in a context variable, which
-        # the concurrent child and parent writes inherit.
+        # the concurrent child and parent writes inherit as asyncio tasks and
+        # are handed when the sync twin runs them on workers.
         token = _WRITE_BUDGET.set(
             write_budget if write_budget is not None else fill_instant.WriteBudget()
         )
@@ -5684,12 +5685,17 @@ class Repository:
                 # with the other's error, and a debit known to have landed is
                 # listed for the caller to refund.
                 landed = _LANDED_DEBITS.get()
+                budget = _WRITE_BUDGET.get()
 
                 async def one(target: str, shard: int) -> SpeculativeResult | Exception:
-                    # The sync twin can run this on a pool thread, which does
-                    # not inherit the caller's context: hand it the ledger, so
-                    # a write that lists itself finds it there too (#869).
-                    token = _LANDED_DEBITS.set(landed)
+                    # The sync twin can run this on a pool thread or a
+                    # greenlet, which does not inherit the caller's context:
+                    # hand it the ledger, so a write that lists itself finds
+                    # it there too (#869), and the acquire's one write budget
+                    # (ADR-154), or each write would draw on a budget of its
+                    # own.
+                    ledger = _LANDED_DEBITS.set(landed)
+                    shared = _WRITE_BUDGET.set(budget)
                     try:
                         outcome = await self._speculative_consume_single(
                             target, resource, consume, ttl_seconds, shard_id=shard, now_ms=now_ms
@@ -5697,7 +5703,8 @@ class Repository:
                     except Exception as exc:
                         return exc
                     finally:
-                        _LANDED_DEBITS.reset(token)
+                        _WRITE_BUDGET.reset(shared)
+                        _LANDED_DEBITS.reset(ledger)
                     if outcome.success and landed is not None:
                         landed.append((target, outcome))
                     return outcome
