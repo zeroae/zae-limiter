@@ -60,6 +60,8 @@ from .lease import (
     credit_ceilings,
     credit_image,
     known_generation,
+    read_off_another_generation,
+    settle_rejected_siblings,
     write_credit,
 )
 from .models import (
@@ -4532,6 +4534,22 @@ class RateLimiter:
                 anchor=not violations,
             )
         if violations:
+            try:
+                # A short sibling of another generation than shard 0's quotes
+                # a balance that is not this bucket's (#863): contended, or
+                # planned again, as its commit would have been.
+                await settle_rejected_siblings(self._repository, entries, now_ms)
+            except RateLimitExceeded:
+                raise
+            except Exception as exc:
+                # The rejection stands: a backend error here would let
+                # on_unavailable=ALLOW admit a request that was rejected.
+                # Never the entity id: it is routinely an API key.
+                logger.warning(
+                    "A rejected pass's shards on resource %r could not be checked: %r",
+                    resource,
+                    exc,
+                )
             if _commits_when_rejected(entries):
                 # The move's rf-locked write carries this pass's stamps too.
                 await self._commit_rejected_moves(entries, carriers)
@@ -4749,6 +4767,8 @@ class RateLimiter:
         for entry in entries:
             if entry._is_new or entry._seed:
                 continue  # nothing on the item to correct
+            if read_off_another_generation(self._repository, entry):
+                continue  # not shard 0's bucket's (#863): never written
             key = (entry.entity_id, entry.resource, entry._shard_id)
             bypass, soft = plans.get(key, (None, {}))
             if entry._bypass:

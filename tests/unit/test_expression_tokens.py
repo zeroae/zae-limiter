@@ -1178,13 +1178,18 @@ class TestCompositeBuilders:
         values = item["Update"]["ExpressionAttributeValues"]
         assert (values[":qg0"], values[":ql0"]) == ({"N": "1"}, {"N": "2"})
 
-    def test_quota_count_freeze(self) -> None:
-        assert_expression_safe(
-            _repo()._build_quota_count_freeze("e", "r", 0, 4, [(DOTTED, 2), (HYPHENATED, 1)])
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_quota_count_freeze(self, generation: int) -> None:
+        """#876: a count raise is pinned on the generation its sibling was read at."""
+        kwargs = _repo()._build_quota_count_freeze(
+            "e", "r", 1, 4, [(DOTTED, 2), (HYPHENATED, 1)], generation
         )
+        assert_expression_safe(kwargs)
+        assert kwargs["ExpressionAttributeNames"]["#sg"] == "sgen"
+        assert kwargs["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
 
     def test_quota_count_freeze_without_quotas(self) -> None:
-        assert_expression_safe(_repo()._build_quota_count_freeze("e", "r", 1, 4, []))
+        assert_expression_safe(_repo()._build_quota_count_freeze("e", "r", 1, 4, [], 7))
 
     def test_quota_donor_debit_without_a_period_guard(self) -> None:
         for item in _repo().build_quota_donor_debits(
@@ -1425,9 +1430,24 @@ class TestAggregatorWrites:
         for item in items:
             assert_expression_safe(item["Update"])
 
-    def test_path_1_freeze(self) -> None:
-        kwargs = _quota_count_freeze({"PK": "p", "SK": "s"}, 4, [(DOTTED, 2), (HYPHENATED, 1)])
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_clone_donor_update_on_its_generation(self, generation: int) -> None:
+        """#863: a clone's move is pinned on the generation its donor was read at."""
+        debit = QuotaDonorDebit(1, DOTTED, 1_000, 2, None, None, generation=generation)
+        (item,) = _donor_update_items("t", "ns", "user-1", "api", [debit])
+        assert_expression_safe(item["Update"])
+        assert item["Update"]["ExpressionAttributeNames"]["#sg"] == "sgen"
+        assert item["Update"]["ExpressionAttributeValues"][":sg"] == generation
+
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_path_1_freeze(self, generation: int) -> None:
+        """#863: Path 1's freeze is pinned on the generation of shard 0's image."""
+        kwargs = _quota_count_freeze(
+            {"PK": "p", "SK": "s"}, 4, [(DOTTED, 2), (HYPHENATED, 1)], generation
+        )
         assert_expression_safe(kwargs)
+        assert kwargs["ExpressionAttributeNames"]["#sg"] == "sgen"
+        assert kwargs["ExpressionAttributeValues"][":sg"] == generation
 
 
 class TestRaiseWrites:
@@ -1666,6 +1686,27 @@ class TestClientWritesThroughMoto:
         assert [next(iter(item)) for item in sent] == ["Put", "Update", "ConditionCheck"]
         for item in sent:
             assert_expression_safe(next(iter(item.values())))
+
+    async def test_shard_count_stamps(self, limiter: RateLimiter) -> None:
+        """#876: a doubling's write to shard 0 and its stamp on each sibling
+        reach moto token-safe, the stamp pinned on the bucket's generation."""
+        repo = limiter._repository
+        await repo.set_limits("user-1", [Limit.quota(DOTTED, 10, cron="0 0 * * *")], resource="api")
+        async with limiter.acquire("user-1", "api", consume={DOTTED: 1}):
+            pass
+        assert await repo.bump_shard_count("user-1", "api", 1) == 2
+        with patch("zae_limiter.repository.random.randrange", return_value=1):
+            async with limiter.acquire("user-1", "api", consume={DOTTED: 1}):
+                pass
+        client = await repo._get_client()
+        spy = await self._spy(repo)
+        with patch.object(client, "update_item", spy.forward):
+            assert await repo.bump_shard_count("user-1", "api", 2) == 4
+        doubling, stamp = (call.kwargs for call in spy.call_args_list)
+        assert_expression_safe(doubling)
+        assert_expression_safe(stamp)
+        assert stamp["Key"]["PK"]["S"] == pk_bucket(repo._namespace_id, "user-1", "api", 1)
+        assert stamp["ExpressionAttributeNames"]["#sg"] == "sgen"
 
     async def test_collapse(self, limiter: RateLimiter) -> None:
         """ADR-157 (#859): every write of a collapse reaches moto token-safe and

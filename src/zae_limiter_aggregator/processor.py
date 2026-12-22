@@ -65,6 +65,7 @@ from zae_limiter.schema import (
     WCU_LIMIT_NAME,
     bucket_attr,
     decode_stamp,
+    generation_pin,
     gsi2_pk_resource,
     gsi2_sk_bucket,
     gsi2_sk_usage,
@@ -1944,6 +1945,26 @@ def _stored_count(item: dict[str, Any]) -> int:
     return max(1, int(item.get("shard_count", 1)))
 
 
+def _item_generation(item: dict[str, Any]) -> int:
+    """The bucket generation a ``Table`` item carries (ADR-157); 0, the oldest, if none."""
+    raw = item.get(BUCKET_FIELD_SGEN)
+    return int(raw) if raw is not None else 0
+
+
+def _generation_pin(generation: int, names: dict[str, str], values: dict[str, Any]) -> str:
+    """``schema.generation_pin`` with a native value, for the ``Table`` resource.
+
+    The term a shard-count stamp, a grant-size freeze and a donor debit carry
+    (ADR-157, #863, #876): the item is still in the bucket generation the
+    stream image or the read showed. Generation 0 also matches an item with no
+    ``sgen``.
+    """
+    typed: dict[str, Any] = {}
+    expression = generation_pin(generation, names, typed)
+    values.update({key: int(value["N"]) for key, value in typed.items()})
+    return expression
+
+
 def _quota_sibling_from_image(
     shard_id: int,
     item: dict[str, Any],
@@ -2009,7 +2030,8 @@ def _donor_debit(
     Mirrors ``Repository._donor_debit``: a session quota is guarded on the
     donor's ``wa`` as read, a calendar quota on ``rf`` at or past the reset
     edge in force; a legacy donor (no ``gc``) is matched on the count it
-    actually stores.
+    actually stores. The debit is pinned on the bucket generation the donor
+    was read at (ADR-157, #863).
     """
     reset_sched, rsa = reset_rule
     guard_rf_ms: int | None = None
@@ -2028,6 +2050,7 @@ def _donor_debit(
         guard_rf_ms=guard_rf_ms,
         guard_wa_ms=guard_wa_ms,
         legacy_shard_count=_stored_count(donor) if legacy else None,
+        generation=_item_generation(donor),
     )
 
 
@@ -2044,7 +2067,8 @@ def _donor_update_items(
     condition, same positional tokens (#634): ``ADD tk -x`` under the donor
     existing, still holding ``x``, still carrying the grant count read (or,
     with no ``gc``, the ``shard_count`` read), and its grant still in the
-    current period (calendar ``rf >= edge``; session ``wa`` unchanged).
+    current period (calendar ``rf >= edge``; session ``wa`` unchanged), and
+    still in the bucket generation it was read at (ADR-157, #863).
     Several quotas moving off one donor share one ``Update``: a transaction
     may touch an item once.
 
@@ -2083,6 +2107,8 @@ def _donor_update_items(
                 names[f"#qw{i}"] = bucket_attr(debit.limit_name, BUCKET_FIELD_WA)
                 values[f":qw{i}"] = debit.guard_wa_ms
                 conds.append(f"#qw{i} = :qw{i}")
+        if group[0].generation is not None:
+            conds.append(_generation_pin(group[0].generation, names, values))
         items.append(
             {
                 "Update": {
@@ -2102,13 +2128,15 @@ def _donor_update_items(
 
 
 def _quota_count_freeze(
-    key: dict[str, str], new_count: int, quota_grants: list[tuple[str, int]]
+    key: dict[str, str], new_count: int, quota_grants: list[tuple[str, int]], generation: int
 ) -> dict[str, Any]:
     """Path 1's raise for a shard carrying a legacy quota, with its grant size frozen.
 
     The Lambda mirror of ``Repository._build_quota_count_freeze``:
     ``SET shard_count = :new, gc = if_not_exists(gc, :g)`` per quota, under
-    ``shard_count < :new``. Raising a legacy (no ``gc``) item's count alone
+    ``shard_count < :new`` and the item still carrying ``generation``, the
+    bucket generation of the doubling (ADR-157, #876): a shard of another one
+    is not this bucket's. Raising a legacy (no ``gc``) item's count alone
     would shrink the grant the planner read it at to the new count — a slot it
     still covers would be minted again later — and fail the donor debit's
     legacy branch. Native values: this goes through the ``Table`` resource.
@@ -2120,10 +2148,11 @@ def _quota_count_freeze(
         names[f"#qf{i}"] = bucket_attr(name, BUCKET_FIELD_GC)
         values[f":qo{i}"] = grant_count
         sets.append(f"#qf{i} = if_not_exists(#qf{i}, :qo{i})")
+    pin = _generation_pin(generation, names, values)
     return {
         "Key": key,
         "UpdateExpression": "SET " + ", ".join(sets),
-        "ConditionExpression": "#qsc < :qnew",
+        "ConditionExpression": f"#qsc < :qnew AND {pin}",
         "ExpressionAttributeNames": names,
         "ExpressionAttributeValues": values,
     }
@@ -2269,6 +2298,7 @@ def _repair_quota_clones(
     clones: list[int],
     quota_names: list[str],
     seen_count: int,
+    generation: int,
 ) -> None:
     """Raise quota clones a later doubling overtook while they were created (ADR-145).
 
@@ -2278,24 +2308,31 @@ def _repair_quota_clones(
     would then reset at ``new_count`` every period beside a shard created at
     the higher count that covers one of its slots. So, once per record that
     created a quota clone: one strongly consistent ``GetItem`` of shard 0's
-    ``shard_count`` (1 RCU), compared with the counts the old shards already
-    read; when either is higher, each created clone is raised with its current
-    grant frozen at ``new_count`` (:func:`_quota_count_freeze`). Shard 0 is
-    never written. A failure — a ``ClientError`` or a ``BotoCoreError`` such
-    as a dropped connection — is logged, without the entity id, and swallowed:
+    ``shard_count`` and generation (1 RCU), compared with the counts the old
+    shards already read; when either is higher, each created clone is raised
+    with its current grant frozen at ``new_count`` (:func:`_quota_count_freeze`,
+    pinned on ``generation``, the one the clones were created in). A shard 0
+    that has left that generation is another bucket's: nothing is raised
+    (ADR-157, #863). Shard 0 is never written. A failure — a ``ClientError``
+    or a ``BotoCoreError`` such as a dropped connection — is logged, without
+    the entity id, and swallowed:
     the clones exist and are funded; only the next period's grant is at stake,
     and failing the stream batch would re-drive writes that already landed.
     """
     try:
         response = table.get_item(
             Key={"PK": pk_bucket(namespace_id, entity_id, resource, 0), "SK": sk_state()},
-            ProjectionExpression="shard_count",
+            ProjectionExpression="shard_count, #g",
+            ExpressionAttributeNames={"#g": BUCKET_FIELD_SGEN},
             ConsistentRead=True,
         )
     except (ClientError, BotoCoreError) as e:
         _log_clone_repair_failure(resource, 0, e)
         return
-    current = max(seen_count, _stored_count(response.get("Item") or {}))
+    head = response.get("Item") or {}
+    if head and _item_generation(head) != generation:
+        return
+    current = max(seen_count, _stored_count(head))
     if current <= new_count:
         return
     # One clone's failure skips only that clone: each write is independent.
@@ -2303,7 +2340,9 @@ def _repair_quota_clones(
         key = {"PK": pk_bucket(namespace_id, entity_id, resource, shard), "SK": sk_state()}
         try:
             table.update_item(
-                **_quota_count_freeze(key, current, [(name, new_count) for name in quota_names])
+                **_quota_count_freeze(
+                    key, current, [(name, new_count) for name in quota_names], generation
+                )
             )
         except ClientError as e:
             if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
@@ -2344,7 +2383,10 @@ def propagate_shard_count(
     Only propagates from shard 0. Two code paths:
     - Existing shards (1..old_count-1): UpdateItem with shard_count < :new;
       a shard carrying a quota also has the grant size it was read at frozen
-      (``gc = if_not_exists(gc, :g)``, ADR-145 R5).
+      (``gc = if_not_exists(gc, :g)``, ADR-145 R5). Each write is pinned on
+      the bucket generation shard 0's NewImage carries (ADR-157, #876): a
+      record delivered after a collapse must not stamp a shard of the bucket
+      that replaced it.
     - New shards (old_count..new_count-1): PutItem cloned from shard 0's
       NewImage with adjusted PK/GSI keys and effective token capacity.
       Uses attribute_not_exists(PK) to avoid overwriting client-created items.
@@ -2355,7 +2397,11 @@ def propagate_shard_count(
       covering its slot — its parent ``target % old_count`` — in one
       ``TransactWriteItems`` with the Put (ADR-145), or granted fresh when no
       sibling covers it. When the item carries a quota, the old shards are
-      read once (strongly consistent ``GetItem`` each) before Path 1.
+      read once (strongly consistent ``GetItem`` each) before Path 1. A
+      sibling of another generation than the image's is left out of that
+      read's result (#863): it is not stamped, covers no slot and donates
+      nothing. A shard 0 read at another generation ends the propagation:
+      the record's bucket is gone.
 
     Args:
         table: boto3 Table resource
@@ -2415,6 +2461,8 @@ def propagate_shard_count(
         return 0
 
     updated = 0
+    # The generation the doubling was made in: every write below stays in it.
+    generation = int(new_image.get(BUCKET_FIELD_SGEN, {}).get("N", "0"))
 
     # Deserialize wire format ({"S": "val"}, {"N": "1"}) to Python types
     # because table.put_item() (boto3 Table resource) auto-serializes.
@@ -2523,6 +2571,22 @@ def propagate_shard_count(
             old_items = {}
             read_failed = True
     if quota_shares and clone_error is None and not read_failed:
+        head = old_items.get(0)
+        if head is not None and _item_generation(head) != generation:
+            # A collapse or a re-creation since the image: the shards of the
+            # record's generation are retired, the others another bucket's.
+            logger.debug(
+                "Shard count propagation skipped - shard 0 has left the record's generation",
+                resource=resource,
+                record_count=new_count,
+            )
+            return updated
+        # Only shard 0 says which generation a bucket is in (ADR-157, #863).
+        old_items = {
+            shard: item
+            for shard, item in old_items.items()
+            if not shard or _item_generation(item) == generation
+        }
         # Every quota each sibling carries is frozen when Path 1 raises it,
         # not only the ones shard 0's image carries: a legacy quota left
         # unfrozen would read as granted at the raised count (design §9).
@@ -2560,20 +2624,22 @@ def propagate_shard_count(
         ] + extra_frozen.get(target_shard, [])
         try:
             if frozen:
-                table.update_item(**_quota_count_freeze(key, new_count, frozen))
+                table.update_item(**_quota_count_freeze(key, new_count, frozen, generation))
             else:
+                names: dict[str, str] = {}
+                values: dict[str, Any] = {":new": new_count}
+                pin = _generation_pin(generation, names, values)
                 table.update_item(
                     Key=key,
                     UpdateExpression="SET shard_count = :new",
-                    ConditionExpression="shard_count < :new",
-                    ExpressionAttributeValues={
-                        ":new": new_count,
-                    },
+                    ConditionExpression=f"shard_count < :new AND {pin}",
+                    ExpressionAttributeNames=names,
+                    ExpressionAttributeValues=values,
                 )
             updated += 1
         except ClientError as e:
             if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                continue  # Higher value already present
+                continue  # Higher value already present, or another generation's
             raise
 
     if clone_error is not None:
@@ -2766,6 +2832,7 @@ def propagate_shard_count(
             created_clones,
             list(quota_shares),
             max(stored_counts, default=new_count),
+            generation,
         )
 
     if updated > 0:

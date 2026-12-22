@@ -8204,6 +8204,9 @@ class Repository:
             retries: nothing was doubled, and a warning is logged for a
             throttle (#885).
 
+        The siblings are stamped in the bucket generation shard 0 doubled in
+        (:meth:`_propagate_shard_count`, #876).
+
         Raises:
             ClientError: Any other failure of the write. Inside ``acquire()``
                 the limiter logs it and decides the request on the shard it
@@ -8213,6 +8216,8 @@ class Repository:
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
         generation: int | None = None
+        # The generation to stamp the siblings in, when this call owns that.
+        stamps: int | None = None
         if current_count >= schema.MAX_SHARD_COUNT:
             # Refused: the share per shard would fall below what a request
             # can use, and an exhausted shard must not drive doubling forever
@@ -8234,7 +8239,7 @@ class Repository:
         new_count = current_count * 2
         client = await self._get_client()
         try:
-            await self._update_item_retrying_conflict(
+            response = await self._update_item_retrying_conflict(
                 client,
                 stamp=True,
                 TableName=self.table_name,
@@ -8259,12 +8264,13 @@ class Repository:
                     ":new": {"N": str(new_count)},
                     ":fence": {"N": str(schema.COLLAPSE_FENCE)},
                 },
+                # The item as doubled says which generation it doubled in.
+                ReturnValues="ALL_NEW",
                 ReturnValuesOnConditionCheckFailure="ALL_OLD",
             )
             effective_count = new_count
-            won = True
+            stamps = generation = _stamped_sgen(response.get("Attributes") or {})
         except ClientError as e:
-            won = False
             if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 # Another client already doubled: adopt the winner's count —
                 # but never a lower one. Shard 0 can lag its siblings (a TTL
@@ -8278,7 +8284,8 @@ class Repository:
                 # count we wrote ourselves, and nobody else will update the
                 # siblings (1250 admitted against 1000). Their stamps are
                 # conditional, so doing it beside a real winner is a no-op.
-                won = _was_resent(e) and winner_count == new_count
+                if _was_resent(e) and winner_count == new_count:
+                    stamps = _stamped_sgen(winner)
                 if "shard_count" in winner:
                     # A winner stamped with a newer bucket generation is a
                     # collapse (ADR-157): its count replaces ours even when it
@@ -8308,7 +8315,7 @@ class Repository:
             else:
                 raise
 
-        if won:
+        if stamps is not None:
             # We won the bump, so we own propagating the new count to the
             # shards that already exist (1..current_count-1). The aggregator's
             # Path 1 does this from the stream, but with --no-aggregator
@@ -8325,7 +8332,9 @@ class Repository:
             # stamp retries its own conflicts; one that still fails is logged
             # and left to the next propagation or the aggregator.
             try:
-                await self._propagate_shard_count(entity_id, resource, current_count, new_count)
+                await self._propagate_shard_count(
+                    entity_id, resource, current_count, new_count, stamps
+                )
             except Exception as exc:
                 # Never the entity id: it is routinely an API key.
                 logger.warning(
@@ -8543,7 +8552,7 @@ class Repository:
         return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
 
     async def _propagate_shard_count(
-        self, entity_id: str, resource: str, old_count: int, new_count: int
+        self, entity_id: str, resource: str, old_count: int, new_count: int, generation: int
     ) -> int:
         """Stamp ``new_count`` on the shards that already exist.
 
@@ -8559,12 +8568,22 @@ class Repository:
         monotonic, so racing with the aggregator or another client is a no-op
         rather than a conflict.
 
+        Each is also pinned on ``generation``, the bucket generation shard 0
+        doubled in (ADR-157, #876; 0 also matches an item with no ``sgen``):
+        a stamp held back across a collapse landed on a shard of the bucket
+        that replaced it, which then stored a count shard 0 never held. A
+        sibling of another generation is not this bucket's (#863): it is left
+        as it is and not counted. One conditional write per sibling, no read.
+
         Returns:
             The number of shards actually updated.
         """
         if old_count <= 1:
             return 0
         client = await self._get_client()
+        names: dict[str, str] = {}
+        values: dict[str, Any] = {":new": {"N": str(new_count)}}
+        condition = "shard_count < :new AND " + schema.generation_pin(generation, names, values)
 
         async def stamp(target_shard: int) -> int:
             try:
@@ -8583,14 +8602,16 @@ class Repository:
                         "SK": {"S": schema.sk_state()},
                     },
                     UpdateExpression="SET shard_count = :new",
-                    ConditionExpression="shard_count < :new",
-                    ExpressionAttributeValues={":new": {"N": str(new_count)}},
+                    ConditionExpression=condition,
+                    ExpressionAttributeNames=names,
+                    ExpressionAttributeValues=values,
                 )
                 return 1
             except ClientError as e:
                 code = e.response.get("Error", {}).get("Code")
                 if code == "ConditionalCheckFailedException":
-                    return 0  # Already at or above the new count
+                    # Already at or above the new count, or another generation's.
+                    return 0
                 if _is_item_transaction_conflict(e):
                     # Still contended after the retries: leave this sibling and
                     # stamp the rest, so one busy shard cannot stop the others
@@ -12380,7 +12401,10 @@ class Repository:
                 sizes[sid].extend(self._legacy_quota_sizes(sid, plan.stored[sid], planned, now_ms))
             if lagging:
                 await self._freeze_and_raise_shard_counts(
-                    entity_id, resource, [(sid, sizes[sid]) for sid in lagging], plan.count
+                    entity_id,
+                    resource,
+                    [(sid, sizes[sid], _stamped_sgen(plan.stored[sid])) for sid in lagging],
+                    plan.count,
                 )
                 if self._bucket_generations.get(key) != generation:
                     # Another generation was learned while the raise was being
@@ -12498,7 +12522,7 @@ class Repository:
         self,
         entity_id: str,
         resource: str,
-        lagging: Sequence[tuple[int, Sequence[tuple[str, int]]]],
+        lagging: Sequence[tuple[int, Sequence[tuple[str, int]], int]],
         new_count: int,
     ) -> int:
         """Raise lagging siblings to ``new_count``, freezing their legacy grant size (R5).
@@ -12514,8 +12538,13 @@ class Repository:
         balance showed a grant sized at a lower count (R7). The generic
         :meth:`_propagate_shard_count` is left alone.
 
+        Each write is pinned on the bucket generation its sibling was read at
+        (ADR-157, #863): the item a collapse or a re-creation put at the key
+        since is another bucket's, and is neither raised nor frozen.
+
         Args:
-            lagging: ``(shard_id, [(quota_name, grant_count), ...])`` each.
+            lagging: ``(shard_id, [(quota_name, grant_count), ...],
+                generation)`` each, the generation the one the item was read at.
             new_count: The count to raise them to.
 
         Returns:
@@ -12523,7 +12552,9 @@ class Repository:
         """
         client = await self._get_client()
 
-        async def raise_one(shard_id: int, quota_grants: Sequence[tuple[str, int]]) -> int:
+        async def raise_one(
+            shard_id: int, quota_grants: Sequence[tuple[str, int]], generation: int
+        ) -> int:
             try:
                 # Retried on a transaction conflict (#729); one that outlasts
                 # the retries propagates, and the acquire answers it with the
@@ -12532,13 +12563,14 @@ class Repository:
                     client,
                     stamp=True,
                     **self._build_quota_count_freeze(
-                        entity_id, resource, shard_id, new_count, quota_grants
+                        entity_id, resource, shard_id, new_count, quota_grants, generation
                     ),
                 )
                 return 1
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                    return 0  # Already at or above the new count
+                    # Already at or above the new count, or another generation's.
+                    return 0
                 raise
 
         # List comprehension over a single-name target, not a generator and not
@@ -12554,11 +12586,17 @@ class Repository:
         shard_id: int,
         new_count: int,
         quota_grants: Sequence[tuple[str, int]],
+        generation: int,
     ) -> dict[str, Any]:
-        """``SET shard_count = :new, gc = if_not_exists(gc, :g)`` per quota (#634 tokens)."""
+        """``SET shard_count = :new, gc = if_not_exists(gc, :g)`` per quota (#634 tokens).
+
+        Under ``shard_count < :new`` and the item still carrying
+        ``generation``, the bucket generation its caller read (ADR-157, #863).
+        """
         names: dict[str, str] = {"#qsc": "shard_count"}
         sets = ["#qsc = :qnew"]
-        values = {":qnew": {"N": str(new_count)}}
+        values: dict[str, Any] = {":qnew": {"N": str(new_count)}}
+        pin = schema.generation_pin(generation, names, values)
         for i, (name, grant_count) in enumerate(quota_grants):
             names[f"#qf{i}"] = schema.bucket_attr(name, schema.BUCKET_FIELD_GC)
             values[f":qo{i}"] = {"N": str(grant_count)}
@@ -12570,7 +12608,7 @@ class Repository:
                 "SK": {"S": schema.sk_state()},
             },
             "UpdateExpression": "SET " + ", ".join(sets),
-            "ConditionExpression": "#qsc < :qnew",
+            "ConditionExpression": f"#qsc < :qnew AND {pin}",
             "ExpressionAttributeNames": names,
             "ExpressionAttributeValues": values,
         }
@@ -12594,34 +12632,28 @@ class Repository:
         over-admission of one new share per period.
 
         So after the ``Put`` lands: one **strongly consistent** projected
-        ``GetItem`` of shard 0's ``shard_count`` (1 RCU), and, only when it is
-        higher, the grant-size freeze (:meth:`_build_quota_count_freeze`):
+        ``GetItem`` of shard 0's ``shard_count`` and generation (1 RCU), and,
+        only when the count is higher, the grant-size freeze
+        (:meth:`_build_quota_count_freeze`):
         ``SET shard_count = :new, gc = if_not_exists(gc, :old)`` under
-        ``shard_count < :new``. The current grant keeps the size it was planned
-        at; the next reset grants at the new count. Shard 0 is never written.
+        ``shard_count < :new`` and the created item carrying shard 0's
+        generation (ADR-157, #863: an item of another one is not shard 0's
+        bucket's, and its count is not shard 0's to raise). The current grant
+        keeps the size it was planned at; the next reset grants at the new
+        count. Shard 0 is never written.
 
         Returns:
             True when the created item was raised.
         """
         if shard_id == 0 or not quota_names:
             return False
-        client = await self._get_client()
-        response = await client.get_item(
-            TableName=self.table_name,
-            Key={
-                "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
-                "SK": {"S": schema.sk_state()},
-            },
-            ProjectionExpression="#qsc",
-            ExpressionAttributeNames={"#qsc": "shard_count"},
-            ConsistentRead=True,
-        )
-        item = response.get("Item")
-        if not item:
+        stamp = await self._read_shard_0_stamp(entity_id, resource)
+        if stamp is None:
             return False
-        current = self._stored_shard_count(item)
+        current, generation = stamp
         if current <= created_count:
             return False
+        client = await self._get_client()
         try:
             await self._update_stamp(
                 client,
@@ -12631,11 +12663,12 @@ class Repository:
                     shard_id,
                     current,
                     [(name, created_count) for name in quota_names],
+                    generation,
                 ),
             )
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                return False  # Already raised by another writer
+                return False  # Already raised by another writer, or another generation's
             raise
         return True
 
@@ -14351,6 +14384,7 @@ class Repository:
                                 self._legacy_quota_sizes(
                                     shard.shard_id, raw[shard.shard_id], set(), now_ms
                                 ),
+                                _stamped_sgen(raw[shard.shard_id]),
                             )
                             for shard in lagging
                         ],

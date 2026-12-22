@@ -497,7 +497,7 @@ class TestPlanQuotaShard:
         )
         with patch.object(client, "update_item", side_effect=error):
             raised = await repo._freeze_and_raise_shard_counts(
-                "e1", RESOURCE, [(0, [("rpd", 2)])], 4
+                "e1", RESOURCE, [(1, [("rpd", 2)], 0)], 4
             )
             assert raised == 0
 
@@ -510,7 +510,7 @@ class TestPlanQuotaShard:
         )
         with patch.object(client, "update_item", side_effect=error):
             with pytest.raises(ClientError):
-                await repo._freeze_and_raise_shard_counts("e1", RESOURCE, [(0, [("rpd", 2)])], 4)
+                await repo._freeze_and_raise_shard_counts("e1", RESOURCE, [(1, [("rpd", 2)], 0)], 4)
 
     async def test_a_corrupt_grant_count_reads_as_the_shard_count(self, limiter):
         """A stored ``gc < 1`` must not become a modulus of zero."""

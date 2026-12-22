@@ -241,7 +241,8 @@ class TestAStampIsStillRetried:
         faults.sends.clear()
         faults.lose("UpdateItem", match=is_bucket, status=500, land=False)
 
-        assert await repo._propagate_shard_count("e", "r", 2, 4) == 1
+        generation = int((await _bucket(limiter)).get("sgen", {"N": "0"})["N"])
+        assert await repo._propagate_shard_count("e", "r", 2, 4, generation) == 1
 
         assert faults.count("UpdateItem", is_bucket) == 2
         assert (await _bucket(limiter, shard=1))["shard_count"] == {"N": "4"}

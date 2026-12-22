@@ -506,8 +506,8 @@ def test_the_gc_detector_sees_a_gc_write():
         grant_counts={"cal": 4},
         pin_shard_count=4,
     )["Update"]
-    freeze = repo._build_quota_count_freeze("e", "r", 1, 4, [("cal", 2)])
-    aggregator_freeze = processor._quota_count_freeze({"PK": "p", "SK": "s"}, 4, [("cal", 2)])
+    freeze = repo._build_quota_count_freeze("e", "r", 1, 4, [("cal", 2)], 0)
+    aggregator_freeze = processor._quota_count_freeze({"PK": "p", "SK": "s"}, 4, [("cal", 2)], 0)
     assert _writes_gc(normal) and _writes_gc(freeze) and _writes_gc(aggregator_freeze)
 
 

@@ -13499,7 +13499,7 @@ class TestDoublingSurvivesASiblingStampConflict:
         def conflicted(**kwargs):
             if (
                 kwargs.get("Key", {}).get("PK", {}).get("S") == sibling_pk
-                and kwargs.get("ConditionExpression") == "shard_count < :new"
+                and kwargs.get("ConditionExpression", "").startswith("shard_count < :new")
                 and (state["left"] > 0)
             ):
                 state["left"] -= 1
@@ -13567,24 +13567,35 @@ class TestFreezeConflictIsContention:
 
     QUOTA = Limit.quota("rpd", 1000, cron="0 0 * * *")
 
-    def _lagging_shard0(self, sync_limiter, entity_id: str):
-        """Shard 0 granted half the quota at count 2 (covers slots 0 and 2);
-        the client believes the count is 4, so slot 3 is a fresh grant and
-        shard 0 lags the planned count."""
+    def _lagging_sibling(self, sync_limiter, entity_id: str):
+        """Shard 0 at count 4; shard 1 still at count 2, granted half the quota
+        there (it covers slots 1 and 3). Slot 2 is a fresh grant, and shard 1
+        lags the planned count. A plan never raises shard 0 (#877), so the
+        lagging shard is a sibling."""
         repo = sync_limiter._repository
         now_ms = freeze_clock(repo)
         sync_limiter.create_entity(entity_id)
         sync_limiter.set_system_defaults([self.QUOTA])
-        state = BucketState.from_limit(entity_id, "gpt-4", self.QUOTA, now_ms, shard_count=2)
-        state.grant_count = 2
-        vu, _reset = SyncRateLimiter._materialisation_stamps(self.QUOTA, state, now_ms)
-        repo.transact_write(
-            [
+        creates = []
+        for shard_id, count in ((0, 4), (1, 2)):
+            state = BucketState.from_limit(
+                entity_id, "gpt-4", self.QUOTA, now_ms, shard_count=count
+            )
+            state.grant_count = count
+            vu, _reset = SyncRateLimiter._materialisation_stamps(self.QUOTA, state, now_ms)
+            creates.append(
                 repo.build_composite_create(
-                    entity_id, "gpt-4", [state], now_ms, shard_id=0, shard_count=2, vu=vu
+                    entity_id,
+                    "gpt-4",
+                    [state],
+                    now_ms,
+                    shard_id=shard_id,
+                    shard_count=count,
+                    vu=vu,
+                    sgen=now_ms,
                 )
-            ]
-        )
+            )
+        repo.transact_write(creates)
         repo._entity_cache[repo._namespace_id, entity_id] = (False, None, {"gpt-4": 4})
         return repo
 
@@ -13594,7 +13605,10 @@ class TestFreezeConflictIsContention:
         state = {"left": times, "hits": 0}
 
         def conflicted(**kwargs):
-            if kwargs.get("ConditionExpression") == "#qsc < :qnew" and state["left"] > 0:
+            if (
+                kwargs.get("ConditionExpression", "").startswith("#qsc < :qnew")
+                and state["left"] > 0
+            ):
                 state["left"] -= 1
                 state["hits"] += 1
                 raise ClientError(
@@ -13606,12 +13620,12 @@ class TestFreezeConflictIsContention:
         client.update_item = conflicted
         return state
 
-    def _shard0_count(self, repo, entity_id: str) -> int:
+    def _sibling_count(self, repo, entity_id: str) -> int:
         client = repo._get_client()
         response = client.get_item(
             TableName=repo.table_name,
             Key={
-                "PK": {"S": pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0)},
+                "PK": {"S": pk_bucket(repo._namespace_id, entity_id, "gpt-4", 1)},
                 "SK": {"S": sk_state()},
             },
         )
@@ -13619,9 +13633,9 @@ class TestFreezeConflictIsContention:
 
     @pytest.mark.parametrize("mode", [OnUnavailable.BLOCK, OnUnavailable.ALLOW])
     def test_a_freeze_that_keeps_conflicting_is_a_contended_429(self, sync_limiter, mode):
-        repo = self._lagging_shard0(sync_limiter, "frozen")
+        repo = self._lagging_sibling(sync_limiter, "frozen")
         freezes = self._conflict_freeze(repo, 1000)
-        with patch("zae_limiter.sync_repository.random.randrange", return_value=3):
+        with patch("zae_limiter.sync_repository.random.randrange", return_value=2):
             with pytest.raises(RateLimitExceeded) as exc_info:
                 with sync_limiter.acquire("frozen", "gpt-4", {"rpd": 1}, on_unavailable=mode):
                     pass
@@ -13631,19 +13645,19 @@ class TestFreezeConflictIsContention:
         assert rejection.violations == []
         assert rejection.retry_after_seconds == pytest.approx(0.1)
         assert [s.limit_name for s in rejection.statuses] == ["rpd"]
-        assert self._shard0_count(repo, "frozen") == 2
+        assert self._sibling_count(repo, "frozen") == 2
 
     def test_a_freeze_that_conflicts_once_is_retried(self, sync_limiter):
-        repo = self._lagging_shard0(sync_limiter, "thawed")
+        repo = self._lagging_sibling(sync_limiter, "thawed")
         freezes = self._conflict_freeze(repo, 1)
-        with patch("zae_limiter.sync_repository.random.randrange", return_value=3):
+        with patch("zae_limiter.sync_repository.random.randrange", return_value=2):
             with sync_limiter.acquire("thawed", "gpt-4", {"rpd": 1}) as lease:
                 assert not lease.degraded
         assert freezes["hits"] == 1
-        assert self._shard0_count(repo, "thawed") == 4
+        assert self._sibling_count(repo, "thawed") == 4
 
     def test_other_planning_errors_still_reach_on_unavailable(self, sync_limiter):
-        repo = self._lagging_shard0(sync_limiter, "broken")
+        repo = self._lagging_sibling(sync_limiter, "broken")
         repo.plan_quota_shard = MagicMock(side_effect=RuntimeError("backend down"))
         with patch("zae_limiter.sync_repository.random.randrange", return_value=3):
             with pytest.raises(RateLimiterUnavailable):
@@ -13821,10 +13835,9 @@ class TestStampingContinuesPastAContendedSibling:
         contended = {pk_bucket(repo._namespace_id, entity_id, "gpt-4", s) for s in shards}
 
         def conflicted(**kwargs):
-            if (
-                kwargs.get("Key", {}).get("PK", {}).get("S") in contended
-                and kwargs.get("ConditionExpression") == "shard_count < :new"
-            ):
+            if kwargs.get("Key", {}).get("PK", {}).get("S") in contended and kwargs.get(
+                "ConditionExpression", ""
+            ).startswith("shard_count < :new"):
                 raise ClientError(
                     {"Error": {"Code": "TransactionConflictException", "Message": "busy"}},
                     "UpdateItem",

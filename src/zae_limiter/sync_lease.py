@@ -3335,6 +3335,38 @@ def _check_sibling_generations(
         raise _contention_rejection(entries, now_ms)
 
 
+def settle_rejected_siblings(
+    repo: "SyncRepositoryProtocol", entries: list[LeaseEntry], now_ms: int
+) -> None:
+    """Settle a rejected pass's siblings against shard 0 before it answers (#863).
+
+    A rejection is quoted from the balance the pass read, and a rejected pass
+    never reaches the commit, where :func:`_check_sibling_generations` runs.
+    On a shard N>0 of another generation than shard 0's that balance is
+    another bucket's: the same check runs here, with the same two answers, a
+    lost shard guard (the caller plans again) or the contended 429. Reads
+    only for a sibling that disagrees with the generation known, or when none
+    is known.
+    """
+    groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
+    for entry in entries:
+        groups.setdefault((entry.entity_id, entry.resource, entry._shard_id), []).append(entry)
+    _check_sibling_generations(repo, list(groups.items()), entries, now_ms)
+
+
+def read_off_another_generation(repo: "SyncRepositoryProtocol", entry: LeaseEntry) -> bool:
+    """Whether ``entry`` was read off a shard N>0 that is not shard 0's bucket's (#863).
+
+    Its generation is not the one this process knows for the bucket, which
+    only shard 0 teaches. Nothing is read: a pass that will not commit asks
+    here before it writes anything to the item.
+    """
+    if not entry._shard_id or not _tracks_generations(repo):
+        return False
+    known = known_generation(repo, entry.entity_id, entry.resource)
+    return entry.state.stored_generation != known
+
+
 def _pin_admission_generations(
     repo: "SyncRepositoryProtocol",
     groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],

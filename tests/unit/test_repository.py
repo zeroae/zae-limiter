@@ -1521,19 +1521,28 @@ class TestPlanQuotaShardRaise:
 
         quota = Limit.quota("rpd", 1000, cron="0 0 * * *")
         now = repo._now_ms()
-        for shard_id, tokens, grant_count, shard_count in ((0, 500_000, None, 2), (1, 0, 4, 4)):
+        # Shard 0 stores the planned count (a plan never raises it, #877) and
+        # covers only its own slot; shard 1 is a legacy item still at count 2,
+        # covering slots 1 and 3. Slot 2 is a fresh grant.
+        for shard_id, tokens, grant_count, shard_count in ((0, 0, 4, 4), (1, 500_000, None, 2)):
             state = BucketState.from_limit("e1", "gpt-4", quota, now)
             state.tokens_milli = tokens
             state.grant_count = grant_count
             await repo.transact_write(
                 [
                     repo.build_composite_create(
-                        "e1", "gpt-4", [state], now, shard_id=shard_id, shard_count=shard_count
+                        "e1",
+                        "gpt-4",
+                        [state],
+                        now,
+                        shard_id=shard_id,
+                        shard_count=shard_count,
+                        sgen=now,
                     )
                 ]
             )
 
-        count, grants, debits = await repo.plan_quota_shard("e1", "gpt-4", [quota], 3, 4, now)
+        count, grants, debits = await repo.plan_quota_shard("e1", "gpt-4", [quota], 2, 4, now)
 
         assert count == 4
         assert grants["rpd"].donor_shard is None and debits == []
@@ -1541,7 +1550,7 @@ class TestPlanQuotaShardRaise:
         response = await client.get_item(
             TableName=repo.table_name,
             Key={
-                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", "gpt-4", 0)},
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", "gpt-4", 1)},
                 "SK": {"S": schema.sk_state()},
             },
         )
@@ -5691,7 +5700,9 @@ class TestBumpShardCount:
             mock_get_client.return_value = mock_client
 
             with pytest.raises(ClientError) as exc_info:
-                await repo._propagate_shard_count("e1", "gpt-4", old_count=2, new_count=4)
+                await repo._propagate_shard_count(
+                    "e1", "gpt-4", old_count=2, new_count=4, generation=0
+                )
         assert exc_info.value.response["Error"]["Code"] == "ProvisionedThroughputExceededException"
 
     @pytest.mark.asyncio
@@ -5704,7 +5715,10 @@ class TestBumpShardCount:
             [repo.build_composite_create("e1", "gpt-4", states, now_ms, shard_id=0, shard_count=1)]
         )
 
-        assert await repo._propagate_shard_count("e1", "gpt-4", old_count=1, new_count=2) == 0
+        stamped = await repo._propagate_shard_count(
+            "e1", "gpt-4", old_count=1, new_count=2, generation=0
+        )
+        assert stamped == 0
 
     @pytest.mark.asyncio
     async def test_bump_shard_count_returns_current_on_race(self, repo):
