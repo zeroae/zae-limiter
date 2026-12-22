@@ -14314,6 +14314,38 @@ class TestCreditImage:
         entry = LeaseEntry(entity_id="e", resource="r", limit=Limit.per_minute("a", 1), state=state)
         assert _written_image([entry], rf=1, vu=None, windows={}, applied={}) is None
 
+    def test_a_seeding_write_whose_carrier_was_not_read_is_unknown(self):
+        """A write that seeded every user limit takes the item's facts from its
+        `wcu` carrier (#862). A carrier no item was read into says nothing."""
+        from zae_limiter import schema
+        from zae_limiter.lease import LeaseEntry, _written_image
+
+        def state(name):
+            return BucketState(
+                entity_id="e",
+                resource="r",
+                limit_name=name,
+                tokens_milli=1000,
+                last_refill_ms=1,
+                capacity_milli=10_000,
+                refill_amount_milli=10_000,
+                refill_period_ms=60_000,
+            )
+
+        carrier = state(schema.WCU_LIMIT_NAME)
+        entries = [
+            LeaseEntry(entity_id="e", resource="r", limit=Limit._carrier(carrier), state=carrier),
+            LeaseEntry(
+                entity_id="e",
+                resource="r",
+                limit=Limit.per_minute("b", 10),
+                state=state("b"),
+                _seed=True,
+            ),
+        ]
+
+        assert _written_image(entries, rf=42, vu=99, windows={}, applied={}) is None
+
 
 class TestSelfTrimmingRefunds:
     """A refund cannot be spent above the ceiling before it is trimmed (#721).
