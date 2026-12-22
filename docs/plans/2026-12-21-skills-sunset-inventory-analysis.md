@@ -31,6 +31,52 @@ Contents: [1 Verdicts](#1-verdicts) · [2 The two sets](#2-the-two-sets-at-a-gla
 [6 Gaps worth filling in zae](#6-gaps-worth-filling-in-zae) · [7 Suggested order](#7-suggested-order) ·
 [8 How a zae-only repo is set up](#8-how-a-zae-only-repo-is-set-up) · [9 Sources and limits](#9-sources-and-limits)
 
+## Decisions on 2026-12-22
+
+The owner ran `/zae:to-spec` on this note. These decisions replace the ones under
+[Decisions after the first read](#decisions-after-the-first-read), and sections 1, 4.3 and 7,
+wherever they differ. The work is four specs in the milestone
+["Skills move to zae"](https://github.com/zeroae/zae-limiter/milestone/33), built in this order:
+
+| Spec | Delivers | Builds on |
+|---|---|---|
+| [#901](https://github.com/zeroae/zae-limiter/issues/901) | zae is on from the repo's own settings. Issues, labels, titles and pull requests follow its conventions. The `issue` and `worktree` skills, the `pr` skill's view, create, edit and merge modes, and the `issue-skill` rule are deleted | Nothing. Built on this note's branch |
+| [#902](https://github.com/zeroae/zae-limiter/issues/902) | `/release` is the only release flow. The `Release` workflow refuses a tag that is not on `main` or has no green AWS E2E run. Pull requests are squash-merged | #901 |
+| [#903](https://github.com/zeroae/zae-limiter/issues/903) | zae's ADR rules. The `adr` skill, its agent and its disabled workflow are deleted, and so are ADRs 000, 012, 102, 103 and 119. The seven ADRs that named them are rewritten | #901 |
+| [#904](https://github.com/zeroae/zae-limiter/issues/904) | The other 51 ADRs are rewritten into zae's format | #903 |
+
+What changed from the text below:
+
+- **The local skills do not "stay for now".** Each is deleted by the spec that replaces it.
+  Only `release` stays local, until one release has gone through it.
+- **The older release flow is deleted together with the move to squash**, with no wait for a
+  first release through `/release`. Under squash its tag would sit on a commit outside `main`.
+  Proof by one release gates only the move of the skill into zae. Section 7 had the older flow
+  stay until proven.
+- **`milestone` retires with the older release flow** (#902), since `release-prep` calls it.
+  Section 7 listed it under two steps.
+- **The `adr` skill is deleted whole.** Section 1 said "Keep a slim version".
+- **All five retired ADRs are deleted** (000 and the four superseded ones), and **all 58 that
+  remain are rewritten into zae's format**: seven in #903, 51 in #904. File names and numbers
+  stay, and every label cited from code, tests or `CLAUDE.md` stays findable.
+- **No `CODING_STANDARDS.md`.** One line in `CLAUDE.md` tells `zae:review` where the coding
+  rules are.
+- **Only `foresight@foresight-vendored` is turned off** in project settings. It is the one
+  enabled plugin whose skills duplicate zae's.
+
+A necessity review (one fresh agent, given only the problem and the list of behaviours) cut two
+things: removing the `release/*` triggers from the workflows, which never fire once no release
+branch is pushed, and deleting the four superseded ADRs. The owner kept the second.
+
+Done on GitHub on 2026-12-22, by zae's labels script and `to-spec`: the `triage:`, `wayfinder:`
+and `origin:` labels were made, `wontfix` was renamed `triage:wontfix`, the milestone was
+opened, and the four specs were filed. The `area/` labels and the merge settings are unchanged
+until #901 and #902 are built.
+
+Left out of the four specs: moving `release` into zae; zae's own gaps (section 6); moving
+existing issues out of version milestones; renaming ADR files; and a replacement for
+`issue scan` and `issue verify --all`.
+
 ## Decisions after the first read
 
 The owner answered section 4 on 2026-12-21. These replace the recommendations in 4.1, 4.2 and
