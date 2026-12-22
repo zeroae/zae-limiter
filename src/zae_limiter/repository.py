@@ -8321,7 +8321,12 @@ class Repository:
                     # is lower. `_learn_shard_count` ignores an older one.
                     known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
                     winner_sgen = _stamped_sgen(winner)
-                    if known is not None and winner_sgen > known:
+                    if known is not None and (
+                        winner_sgen > known or (winner_sgen == known and held[0] != known)
+                    ):
+                        # Or this process learned that generation while the
+                        # write was in flight: the count handed in is the
+                        # earlier generation's (#882).
                         effective_count = winner_count
                     generation = winner_sgen
             elif landed is not None:

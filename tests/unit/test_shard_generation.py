@@ -1253,6 +1253,37 @@ async def test_a_doubling_that_keeps_its_count_keeps_what_was_learned_meanwhile(
     assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
 
 
+async def test_a_doubling_that_loses_to_a_collapse_learned_meanwhile_takes_its_count(
+    limiter, clock, monkeypatch
+):
+    """#882, the third route: a doubling from 4 loses its condition to a collapse
+    this process learned while the write was in flight.
+
+    The failed write's image carries the generation now cached, so the count
+    handed in, the earlier generation's, was kept as the larger of the two.
+    """
+    repo = limiter._repository
+    await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, rpd=1)
+    assert await repo.bump_shard_count("e1", RESOURCE, 1) == 2
+    assert await repo.bump_shard_count("e1", RESOURCE, 2) == 4
+
+    async def lost(client, **kwargs):
+        repo._adopt_bucket_generation("e1", RESOURCE, 1, T0 + 10)
+        raise ClientError(
+            {
+                "Error": {"Code": "ConditionalCheckFailedException", "Message": "lost"},
+                "Item": {"shard_count": {"N": "1"}, "sgen": {"N": str(T0 + 10)}},
+                "ResponseMetadata": {},
+            },
+            "UpdateItem",
+        )
+
+    monkeypatch.setattr(repo, "_update_item_retrying_conflict", lost)
+    assert await repo.bump_shard_count("e1", RESOURCE, 4) == 1
+    assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
+
+
 async def test_a_move_is_not_planned_before_shard_0_named_the_generation(
     limiter, clock, monkeypatch
 ):

@@ -7118,7 +7118,9 @@ class SyncRepository:
                 if "shard_count" in winner:
                     known = self._bucket_generations.get((self._namespace_id, entity_id, resource))
                     winner_sgen = _stamped_sgen(winner)
-                    if known is not None and winner_sgen > known:
+                    if known is not None and (
+                        winner_sgen > known or (winner_sgen == known and held[0] != known)
+                    ):
                         effective_count = winner_count
                     generation = winner_sgen
             elif landed is not None:
