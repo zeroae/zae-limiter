@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797940703910,
+  "lastUpdate": 1797950661039,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -42723,6 +42723,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.006383072261058937",
             "extra": "mean: 1.095375549799985 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2eb924c54b320306d27a79d3925455736630165b",
+          "message": "🐛 fix(repository): close a shard collapse before its flip, and drain in transactions (#908)\n\nCloses #859\nCloses #874\n\n## Summary\n\n`collapse_shards` could admit more than the limit while it ran (1500\nagainst 1000) and lost a shard's balance when it was interrupted or a\ndelete's reply was lost (500 + 499 left 500). A collapse now closes the\nwhole bucket, takes every closed balance into shard 0 in one write, then\ndeletes the closed shards, so a run stopped at any write is finished by\na re-run with nothing lost and nothing counted twice.\n\n```text\ncollapse_shards\n  refuse   a bucket whose flip does not fit one write    (before any write)\n  close    shard 0, then every shard below its count     (64 per transaction)\n  flip     shard 0: count 1, new generation,\n           every closed balance or debt taken in         (one write)\n  drain    delete the closed shards                      (16 per transaction)\n```\n\nThe bucket answers the contended 429 from the close to the flip (6 round\ntrips up to 65 shards, 77 at 2048). A lease open on a closed shard\nsettles on shard 0, where its balance ends up. A raise is refused until\nthe drain finishes. ADR-157 (still Proposed) is rewritten to match.\n\n## Evidence\n\n- **Before:** the ticket's five rows on `main`: 1500 admitted against\n1000; 500 + 499 killed before the fold leaves 500; 0.5 and -299.5 leaves\n0.5; a rolled-back lease of 300 leaves 699; a busy shard missing from\nthe index reports `drained=0, remaining=0` with the item still there.\n**After:** `TestTheTicketsTable` gets 1000, 999, -299, 999 and\n`drained=1`.\n- `TestInterrupted` stops a collapse before and after every write it\nsends, and loses every reply once: the re-run always ends at the same\ntotal.\n- `TestALargeBucket`: 2048 shards to 1; the largest transaction is 65\nitems and no expression passes 4 KB.\n- Local, on the head `a6153047`: `tests/unit/test_collapse_shards.py`\nhas 115 tests; the pre-push gate passed (full unit suite and gevent set)\nwith diff-cover 100% (416 lines); ruff, ruff format and mypy clean;\ngenerated sync files up to date. The capacity benchmark (58 passed) and\nthe strict docs build are recorded for `69d95f16`, not for this head.\n- Not run locally: the LocalStack integration and e2e suites (CI runs\nthem). The AWS e2e suite ran in CI on an earlier head (below).\n\n## AWS e2e\n\n- Commit `1aa7faea`, 2026-12-22: 84 passed, 2 skipped, 1 xfailed, 2\nxpassed, 0 failed. Run:\nhttps://github.com/zeroae/zae-limiter/actions/runs/51036413840\n- **It covers neither `69d95f16` nor `a6153047`.** That run is on the\nhead before `main` was merged in (`85a80cd2`); both commits came after\nit.\n\n## Merged with `main`\n\n`main` was merged in as `85a80cd2`. It brought #914, the refund that\nfollows its room across a raise (Refs #857). That refund redirect and\nthis PR's redirect to shard 0 met on a bucket a collapse had closed, and\n`69d95f16` settles it: a refund is never spread over shards a collapse\nclosed. `_return_after_raise` hands such a refund back, and it is sent\nwhole to its shard, or to shard 0 when the collapse closed or deleted\nthat shard.\n\n- On the bare merge\n`test_a_refund_follows_the_first_past_a_second_one_closing` failed (399\nwhere 699 should be); it passes on `69d95f16`.\n- Two new tests in `TestARefundSplitByARaise`: a collapse closing under\nthe refund's plan (599 where 799 should be without the change) and one\nfinishing under it (799 where 999 should be).\n\n## Merge Danger\n\n**Door:** two-way\n\nCollapse is unreleased (v0.19.0) and nothing is migrated. Shard 0 gains\n`drain_count` and the fence value of the raise marker; a build without\nthem ignores both.\n\n**Blast Radius:** wide\n\nEvery lease refund and debit, the parameter sync (client and\nprovisioner), the raise and the doubling gained a branch for a closed\nshard. A collapse costs `4S + 4 + 2·⌈(S − 1) / 16⌉` WCU where it cost `S\n+ 3` (136 at 32 shards).\n\n## Ticket\n\n- [x] A unit test covers each of the five rows and gets the expected\nvalue\n- [x] A collapse interrupted at any write, or whose reply is lost,\nfinishes on a re-run without losing a balance or applying one twice\n- [x] A bucket at 2048 shards collapses to 1, and no transaction exceeds\n100 items or a 4 KB expression\n- [x] A raise never splits a sibling left by an unfinished collapse\n- [x] ADR-157, `docs/operations/rate-limits.md` and the CLAUDE.md\ncollapse cost and writer rows describe the new protocol\n- [x] The `design-validator` agent has reviewed the protocol (twice; the\nsecond run, on the close-then-flip protocol, found it sound with named\nchanges, all made)\n- [x] A drain whose first send landed and whose reply was lost still\nfolds that shard's balance or debt onto shard 0, and\n`ShardCollapseResult.drained` counts it (widened from #874)\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #859 collapse_shards can over-admit, and loses balances when\ninterrupted; #874 Collapse drain reports a shard absent when its\ndelete's reply is lost, and never folds its balance\n\n## Also built\n\n- **#874, widened into #859:** a drain that landed with its reply lost\nis counted and its balance kept once. Both tickets need one protocol, so\nits criterion was added to #859.\n\n## New issues\n\nFound in review, not built here, all unassigned on v0.19.0:\n\n- #895 The collapse flip is not pinned on everything it converts from\n- #896 A collapse does not carry leases and strays on pre-v0.18 (`tk`)\nbucket items to shard 0\n- #897 `sibling_shard_count` counts a deleted sibling GSI3 still lists\n- #898 With `speculative_writes=False` a process never learns a bucket's\nshard count\n- #900 `collapse_shards` drops a dripping limit a sibling holds and\nshard 0 does not\n- #905 A limit change on a pre-v0.18 (`tk`) item applies the new refill\nrate back to its `rf` (on `main` too)\n- #906 A positive lease adjustment for a stray shard the collapse\nalready deleted is skipped\n- #907 A refund overtaken by a collapse finishing, a raise and a second\ncollapse closing is dropped\n- #915: a positive lease adjustment is skipped when its bucket was\ncollapsed twice inside the open lease and the second collapse has\ndeleted the shard at its key (predates this PR; not under a spec).\n\n## Council review\n\nRounds: 5 (the review's limit). The round-5 findings are fixed in\n`1aa7faea`, each with a test that fails without it; neither that commit\nnor `69d95f16`, written after `main` was merged in, has had a council\nround.\n\nAfter round 5, one fresh reviewer (same model, not a council round)\nreviewed `1aa7faea` and `69d95f16`, including how `69d95f16` composes\nwith #914: score 8.5/10, no must-fix findings. It found one behaviour\n`1aa7faea` had changed toward over-admission, fixed in `a6153047`: a\npositive lease adjustment was skipped (899 where 599 should be) when a\ncollapse had closed a shard of another generation at the lease's key; it\nis charged to shard 0 again. `a6153047` also adds a test pinning the\nrefund path when a collapse and a raise both land while a refund split\nby an earlier raise is being planned. `a6153047` itself has had no\nreview.\n\n| Delegate | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |\n| --- | --- | --- | --- | --- | --- |\n| Claude Opus | 6/10 | 6/10 | 8/10 | 7/10 | 6/10 |\n| GPT Sol | 5/10 | no score | 5/10 | 6/10 | 5/10 |\n| Gemini Neon | 7/10 | 6/10 | 9/10 | 8/10 | 7/10 |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-22T09:37:21-05:00",
+          "tree_id": "9cbd6b50aa5f96318b08c38ea17d92259b6af96a",
+          "url": "https://github.com/zeroae/zae-limiter/commit/2eb924c54b320306d27a79d3925455736630165b"
+        },
+        "date": 1797950659717,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 31.676500520104362,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006022317728315508",
+            "extra": "mean: 31.5691438000016 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 22.35900296146306,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015055526725919362",
+            "extra": "mean: 44.724713428570745 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 53.52249934883207,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002792126358382939",
+            "extra": "mean: 18.68373136841976 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 47.82837190500094,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0066472962148931",
+            "extra": "mean: 20.908092000000522 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 27.39223752394645,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005646270352793058",
+            "extra": "mean: 36.50669278571326 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 117.7328172124097,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005385787551883922",
+            "extra": "mean: 8.493808469696539 msec\nrounds: 66"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 35.90468913564473,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0033786471398151627",
+            "extra": "mean: 27.851515333334003 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 32.84454668935648,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00480013658667638",
+            "extra": "mean: 30.446454611110752 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 34.414847411369685,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003716381373335704",
+            "extra": "mean: 29.0572260294151 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 33.802526358377435,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004830767073976477",
+            "extra": "mean: 29.58358761111255 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 37.50992894212923,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0071822349503733425",
+            "extra": "mean: 26.65960795454484 msec\nrounds: 44"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 32.90745603534027,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007107022459197387",
+            "extra": "mean: 30.388249973685937 msec\nrounds: 38"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 40.80009846392766,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0029608965323957193",
+            "extra": "mean: 24.509744771428032 msec\nrounds: 35"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.8250847106498418,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06656444969161837",
+            "extra": "mean: 547.9197727999917 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9342114777748107,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0018462795455202795",
+            "extra": "mean: 517.0065483999906 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9406369753998449,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021273610579341788",
+            "extra": "mean: 1.0631093887999896 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9196991474703958,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006640061688342508",
+            "extra": "mean: 1.0873120876000257 sec\nrounds: 5"
           }
         ]
       }
