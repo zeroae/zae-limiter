@@ -21,6 +21,22 @@ async with limiter.acquire(
 - On entry: Checks limits, consumes tokens, and writes consumption to DynamoDB immediately
 - On success: Commits any adjustments made during the context (no-op if none)
 - On exception: Writes compensating deltas to restore consumed tokens (independent writes, 1 WCU each)
+- On cancellation inside the block: Keeps what was consumed and writes nothing more (see the note below)
+
+!!! note "Cancellation"
+    A cancellation is not an `Exception`: `asyncio.CancelledError`, or with
+    the sync API `KeyboardInterrupt` and gevent's `Timeout`. What it does
+    depends on when it arrives:
+
+    - **While `acquire()` is still admitting the request**, before your block
+      starts: the request was never admitted, so the tokens it had already
+      debited are returned, and the cancellation propagates unchanged.
+    - **Inside the block**: the consumption stays, including every
+      `lease.consume()` call that was admitted. Nothing is written at the exit,
+      so an `adjust()` or `release()` made in the block before the
+      cancellation is not applied. Work cancelled midway, such as a model
+      call, has probably used its tokens upstream already, and returning them
+      would undercount real usage.
 
 Limits are resolved automatically from stored config (Entity > Resource > System). See [Configuration Hierarchy](config-hierarchy.md) for details.
 

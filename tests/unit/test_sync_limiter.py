@@ -15098,6 +15098,53 @@ class TestAnAcquireCancelledBeforeItsLease:
     """
 
 
+class _Interrupt(BaseException):
+    """Something that ends a block and is not an ``Exception``, as a cancellation is."""
+
+
+class TestACancellationInsideTheLeaseBody:
+    """A lease cancelled inside its block keeps what it consumed (#869).
+
+    Work cancelled midway, such as a model call, has probably used its tokens
+    upstream already, so refunding it would undercount real usage. Only an
+    ``Exception`` raised in the block rolls the lease back. Nothing is written
+    at the exit either: an adjustment made before the cancellation is not sent.
+    """
+
+    def test_anything_but_an_exception_keeps_it(self, sync_limiter):
+        """The sync API has no cancellation; ``KeyboardInterrupt`` and gevent's
+        ``Timeout`` end its block the same way."""
+        _a_cascade(sync_limiter)
+        before = (_tokens_consumed(sync_limiter, "user"), _tokens_consumed(sync_limiter, "org"))
+        with pytest.raises(_Interrupt):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                raise _Interrupt
+        assert (_tokens_consumed(sync_limiter, "user"), _tokens_consumed(sync_limiter, "org")) == (
+            before[0] + 40,
+            before[1] + 40,
+        )
+
+    def test_an_adjustment_made_before_it_is_not_written(self, sync_limiter):
+        _a_cascade(sync_limiter)
+        before = _tokens_consumed(sync_limiter, "user")
+        with pytest.raises(_Interrupt):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                lease.adjust(rpm=-30)
+                raise _Interrupt
+        assert _tokens_consumed(sync_limiter, "user") == before + 40
+
+    def test_an_exception_still_rolls_the_lease_back(self, sync_limiter):
+        _a_cascade(sync_limiter)
+        before = (_tokens_consumed(sync_limiter, "user"), _tokens_consumed(sync_limiter, "org"))
+        with pytest.raises(RuntimeError):
+            with sync_limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                raise RuntimeError("the work failed")
+        assert (
+            _tokens_consumed(sync_limiter, "user"),
+            _tokens_consumed(sync_limiter, "org"),
+        ) == before
+
+
 _SEEDED = [
     pytest.param(Limit.per_day("bbb", 1000), id="rate"),
     pytest.param(Limit.quota("bbb", 1000, cron="0 0 * * *"), id="quota"),

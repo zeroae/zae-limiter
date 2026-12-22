@@ -300,6 +300,8 @@ TEST_SKIP_FUNCTIONS = {
     "test_cancelled_while_an_overruled_parent_is_refunded",
     "test_cancelled_after_the_slow_path_committed",
     "test_a_refund_that_fails_never_replaces_the_cancellation",
+    # Cancels a task inside the lease body (#869)
+    "test_a_cancelled_block_keeps_its_consumption",
 }
 
 TEST_METHOD_NAME_REWRITES = {

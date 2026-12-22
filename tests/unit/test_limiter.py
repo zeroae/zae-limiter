@@ -17952,6 +17952,79 @@ class TestAnAcquireCancelledBeforeItsLease:
         assert await _tokens_consumed(limiter, "user") == before + 40
 
 
+class _Interrupt(BaseException):
+    """Something that ends a block and is not an ``Exception``, as a cancellation is."""
+
+
+class TestACancellationInsideTheLeaseBody:
+    """A lease cancelled inside its block keeps what it consumed (#869).
+
+    Work cancelled midway, such as a model call, has probably used its tokens
+    upstream already, so refunding it would undercount real usage. Only an
+    ``Exception`` raised in the block rolls the lease back. Nothing is written
+    at the exit either: an adjustment made before the cancellation is not sent.
+    """
+
+    async def test_a_cancelled_block_keeps_its_consumption(self, limiter):
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        reached = asyncio.Event()
+
+        async def work():
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                await _never_returns(reached)
+
+        task = asyncio.ensure_future(work())
+        await reached.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == (before[0] + 40, before[1] + 40)
+
+    async def test_anything_but_an_exception_keeps_it(self, limiter):
+        """The sync API has no cancellation; ``KeyboardInterrupt`` and gevent's
+        ``Timeout`` end its block the same way."""
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                raise _Interrupt
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == (before[0] + 40, before[1] + 40)
+
+    async def test_an_adjustment_made_before_it_is_not_written(self, limiter):
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user")
+
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                await lease.adjust(rpm=-30)
+                raise _Interrupt
+
+        assert await _tokens_consumed(limiter, "user") == before + 40
+
+    async def test_an_exception_still_rolls_the_lease_back(self, limiter):
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+
+        with pytest.raises(RuntimeError):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                raise RuntimeError("the work failed")
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+
 _SEEDED = [
     pytest.param(Limit.per_day("bbb", 1000), id="rate"),
     pytest.param(Limit.quota("bbb", 1000, cron="0 0 * * *"), id="quota"),

@@ -991,6 +991,14 @@ class RateLimiter:
         Yields:
             Lease for managing additional consumption
 
+        An ``Exception`` raised in the block rolls the lease back. A
+        cancellation (``asyncio.CancelledError``; ``KeyboardInterrupt`` or
+        gevent's ``Timeout`` in the sync API) is not one (#869): arriving
+        before the lease is yielded, the tokens already debited are returned;
+        arriving inside the block, the consumption stays and nothing is
+        written at the exit, since work cancelled midway has probably used
+        its tokens already.
+
         Raises:
             RateLimitExceeded: If any limit would be exceeded. With ``also``,
                 carries a status for every declared limit of every resource
