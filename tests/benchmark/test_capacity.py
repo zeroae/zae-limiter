@@ -1718,27 +1718,29 @@ class TestFillInstantCapacity:
         }
 
     @pytest.mark.parametrize("shards", [2, 8, 32], ids=["S=2", "S=8", "S=32"])
-    def test_a_collapse_is_one_flip_and_one_fold_per_sixteen_shards(
+    def test_a_collapse_is_a_close_a_flip_and_one_drain_per_sixteen_shards(
         self, sync_limiter, capacity_counter, shards
     ):
         """Measured (ADR-157, #859), a bucket from S shards back to one.
 
-        - 3 strongly consistent GetItems: the 0.19.0 gate's version record
+        - 4 strongly consistent GetItems: the 0.19.0 gate's version record
           (once per repository, with the ``client_min_version`` ratchet's
-          UpdateItem), shard 0 before the flip, and shard 0 again for the
-          bucket generation.
-        - 1 strongly consistent BatchGetItem of the S - 1 other slots, which
-          the flip fences (1 RCU a shard).
-        - 1 transaction of S items: the flip and a fence per other shard.
+          UpdateItem), shard 0 before it is closed, shard 0 again for the
+          flip, and once more for the bucket generation.
+        - 2 strongly consistent BatchGetItems of the S - 1 other slots: the
+          one that finds them open, and the one showing every one closed,
+          which is what the flip takes in (1 RCU a shard each).
+        - 1 transaction of S items: a check on shard 0 and a fence per other
+          shard. Then the flip, a transaction of one item.
         - 2 GSI3 discovery Queries: the drain's first pass and the pass that
           finds nothing left.
         - Per 16 shards drained: a strongly consistent GetItem of shard 0, a
           strongly consistent BatchGetItem of the chunk's shards, and one
-          transaction, the fold on shard 0 and a Delete per shard.
-        - 2 UpdateItems (the ratchet, and the write clearing shard 0's drain
-          record) and the audit event's PutItem.
+          transaction, a check on shard 0 and a Delete per shard.
+        - 3 UpdateItems (the ratchet, the stamp closing shard 0, and the write
+          clearing its drain record) and the audit event's PutItem.
 
-        ``4S + 1 + 2 * ceil((S - 1) / 16)`` WCU: 11 at S = 2, 35 at 8, 133 at 32.
+        ``4S + 4 + 2 * ceil((S - 1) / 16)`` WCU: 14 at S = 2, 38 at 8, 136 at 32.
         """
         repo = sync_limiter._repository
         self._bucket(sync_limiter, "fi-collapse")
@@ -1754,16 +1756,16 @@ class TestFillInstantCapacity:
         chunks = [min(16, shards - 1 - at) for at in range(0, shards - 1, 16)]
         assert self._counts(capacity_counter) == {
             **self.ZERO,
-            "get_item": 3 + len(chunks),
-            "batch_get_item": [shards - 1, *chunks],
-            "batch_get_consistent": [True] * (1 + len(chunks)),
+            "get_item": 4 + len(chunks),
+            "batch_get_item": [shards - 1, shards - 1, *chunks],
+            "batch_get_consistent": [True] * (2 + len(chunks)),
             "query": 2,
             "put_item": 1,
-            "update_item": 2,
-            "transact_write_items": [shards, *(1 + chunk for chunk in chunks)],
+            "update_item": 3,
+            "transact_write_items": [shards, 1, *(1 + chunk for chunk in chunks)],
         }
-        written = 2 * (shards + sum(1 + chunk for chunk in chunks)) + 3
-        assert written == 4 * shards + 1 + 2 * len(chunks)
+        written = 2 * (shards + 1 + sum(1 + chunk for chunk in chunks)) + 4
+        assert written == 4 * shards + 4 + 2 * len(chunks)
 
     @pytest.mark.parametrize(
         ("entities", "shards"), [(1, 1), (3, 1), (1, 2)], ids=["E=1,S=1", "E=3,S=1", "E=1,S=2"]

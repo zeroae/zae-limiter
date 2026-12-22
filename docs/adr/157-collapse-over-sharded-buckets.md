@@ -24,25 +24,24 @@ replaces its cached shard count only when it reads a newer generation on shard 0
 generation the count stays monotonic. A shard N>0 must be created in a transaction that checks
 shard 0 still holds a count above N at the generation the creator knows.
 
-`Repository.collapse_shards` lowers a bucket to one shard in two kinds of transaction (#859). The
-first closes every other shard with a fence, an ADR-156 raise marker that never lapses, and flips
-shard 0 to count 1 at a newer generation: dripping balances re-expressed, every quota reset as an
-operator reset (ADR-149), and what it replaced recorded on it. Each later transaction deletes up to
-16 closed shards, pinned on the images read, and moves what their dripping limits held at the flip
-onto shard 0. A debt moves whole. A balance moves less the refill shard 0 has been granted since
-the flip: shard 0 refills at the whole bucket's rate, so a balance added later in full would count
-that refill twice. A balance is deleted and moved in one transaction or not at all, so a collapse
-stopped at any write, or whose reply is lost, is finished by a re-run from what shard 0 records.
-Before its first write a collapse must check that every write it will send fits one DynamoDB
-expression, and refuse the bucket otherwise.
+`Repository.collapse_shards` lowers a bucket to one shard in three steps (#859). It closes the
+bucket: shard 0 and then every other shard of its generation take a fence, an ADR-156 raise marker
+that never lapses, 64 shards a transaction, until one strongly consistent read shows every shard
+closed. One write then flips shard 0 to count 1 at a newer generation and reopens it: its dripping
+balances re-expressed with what each closed shard held or owed, as that read showed them, added in;
+every quota reset as an operator reset (ADR-149); and the generation it replaced recorded on it.
+Later transactions delete up to 16 closed shards each. Nothing moves after the flip, so a collapse
+stopped at any write, or whose reply is lost (#874), is finished by a re-run from what shard 0
+records, and no write to shard 0 in between can count a balance twice. Before its first write a
+collapse must check that the flip fits one DynamoDB expression, and refuse the bucket otherwise.
 
-The fence refuses every write that moves a balance on a shard N>0. A refund or a debit whose shard
-a collapse closed or deleted is written to shard 0, and a request drawn to a closed shard is served
-by shard 0 once the flip has landed. A bucket with more than 64 siblings, or whose first attempt
-lost a race, is closed in batches: shard 0 takes the fence first, so no shard is created behind the
-walk, and the flip follows the last batch; until then shard 0 and the closed shards answer the
-contended 429. Writes that admit nothing pass the fence on shard 0. A raise or doubling is refused
-while shard 0 is closed or still draining.
+The fence refuses every write that moves a balance on a shard N>0, which makes the read the flip
+folds exact. A closed shard answers the contended 429: shard 0 from the first write, the whole
+bucket from the end of the walk until the flip. A refund or a debit whose shard a collapse closed or deleted is written to shard 0, and a request drawn to a
+closed shard is served by shard 0 once the flip has landed. Writes that admit nothing pass the
+fence on shard 0. A shard the flip did not count (written by a process without the guarded create,
+or of another generation) is deleted with its balance dropped and what it owes charged to shard 0
+in the same transaction. A raise or doubling is refused while shard 0 is closed or still draining.
 
 Each write an acquire or its lease makes to an existing bucket item must be conditioned on the
 generation of the item it was planned against (#858). Only shard 0 says which generation a bucket
@@ -56,25 +55,24 @@ item with no `sgen` is generation 0.
 **Positive:**
 - A running client recovers on its own: its first write after the flip shows it the newer
   generation, and its create of a drained shard is refused.
-- No shard admits beside shard 0's full rate, and a collapse that stops grants nothing.
-- A collapse conserves dripping balances, debts included, but for that refill; a lease open on a
+- No shard admits beside shard 0's full rate, and a collapse conserves dripping balances exactly,
+  debts included, whatever is written to shard 0 before the drain.
+- A collapse stopped after its flip leaves a working bucket and has lost nothing; a lease open on a
   closed shard settles on shard 0, and never on an item that replaced its bucket.
 
 **Negative:**
-- A balance moved after the flip is short by the refill since then (moments in a run that is not
-  stopped), and is given up whole when a limit or schedule changed in between; a debt moved after
-  shard 0 was spent from is charged in full. Both under-admit; the balance refills.
-- A collapse in batches stopped before its flip leaves shard 0 and the closed shards answering the
-  contended 429, and resets and top-ups refused, until it is run again.
+- The bucket admits less and then nothing from the close until the flip: about a round trip per
+  64 shards and four more. A collapse stopped in that window leaves it answering the contended
+  429, and resets and top-ups refused, until it is run again.
 - A quota is reset, not conserved: up to one extra allowance in the period of the collapse, audited
   (ADR-149). A drained quota shard's balance, and a quota's refund after it, are dropped.
-- A refund sent to shard 0 before the flip or after a later raise is capped at its share, a
-  pre-v0.18 lease does not follow its shard, and closed shards with no shard 0 are deleted
-  unfolded.
+- A refund sent to shard 0 before the flip or after a later raise is capped at its share, a lease
+  on a pre-v0.18 item does not follow its shard (#896), a debt is held to what an item can store,
+  and closed shards with no shard 0 are deleted.
 - A collapse costs about four write units a shard, a shard N>0 create 2 more WCU, and a sibling of
   an unknown or another generation one consistent read of shard 0.
-- A process without the guarded create can recreate drained shards (a re-run folds them); discovery
-  is a CLI-only table scan; #880, #881 and #882 stay open.
+- A process without the guarded create can recreate drained shards (a re-run removes them, dropping
+  their balance); discovery is a CLI-only table scan; #880, #881 and #882 stay open.
 
 ## Alternatives Considered
 
@@ -90,11 +88,12 @@ Rejected because: ADR-145's grant bookkeeping is intricate, and operators alread
 ### Delete each shard on its own, then add the deleted balances to shard 0
 Rejected because: a run killed in between, or a lost delete reply (#874), lost the balance (#859).
 
-### Move every balance in the flip's own transaction
-Rejected because: pinned on every sibling's balance it keeps losing under traffic, or cannot fit.
+### Flip first, and move each closed shard's balance onto shard 0 when it is deleted
+Rejected because: shard 0 refills at the whole rate and takes refunds, resets, top-ups and limit
+changes in between, so a balance added later was spendable twice (up to 1499 against 1000).
 
-### Record on shard 0 what an unsharded bucket would hold, to move a late balance exactly
-Rejected because: every admission on shard 0 would have to maintain it, for a brief shortfall.
+### Fence and flip in one transaction pinned on every sibling's balance, never closing shard 0
+Rejected because: under traffic it keeps losing, and past 99 siblings it cannot fit.
 
-### Close shard 0 with a marker that lapses during a collapse in batches
+### Close shard 0 with a marker that lapses
 Rejected because: a stopped collapse would reopen shard 0 at the old count beside closed shards.

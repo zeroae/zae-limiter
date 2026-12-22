@@ -2293,10 +2293,10 @@ class ShardCollapseResult:
         from_count: The ``shard_count`` shard 0 stored when this call found it
             (0 when the bucket does not exist; 1 when it was already one
             shard, which includes a call that finishes an earlier collapse).
-        drained: Shard items deleted, each with its dripping balances moved
-            onto shard 0 in the same transaction. A shard whose delete landed
-            while its reply was lost is counted; a slot that never held an
-            item is not.
+        drained: Shard items deleted. Shard 0 had already taken in what their
+            dripping limits held or owed, in the write that made it the whole
+            bucket. A shard whose delete landed while its reply was lost is
+            counted; a slot that never held an item is not.
         remaining: Shards this call could not delete (another writer kept
             changing them or shard 0 through every pass); re-run the call.
             Shards a hot entity legitimately raised after the collapse are the

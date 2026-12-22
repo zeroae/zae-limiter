@@ -93,11 +93,11 @@ BUCKET_FIELD_RAISE = "rx"
 #: write and one transaction; a raiser that dies leaves the bucket refusing
 #: writes for at most this long, and a writer that must land waits at most this.
 RAISE_MARKER_MS = 2_000
-#: The marker a collapse (ADR-157, #859) stamps on every shard it retires, and
-#: on shard 0 while it closes more shards than one transaction holds: a raise
-#: marker that never lapses, so every write `raise_guard` refuses stays refused
-#: until the collapse deletes the shard (or, on shard 0, lands the flip). The
-#: largest signed 64-bit integer, which is never a real deadline.
+#: The marker a collapse (ADR-157, #859) stamps on every shard it closes, and
+#: on shard 0 from its first write until its flip: a raise marker that never
+#: lapses, so every write `raise_guard` refuses stays refused until the
+#: collapse deletes the shard (or, on shard 0, lands the flip). The largest
+#: signed 64-bit integer, which is never a real deadline.
 COLLAPSE_FENCE = 2**63 - 1
 
 # Scheduled limits (#222, ADR-135). The compact encoding lives in
@@ -399,9 +399,10 @@ def raise_deadline(item: dict[str, Any] | None, now_ms: int) -> int | None:
 def collapse_fenced(item: dict[str, Any] | None) -> bool:
     """Whether wire-format ``item`` carries a collapse's fence (ADR-157, #859).
 
-    A fenced shard N>0 is retired: its balance moves to shard 0 when the
-    collapse deletes it, and nothing else writes it. A fenced shard 0 is closed
-    while a collapse of more shards than one transaction holds is in progress.
+    A fenced shard N>0 is closed for good: no write moves its balance again,
+    the collapse's flip takes that balance into shard 0, and its drain deletes
+    the shard. A fenced shard 0 is closed from a collapse's first write until
+    its flip.
     """
     raw: str | None = (item or {}).get(BUCKET_FIELD_RAISE, {}).get("N")
     return raw == str(COLLAPSE_FENCE)
@@ -458,12 +459,10 @@ BUCKET_FIELD_SGEN = "sgen"
 BUCKET_FIELD_COLLAPSED_FROM = "collapsed_from"
 
 # A collapse's unfinished drain (ADR-157, #859), written on shard 0 by the flip
-# and removed once every retired shard is deleted: the shard count the flip
-# replaced, so a re-run finds the shards by key (GSI3 is eventually consistent),
-# and the flip's instant, the one each retired shard's balance is read at.
+# and removed once every closed shard is deleted: the shard count the flip
+# replaced, so a re-run finds the shards by key (GSI3 is eventually consistent).
 # While it is there nothing raises the bucket's shard count.
 BUCKET_FIELD_DRAIN_COUNT = "drain_count"
-BUCKET_FIELD_DRAIN_AT = "drain_at"
 
 # Incarnation (ADR-150). A random token `create_entity` writes on META, and
 # every owner stamp copies onto the bucket beside `pgen`. A generation is only

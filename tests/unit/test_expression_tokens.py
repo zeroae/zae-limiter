@@ -987,37 +987,35 @@ class TestCompositeBuilders:
         item["b_ses.q_ra"] = n(0)
         item["b_ses.q_rp"] = n(1_000)
         item["b_ses.q_rsa"] = n(3_600)
-        plan = shard_lower.plan_flip("t", "ns", "user-1", "api", item, 2_000)
+        plan = shard_lower.plan_flip("t", "ns", "user-1", "api", item, [], 2_000)
         assert plan is not None
         assert_expression_safe(plan.update)
         # Only a fill instant and a conversion are dripping; both quotas reset.
         assert "ADD" in plan.update["UpdateExpression"]
 
-        # The stamp closing shard 0 for a walk in batches, and each batch.
+        # The stamp closing shard 0, and a batch of fences behind its check.
         assert_expression_safe(shard_lower.close_root("t", item, 2_000))
         siblings = {i: {**item, **shard(i)} for i in (1, 2)}
         fenced = {**siblings[2], "rx": n(COLLAPSE_FENCE)}
-        keys = [shard(i) for i in (1, 2, 3)]
-        images = {image["PK"]["S"]: image for image in (siblings[1], fenced)}
-        with_flip = shard_lower.fence_batch("t", item, keys, images, flip=plan.update, now_ms=2_000)
-        walked = shard_lower.fence_batch("t", item, keys, images, flip=None, now_ms=2_000)
-        # The flip, shard 1's fence and shard 3 checked absent; the root check and the fence.
-        assert [next(iter(action)) for action in with_flip] == [
-            "Update",
-            "Update",
-            "ConditionCheck",
-        ]
+        walked = shard_lower.fence_batch("t", item, [siblings[1]], 2_000)
         assert [next(iter(action)) for action in walked] == ["ConditionCheck", "Update"]
-        for action in (*with_flip, *walked):
+        for action in walked:
             assert_expression_safe(next(iter(action.values())))
 
-        # The delete: a fenced shard, one with no marker, and each storage form.
-        for image in (fenced, siblings[1]):
-            delete = shard_lower.drain_delete("t", image, 9, 2_000)
+        # The flip folding a closed shard in: the same expression, other values.
+        folding = shard_lower.plan_flip("t", "ns", "user-1", "api", item, [fenced], 2_000)
+        assert folding is not None
+        assert_expression_safe(folding.update)
+        assert folding.update["UpdateExpression"] == plan.update["UpdateExpression"]
+
+        # The delete: a shard the flip folded, and one pinned on what its debt was
+        # read from (fenced, and with no marker), in each storage form.
+        for image, folded in ((fenced, True), (fenced, False), (siblings[1], False)):
+            delete = shard_lower.drain_delete("t", image, 9, 2_000, folded=folded)
             assert_expression_safe(delete)
             assert DOTTED not in delete["ConditionExpression"]
 
-        # The fold onto shard 0: a balance back, a debt on each side, nothing to move.
+        # The debit on shard 0: on each side, and nothing to charge.
         root = {
             key: value
             for key, value in item.items()
@@ -1026,28 +1024,27 @@ class TestCompositeBuilders:
         root["shard_count"] = n(1)
         root["sched"] = {"S": "1h9-17s500"}
         root["sched_tz"] = {"S": "UTC"}
-        root[f"b_{DOTTED}_fi"] = n(3_000 * 100_000)  # below capacity at the flip
+        root[f"b_{DOTTED}_fi"] = n(3_000 * 100_000)  # below capacity
         full = dict(root)
         full[f"b_{DOTTED}_fi"] = n(0)
         folds = [
-            shard_lower.fold_update("t", root, {DOTTED: 5_000}, 1_500, 2_000),
-            shard_lower.fold_update("t", root, {DOTTED: -5_000}, 1_500, 2_000),
-            shard_lower.fold_update("t", full, {DOTTED: -5_000}, 1_500, 2_000),
-            shard_lower.fold_update("t", root, {HYPHENATED: 5_000, DOTTED: 0}, 1_500, 2_000),
+            shard_lower.fold_update("t", root, {DOTTED: 5_000}, 2_000),
+            shard_lower.fold_update("t", full, {DOTTED: 5_000}, 2_000),
+            shard_lower.fold_update("t", root, {HYPHENATED: 5_000}, 2_000),
         ]
         kinds = []
         for fold in folds:
             assert fold is not None
             kinds.append(next(iter(fold)))
             assert_expression_safe(next(iter(fold.values())))
-        assert kinds == ["Update", "Update", "Update", "ConditionCheck"]
-        assert "ADD" in folds[1]["Update"]["UpdateExpression"]
-        assert "SET" in folds[2]["Update"]["UpdateExpression"]
+        assert kinds == ["Update", "Update", "ConditionCheck"]
+        assert "ADD" in folds[0]["Update"]["UpdateExpression"]
+        assert "SET" in folds[1]["Update"]["UpdateExpression"]
 
         bare = {**shard(0), "shard_count": n(2), "b_wcu_cp": n(1), "b_wcu_ra": n(1)}
         bare["b_wcu_rp"] = n(1)
         bare["b_wcu_tk"] = n(1)
-        plain = shard_lower.plan_flip("t", "ns", "user-1", "api", bare, 2_000)
+        plain = shard_lower.plan_flip("t", "ns", "user-1", "api", bare, [], 2_000)
         assert plain is not None
         assert_expression_safe(plain.update)
 
@@ -1687,16 +1684,24 @@ class TestClientWritesThroughMoto:
         ):
             result = await repo.collapse_shards("user-1", "api")
         assert (result.from_count, result.drained, result.remaining) == (2, 1, 0)
-        # The flip with shard 1's fence, then the fold with shard 1's delete.
-        assert [next(iter(item)) for item in sent] == ["Update", "Update", "Update", "Delete"]
+        # Shard 1's fence behind shard 0's check, the flip, then shard 1's delete
+        # behind shard 0's check.
+        assert [next(iter(item)) for item in sent] == [
+            "ConditionCheck",
+            "Update",
+            "Update",
+            "ConditionCheck",
+            "Delete",
+        ]
         for item in sent:
             assert_expression_safe(next(iter(item.values())))
-        # The gate's ratchet and the write clearing shard 0's drain record.
-        assert spy.call_count >= 1
+        # The gate's ratchet, the stamp closing shard 0 and the write clearing
+        # its drain record.
+        assert spy.call_count >= 2
         for call in spy.call_args_list:
             assert_expression_safe(call.kwargs)
         cleared = spy.call_args_list[-1].kwargs
-        assert cleared["UpdateExpression"] == "REMOVE #dc, #da"
+        assert cleared["UpdateExpression"] == "REMOVE #dc"
 
     async def test_disable_fan_out(self, limiter: RateLimiter) -> None:
         repo = limiter._repository

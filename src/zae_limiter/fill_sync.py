@@ -103,8 +103,8 @@ def _shard_id(item: dict[str, Any]) -> int | None:
 def retired(item: dict[str, Any] | None) -> bool:
     """Whether ``item`` is a shard N>0 a collapse has closed (ADR-157, #859).
 
-    Its balance moves to shard 0 when the collapse deletes it, read as the
-    fence left it, so a parameter sync leaves it alone.
+    The collapse's flip takes its balance into shard 0, read as the fence
+    left it, so a parameter sync leaves it alone.
     """
     return item is not None and schema.collapse_fenced(item) and bool(_shard_id(item))
 

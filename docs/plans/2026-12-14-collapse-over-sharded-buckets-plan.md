@@ -400,59 +400,82 @@ found when shard 0 does not exist (the check before shard 0 is created beside ot
 is no shard 0 to ask, and the shard about to be created must join the siblings' generation. An item with no `sgen`, written before v0.19.0, counts as
 generation 0.
 
-### 9.2 A balance moved after the flip (#859)
+### 9.2 The flip takes every balance in (#859)
 
-From the flip on, shard 0 is the bucket: it refills at the whole bucket's rate and is capped at
-the whole capacity. A closed shard's balance `c` is still off it. Compare shard 0's balance `b`
-with the balance `B` one unsharded bucket would hold: both take the same debits and the same
-refill, and `B − b` starts at `c`. It shrinks only while `B` sits at capacity and `b` does not,
-and then at most at the refill rate. So after a time `Δ` the gap is at least `c − R(Δ)`, where
-`R(Δ)` is the refill granted since the flip, and it can be anything up to `c`: which one depends
-on spending shard 0 no longer records. Adding `c` in full over-admits whenever `B` was capped in
-between (shard 0 empty and shard 1 full at the flip, a minute passes, shard 0 is spent: the
-unsharded bucket is empty, and a full fold would refill it).
+The first build of #859 flipped shard 0 first and moved each closed shard's balance onto it in
+the transaction that deleted the shard. From the flip on, shard 0 is the bucket: it refills at
+the whole bucket's rate, is capped at the whole capacity, and takes every refund, reset, top-up
+and limit change. A balance `c` added to it a time `Δ` later is counted twice wherever the
+unsharded bucket would have been at capacity meanwhile. Subtracting the refill since the flip
+(`c − min(c, R(Δ))`) closes only the refill case: review reproduced 1300 admitted against 1000
+with a refund landing on shard 0 between the flip and the drain, 1499 with a reset and with a
+top-up, and 1166 with a limit raised and restored. Shard 0 does not record enough to tell.
 
-The drain therefore moves `c − min(c, R(Δ))` (`shard_lower.without_refill`), which never
-over-admits. The refill is given up once per limit and run, not once per chunk
-(`forgone`, carried across the passes of one call; a re-run starts again from zero, which only
-gives up more). When `R(Δ)` cannot be computed from shard 0 alone (the limit's `cp` / `ra` /
-`rp` / schedule on shard 0 differ from the closed shard's, or a schedule boundary of the limit
-lies between the flip and now), the whole balance is given up. The shortfall is at most
-`min(c, R(Δ))` and is gone once the bucket has refilled; in a run that is not stopped `Δ` is the
-time between the flip and each drain transaction.
+So the balances move in the flip itself, and for that the bucket is closed first:
 
-A debt is moved whole. From closed shards it is ADR-155's unbounded debit pair stamped at the
-flip, which records `max(z, t_flip) + c / r`: refill since the flip repays it only where shard 0
-sat full. A stray without a fence may have earned and spent refill since, so its debt is read
-and stamped at the drain's own instant. A debt is not held to the bound on one request's amount
-(several leases can leave more), only to what a fill instant can store.
+1. **Close.** Shard 0 takes the fence (`shard_lower.close_root`, a stamp). It refuses every
+   admission and, through the shard guard, every shard create, so nothing appears behind the
+   walk. The siblings of shard 0's generation are then fenced 64 a transaction
+   (`shard_lower.fence_batch`), each transaction checking shard 0 is still closed at the count
+   and generation read, until one strongly consistent read of every slot below the count shows
+   all of them fenced. A fenced shard N>0 takes no write that moves a balance, so that read is
+   exact and stays exact. A round that fences something reads again; three rounds without a
+   clean read end the attempt, and three attempts end the call (run it again).
+2. **Flip.** One write on shard 0 (`shard_lower.plan_flip`), planned from a fresh read of it
+   and the fenced images: `t_flip` is the latest of now and the instant any of them was
+   expressed; each dripping limit of shard 0 is re-expressed there at one shard and takes in
+   the sum of what the closed shards hold or owe (`fold_amounts`, signed): a balance as a
+   credit capped at the capacity, a debt as owed from `max(z, t_flip)`, held to what an item
+   can store. The same write sets the count, the new generation, `collapsed_from`,
+   `drain_count`, resets the quotas and removes shard 0's fence. It is pinned on everything it
+   read on shard 0, so a lease's refund or debit landing on the closed shard 0 in between
+   re-plans it from a fresh read (`_flip_closed`, up to 8 times) without walking again.
+3. **Drain.** The closed shards are deleted 16 a transaction behind a check that shard 0 is
+   still the collapsed bucket. A shard is one the flip folded when it is fenced and carries the
+   generation shard 0 records as `collapsed_from` (`shard_lower.folded_by`): its delete is
+   pinned on the fence alone. Any other retired shard was not counted: its balance is dropped
+   (its tokens were granted beside a bucket already holding the whole limit), and what it owes
+   when the drain reads it is debited from shard 0 in the same transaction as a delete pinned
+   on the image read (`fold_update`, ADR-155's unbounded debit pair).
 
-Rejected: recording on shard 0 the fill instant the unsharded bucket would hold, which makes the
-move exact, because every admission on shard 0 would have to maintain it.
+Nothing moves after the flip, so no write to shard 0 between the flip and the drain can count a
+balance twice, a run killed after the flip has lost nothing, and a drain whose reply is lost
+(#874) has nothing left to apply. The cost is the window from the close to the flip, in which
+shard 0 and each shard the walk has reached answer the contended 429 (the whole bucket, once
+the walk is done): three reads and three writes for a bucket of up to 65 shards, one more
+transaction per 64 shards beyond that.
+
+Rejected: recording on shard 0 the fill instant the unsharded bucket would hold, which would
+make a late move exact, because every admission on shard 0 would have to maintain it.
 
 ### 9.3 Size check before the first write (#859)
 
-`shard_lower.collapse_fits` builds every sibling's `Delete` and the worst-case fold and flip
-from one strongly consistent read of the whole bucket before anything is written, and the
-collapse refuses a bucket whose writes would pass 4 KB of expression. Checked after the fence,
-as first built, such a bucket was left closed with no way to finish.
+The flip is the one write whose size grows with the bucket's limits, and its expression does
+not depend on the siblings (they change values, not terms). The collapse plans it from the
+first read of shard 0 before anything is written and refuses a bucket whose flip would pass
+4 KB of expression: found out after the close, the bucket would stay closed for good. A folded
+shard's delete is one size. A stray's pinned delete or debit that does not fit raises, with the
+bucket open and its drain record left.
 
 ### 9.4 Residuals
 
-- A collapse in batches that stops before its flip leaves shard 0 and the shards already
-  closed answering the contended 429 until it is run again, and a reset or top-up of a bucket
+- From the close until the flip shard 0 and every shard already closed answer the contended
+  429. A collapse that stops in that window leaves them so until it is run again, and a reset or top-up of a bucket
   with a closed shard is refused until then. The fence does not lapse by design: see the
   rejected timed marker below.
 - A collapse costs about four write units a shard instead of one: every shard is written in
   one transaction to close it and in another to delete it.
-- A refund sent to shard 0 before the flip of a collapse in batches, or to shard 0 for a shard
-  a raise after the collapse created again, is capped at shard 0's own share. A reset between the flip and the drain forgives shard 0's debt, and a closed shard's
-  debt is still moved onto it afterwards. Both under-admit.
-- A parameter change leaves a closed shard alone. When the limit's parameters or schedule on
-  shard 0 no longer match the closed shard's, its balance is not moved (9.2).
-- A shard an old process recreated beside a collapsed bucket carries no fence. A re-run moves
-  its balance as it stood when the bucket's generation was stamped, and a debt as it is owed
-  when the re-run reads it, so tokens it earned and spent in between are not charged again.
+- A refund sent to the closed shard 0 before the flip, or to shard 0 for a shard a raise after
+  the collapse created again, is capped at shard 0's own share (under-admission).
+- A parameter change leaves a closed shard alone: the flip reads it under the parameters it
+  was closed with, and shard 0 under its own.
+- A dripping limit a closed shard carries and shard 0 does not is not taken in.
+- A debt the flip takes in is held to the largest fill instant an item can store. Refusing it
+  would leave the bucket closed for good.
+- A shard an old process recreated beside a collapsed bucket carries no fence. A re-run drops
+  its balance and charges shard 0 what it owes when the re-run reads it, so tokens it earned
+  and spent in between are not charged again. A shard such a process creates between the
+  walk's last read and the flip is not counted either, and goes the same way.
 - A quota loses its held balance and starts a new period at one shard: up to one extra
   allowance in the period of the collapse, audited (ADR-149). The balance on a drained quota
   shard is not folded.
@@ -496,11 +519,11 @@ as first built, such a bucket was left closed with no way to finish.
   a request that is planning a quota shard on it.
 - Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
   the API/CLI parity rule.
-- A balance moved after the flip is reduced by the refill since (9.2).
-- A lease opened on an item written before v0.18 (a dripping `tk`) is not redirected: its
-  refund for a closed or drained shard is dropped and its positive adjustment is not charged.
-- Closed shards whose shard 0 is gone (deleted or swept under the drain) are deleted without a
-  fold on a re-run: there is no bucket left to hold their balances.
+- A lease opened on an item written before v0.18 (a dripping `tk`) is not redirected (#896):
+  a credit or debit it lands on a closed shard after the flip's read is deleted with the
+  shard, and its positive adjustment for a deleted shard is not charged.
+- Closed shards whose shard 0 is gone (deleted or swept under a stopped collapse) are deleted
+  on a re-run: there is no bucket left to hold what they held or owed.
 
 ### 9.5 Alternatives ADR-157 no longer lists
 
