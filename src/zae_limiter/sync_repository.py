@@ -10434,8 +10434,8 @@ class SyncRepository:
         generations = {_stamped_sgen(item) for item in items}
         if known is not None:
             generations.add(known)
-        if len(generations) == 1:
-            head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+        head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+        if len(generations) == 1 and (known is not None or head is not None):
             if head is not None:
                 self._learn_shard_count(
                     entity_id, resource, self._stored_shard_count(head), sgen=_stamped_sgen(head)

@@ -12437,11 +12437,14 @@ class Repository:
         generations = {_stamped_sgen(item) for item in items}
         if known is not None:
             generations.add(known)
+        head = next((item for item in items if item["PK"]["S"] == head_pk), None)
         # Images and cache that do not all agree settle nothing: an image of
         # another generation may be an orphan's, a live shard's served late,
-        # or this process's own stale belief.
-        if len(generations) == 1:
-            head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+        # or this process's own stale belief. Nor do siblings that agree with
+        # each other while nothing from shard 0, cached or read, names the
+        # generation: an orphan alone in the listing funded a shard of the
+        # bucket that replaced its own.
+        if len(generations) == 1 and (known is not None or head is not None):
             if head is not None:
                 # Learned from like every image of shard 0: the count only
                 # grows, so a replica serving an older image narrows nothing.

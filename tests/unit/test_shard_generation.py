@@ -1253,6 +1253,26 @@ async def test_a_doubling_that_keeps_its_count_keeps_what_was_learned_meanwhile(
     assert repo._cached_bucket("e1", RESOURCE) == (T0 + 10, 1)
 
 
+async def test_a_move_is_not_planned_before_shard_0_named_the_generation(
+    limiter, clock, monkeypatch
+):
+    """A process that knows no generation, and a listing that shows only an
+    orphan at shard 1: its image agreed with itself, so the move was planned
+    off it and tokens of another bucket funded the new shard."""
+    repo = await _four_shards_with_a_quota(limiter)
+    orphan = await _replace(repo, 1, T0 + 50)
+    repo._bucket_generations.clear()
+    listed = repo._discover_entity_bucket_pks
+
+    async def only_the_orphan(entity_id, resource):
+        return [pk for pk in await listed(entity_id, resource) if pk == orphan["PK"]["S"]]
+
+    monkeypatch.setattr(repo, "_discover_entity_bucket_pks", only_the_orphan)
+    await _spend_on(limiter, "e1", 3, rpd=1)
+    assert await _item(repo, "e1", 1) == orphan
+    assert repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] == T0
+
+
 @pytest.mark.parametrize("fast", [False, True], ids=["slow-path", "fast-path"])
 async def test_a_plan_on_a_count_from_before_a_collapse_never_raises_shard_0(limiter, clock, fast):
     """#877: a process still holding four shards draws a drained one after the reset edge."""
