@@ -6973,14 +6973,18 @@ class Repository:
                 # A collapse closed or deleted the shard (ADR-157): the flip
                 # takes its balance into shard 0, and the debit is written
                 # there. A closed shard of another generation at the key is
-                # not the debit's own, which is gone. A best-effort debit is
-                # not charged for a stray: nothing would take its refund.
+                # not the debit's own, which is gone: a best-effort debit
+                # has nothing to follow then, and is not charged for a stray
+                # either, since nothing would take its refund. A debit that
+                # must be kept lands on whatever bucket is at the key (#858),
+                # so behind a closed shard it is charged to shard 0.
+                owed = attempts is None
                 current = await self._collapse_root(
                     entity_id,
                     resource,
                     generation,
-                    gone=current is None or _stamped_sgen(current) != generation,
-                    owed=attempts is None,
+                    gone=current is None or (not owed and _stamped_sgen(current) != generation),
+                    owed=owed,
                 )
                 shard_id, fresh = 0, True
                 fill_key = (self._namespace_id, entity_id, resource, 0)
@@ -7618,7 +7622,9 @@ class Repository:
         shard 0, where that balance ends up: the total is the same.
 
         ``gone`` says the write's own shard is not at the key: nothing is, or
-        a shard of another generation (closed or not). Only a shard 0
+        a shard of another generation (closed or not; a debit that must be
+        kept is charged to whatever bucket is at the key, #858, so behind a
+        closed shard it is never ``gone``). Only a shard 0
         recording the collapse of ``generation`` qualifies then: a shard swept,
         deleted or replaced otherwise has nothing to follow. Not ``gone``, the
         shard is there, closed: a shard 0 still at ``generation``, whose

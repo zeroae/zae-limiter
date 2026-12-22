@@ -504,8 +504,12 @@ bucket open and its drain record left.
   the collapse created it, or the bucket was replaced): the lease's shard is gone, and its
   write follows only a shard 0 recording the collapse of its generation (review round 5: a
   refund dropped, 399 where 699 should be; a soft debit charged to a replacement bucket, 699
-  where 999 should be). A refund whose image of its own closed shard predates the collapse
-  finishing, a raise and a second close is dropped (#907).
+  where 999 should be). A debit that must be kept (a positive adjustment) is the exception:
+  it lands on whatever bucket is at the key (#858), so behind a closed shard of another
+  generation it is charged to shard 0 (review of the last two commits: skipped, 899 where 599
+  should be). Once that shard is deleted the adjustment is skipped (#915). A refund whose
+  image of its own closed shard predates the collapse finishing, a raise and a second close
+  is dropped (#907).
 - A soft limit's debit that follows a collapse to shard 0 leaves the lease on the image of
   the shard that admitted it, with the debit applied to that image, so `overdrawn` and a
   hard override read the debt (review round 5).

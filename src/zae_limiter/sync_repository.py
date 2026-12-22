@@ -5883,12 +5883,13 @@ class SyncRepository:
                 and generation is not None
                 and (schema.collapse_fenced(current) or (current is None and fresh))
             ):
+                owed = attempts is None
                 current = self._collapse_root(
                     entity_id,
                     resource,
                     generation,
-                    gone=current is None or _stamped_sgen(current) != generation,
-                    owed=attempts is None,
+                    gone=current is None or (not owed and _stamped_sgen(current) != generation),
+                    owed=owed,
                 )
                 shard_id, fresh = (0, True)
                 fill_key = (self._namespace_id, entity_id, resource, 0)
@@ -6483,7 +6484,9 @@ class SyncRepository:
         shard 0, where that balance ends up: the total is the same.
 
         ``gone`` says the write's own shard is not at the key: nothing is, or
-        a shard of another generation (closed or not). Only a shard 0
+        a shard of another generation (closed or not; a debit that must be
+        kept is charged to whatever bucket is at the key, #858, so behind a
+        closed shard it is never ``gone``). Only a shard 0
         recording the collapse of ``generation`` qualifies then: a shard swept,
         deleted or replaced otherwise has nothing to follow. Not ``gone``, the
         shard is there, closed: a shard 0 still at ``generation``, whose

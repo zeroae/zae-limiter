@@ -208,6 +208,8 @@ bounded amount:
   new refill rate back to that shard's last refill, as it does on any such item (#905).
 - A positive `adjust()` on a lease whose shard was left from an earlier bucket generation,
   made after the collapse has deleted that shard, is not charged (#906).
+- A positive `adjust()` on a lease that was open across two collapses of its bucket, made
+  after the second has deleted the shard at its key, is not charged (#915).
 
 A bucket that is already one shard, or has no bucket, is left alone. Each collapse writes a
 `bucket_shards_collapsed` audit event, and the Python API is
