@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
+from types import TracebackType
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import boto3
@@ -183,6 +184,7 @@ class _Aside(NamedTuple):
     error: BaseException
     context: BaseException | None
     handled: bool
+    traceback: TracebackType | None
 
 
 _Handled = dict[int, _Aside]
@@ -219,19 +221,62 @@ def _handled_outside(error: BaseException | None, outside: _Handled) -> bool:
     return aside is not None and aside.handled
 
 
+def _tracebacks(traceback: TracebackType | None) -> Iterator[TracebackType]:
+    """Each entry of a traceback, outermost frame first."""
+    while traceback is not None:
+        yield traceback
+        traceback = traceback.tb_next
+
+
+def _raised_through(aside: _Aside) -> set[int]:
+    """The frames one of the caller's errors was raised through since the call began.
+
+    By ``id()``. Every frame an error is raised in, passes or is caught in
+    puts an entry in front of its traceback, so these are the frames of the
+    entries that were not there then. None means nothing raised it since.
+    """
+    known = {id(entry) for entry in _tracebacks(aside.traceback)}
+    frames: set[int] = set()
+    for entry in _tracebacks(aside.error.__traceback__):
+        if id(entry) in known:
+            break
+        frames.add(id(entry.tb_frame))
+    return frames
+
+
+def _hung_by_python(link: BaseException, context: BaseException | None, outside: _Handled) -> bool:
+    """True when ``context`` is on ``link`` only because the caller was handling it.
+
+    Python hangs whatever is being handled on every error raised meanwhile.
+    Inside a request that handles nothing, that is an error of the caller's:
+    the one it was handling as it called in or, in a task the request
+    started, the one being handled behind the event loop. For the request to
+    have been handling it instead, it must have been raised again since the
+    request began, through a frame ``link`` came out of too: the frame that
+    caught it. An error another waiter of the same failed task raised
+    meanwhile went through that waiter's frames, none of them ``link``'s.
+    """
+    aside = None if context is None else outside.get(id(context))
+    if aside is None:
+        return False
+    since = _raised_through(aside)
+    if not since:
+        return True
+    if link.__traceback__ is None:
+        return False
+    return not any(id(entry.tb_frame) in since for entry in _tracebacks(link.__traceback__))
+
+
 def _own_context(link: BaseException, outside: _Handled) -> BaseException | None:
     """The error ``link`` was raised while handling, when the request was handling it.
 
-    Python hangs whatever is being handled on every error raised meanwhile,
-    and inside a request that handles nothing that is the error the caller
-    was handling as it called in: the one error of the caller's that can end
-    up there without the request's doing, so a ``__context__`` that is it
-    says nothing. Python puts it there in place of a context the error
+    Not one Python hung on it only because the caller was handling it
+    (`_hung_by_python`). Python puts that in place of a context the error
     already had, too: an error of the caller's that the request raised again
     is read with the context it came in with.
     """
     context = link.__context__
-    if not _handled_outside(context, outside):
+    if not _hung_by_python(link, context, outside):
         return context
     aside = outside.get(id(link))
     if aside is None or _handled_outside(aside.context, outside):
@@ -247,14 +292,13 @@ def _links(error: BaseException, outside: _Handled) -> Iterator[BaseException]:
     ``__context__`` only. What an error was raised ``from`` is read before
     its context, and each link once, so a cycle ends.
 
-    Of ``outside``, only a ``__context__`` that is the error the caller was
-    handling is not followed (`_own_context`). Every other link is the
-    request's own: a ``__cause__``, since only a ``raise ... from`` sets one,
-    and a context that is another of the caller's errors, which only code
-    handling it inside the request can leave there. So a backend that raises
-    the denial it kept, or the error it built around that denial, is refused
-    again, even when the caller is handling the first refusal, which holds
-    them both.
+    Of ``outside``, only a ``__context__`` Python hung there because the
+    caller was handling it is not followed (`_own_context`). Every other link
+    is the request's own: a ``__cause__``, since only a ``raise ... from``
+    sets one, and a context that is an error of the caller's the request
+    raised again and was handling. So a backend that raises the denial it
+    kept, or the error it built around that denial, is refused again, even
+    when the caller is handling the first refusal, which holds them both.
     """
     seen: set[int] = set()
     pending: list[BaseException] = [error]
@@ -277,7 +321,8 @@ def _handled_errors() -> _Handled:
     if handled is None:
         return {}
     return {
-        id(link): _Aside(link, link.__context__, link is handled) for link in _links(handled, {})
+        id(link): _Aside(link, link.__context__, link is handled, link.__traceback__)
+        for link in _links(handled, {})
     }
 
 
@@ -290,7 +335,8 @@ def _callers_errors_set_aside(outside: _Handled | None = None) -> Iterator[None]
     when it called (`_handled_errors`, read before the limiter's first
     ``try``). An error raised in the block still has it as its
     ``__context__``; it is simply not this call's, unless the block raises
-    that very error or raises ``from`` it (`_links`).
+    that very error, raises ``from`` it, or raised it again and was handling
+    it (`_links`).
 
     With no argument, for an entry point that can also be called on its own
     (``raise_shards``): what is being handled right now, unless a call further
@@ -334,7 +380,7 @@ def _access_denied_in(exc: BaseException) -> ClientError | None:
     single-item write and a denied item inside ``TransactWriteItems`` the same
     way, as this code, never as ``TransactionCanceledException``. One the
     caller was handling when it called in is not this call's, unless the call
-    raised that very error or raised ``from`` it (`_links`, #891).
+    raised it again (`_links`, #891).
     """
     for link in _error_chain(exc):
         if (
@@ -349,7 +395,7 @@ def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError 
     """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
 
     Not one the caller was handling when it called in, unless the call raised
-    that very error or raised ``from`` it (`_links`, #891).
+    it again (`_links`, #891).
     """
     for link in _error_chain(error):
         if isinstance(link, fill_instant.FillInstantOverflowError):

@@ -2724,6 +2724,45 @@ class TestOnlyARaisesOwnErrorsDecideIt:
         assert failure.value is overflow
         await _assert_left_at_two_shards(repo)
 
+    @pytest.mark.parametrize("gathered", [False, True])
+    def test_what_the_loop_itself_runs_inside_is_not_the_requests(self, gathered) -> None:
+        """An event loop started in an ``except`` block hands that error to every task.
+
+        A write the request gathers runs in a task of its own, where what is
+        being handled is the error behind the loop, not the one the caller of
+        ``acquire()`` is handling. Neither was raised since the request began.
+        """
+        from zae_limiter.repository import (
+            _access_denied_in,
+            _callers_errors_set_aside,
+            _handled_errors,
+        )
+
+        async def write() -> None:
+            raise _call_error("ThrottlingException", "UpdateItem")
+
+        async def request() -> Exception | None:
+            with _callers_errors_set_aside(_handled_errors()):
+                try:
+                    if gathered:
+                        await asyncio.gather(write())
+                    else:
+                        await write()
+                except Exception as failed:
+                    return _access_denied_in(failed)
+            return None
+
+        async def caller() -> Exception | None:
+            try:
+                raise KeyError("the caller's own")
+            except KeyError:
+                return await request()
+
+        try:
+            raise _call_error("AccessDeniedException", "GetObject")
+        except Exception:
+            assert asyncio.run(caller()) is None
+
 
 class TestTheSyncTwinSetsTheCallersErrorsAside:
     """In serial mode a marker write runs on the caller's own stack (#891).

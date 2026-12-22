@@ -10753,11 +10753,14 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
         handled = self._handled_by_the_caller(outside)
         throttled = self._throttled()
 
-        def fail(*args, **kwargs):
+        def another_waiter():
             try:
                 raise handled
             except Exception:
                 pass
+
+        def fail(*args, **kwargs):
+            another_waiter()
             raise throttled
 
         with patch.object(repo, "transact_write", side_effect=fail):
@@ -10768,6 +10771,47 @@ class TestTheCallersOwnErrorIsNotTheLimiters:
                     "elsewhere", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
                 ) as lease:
                     assert lease.degraded is True
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("handled", ["an earlier refusal", "a raw denial"])
+    def test_the_callers_denial_raised_again_and_wrapped_is_refused(
+        self, sync_limiter, mode, handled
+    ):
+        """The backend raises the very error the caller is handling, and wraps it plainly.
+
+        A failed task hands an earlier refusal to a backend that awaits it
+        too. The wrapper holds it only as the error it was raised while
+        handling, which is also what Python hangs on every error of a request
+        made from the caller's handler. This one the request raised again
+        itself, in the frame the wrapper came out of.
+        """
+        repo = sync_limiter._repository
+        repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept: list[Exception] = []
+        admitted = False
+
+        def fail(*args, **kwargs):
+            if not kept:
+                raise self._denied()
+            try:
+                raise kept[0]
+            except Exception:
+                raise RuntimeError("the shared write failed")
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                if handled == "a raw denial":
+                    raise self._denied()
+                with sync_limiter.acquire("shared", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except (ClientError, PermissionDenied) as first:
+                kept.append(first)
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    with sync_limiter.acquire(
+                        "shared", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+        assert admitted is False
 
     @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
     def test_a_throttle_is_a_plain_outage_under_block(self, sync_limiter, outside):
