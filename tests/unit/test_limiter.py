@@ -11,7 +11,8 @@ import pytest
 from botocore.exceptions import ClientError
 
 from tests.fixtures.balances import balance_milli, empty_fill_instant
-from tests.fixtures.sharding import mark_wcu_hot
+from tests.fixtures.lost_reply import ReplyFaults
+from tests.fixtures.sharding import drain_wcu, mark_wcu_hot, pinned_shard
 from tests.fixtures.windows import FIVE_HOURS_MS, SESSION_10, T0
 from zae_limiter import (
     CacheStats,
@@ -14313,6 +14314,38 @@ class TestCreditImage:
         entry = LeaseEntry(entity_id="e", resource="r", limit=Limit.per_minute("a", 1), state=state)
         assert _written_image([entry], rf=1, vu=None, windows={}, applied={}) is None
 
+    def test_a_seeding_write_whose_carrier_was_not_read_is_unknown(self):
+        """A write that seeded every user limit takes the item's facts from its
+        `wcu` carrier (#862). A carrier no item was read into says nothing."""
+        from zae_limiter import schema
+        from zae_limiter.lease import LeaseEntry, _written_image
+
+        def state(name):
+            return BucketState(
+                entity_id="e",
+                resource="r",
+                limit_name=name,
+                tokens_milli=1000,
+                last_refill_ms=1,
+                capacity_milli=10_000,
+                refill_amount_milli=10_000,
+                refill_period_ms=60_000,
+            )
+
+        carrier = state(schema.WCU_LIMIT_NAME)
+        entries = [
+            LeaseEntry(entity_id="e", resource="r", limit=Limit._carrier(carrier), state=carrier),
+            LeaseEntry(
+                entity_id="e",
+                resource="r",
+                limit=Limit.per_minute("b", 10),
+                state=state("b"),
+                _seed=True,
+            ),
+        ]
+
+        assert _written_image(entries, rf=42, vu=99, windows={}, applied={}) is None
+
 
 class TestSelfTrimmingRefunds:
     """A refund cannot be spent above the ceiling before it is trimmed (#721).
@@ -17616,3 +17649,591 @@ class TestAmountBounds:
         except RuntimeError as wrapped:
             assert _overflow_in(wrapped) is overflow
         assert _overflow_in(RuntimeError("no overflow anywhere")) is None
+
+
+def _bucket_of(entity_id: str):
+    """Match a single-item write to one entity's bucket, for ``ReplyFaults``."""
+
+    def match(body: dict) -> bool:
+        return f"/BUCKET#{entity_id}#" in body.get("Key", {}).get("PK", {}).get("S", "")
+
+    return match
+
+
+#: A write that raises: its reply lost, a 5xx, or refused by IAM (nothing written).
+_RAISES = [
+    pytest.param({}, RateLimiterUnavailable, id="no-reply"),
+    pytest.param({"status": 500}, RateLimiterUnavailable, id="500"),
+    pytest.param(
+        {"status": 400, "code": "AccessDeniedException", "land": False},
+        PermissionDenied,
+        id="denied",
+    ),
+]
+
+
+async def _a_cascade(limiter, *, warm: bool = True, soft: str | None = None) -> ReplyFaults:
+    """``user`` cascades to ``org``, both buckets written; then the fast path.
+
+    ``soft`` names the entity that also holds ``tpm`` as a soft limit; the
+    other holds it hard.
+    """
+    repo = limiter._repository
+    await limiter.create_entity("org")
+    await limiter.create_entity("user", parent_id="org", cascade=True)
+    limits = [Limit.per_minute("rpm", 1000)]
+    if soft is not None:
+        limits.append(Limit.per_minute("tpm", 1000))
+        await repo.set_limits(
+            soft, [limits[0], Limit.per_minute("tpm", 1000, soft=True)], resource="gpt-4"
+        )
+    await repo.set_resource_defaults("gpt-4", limits)
+    freeze_clock(repo)
+    for _ in range(2):
+        async with limiter.acquire("user", "gpt-4", {"rpm": 1}):
+            pass
+    if not warm:
+        # As for the first acquire of the entity in a process: the child's
+        # write goes out alone, and the parent's follows it.
+        repo._entity_cache.clear()
+    return ReplyFaults(await repo._get_client())
+
+
+async def _tokens_consumed(limiter, entity_id: str, limit: str = "rpm") -> int:
+    """The bucket's consumption counter of ``limit``, in tokens."""
+    repo = limiter._repository
+    item = await repo._get_item_consistent(
+        pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0), sk_state()
+    )
+    return int(item[f"b_{limit}_tc"]["N"]) // 1000
+
+
+class TestACascadeWriteThatRaises:
+    """One write of a cascade's fast path raises after the other landed (#870).
+
+    The child's and the parent's writes are two requests. When one raises, the
+    other's debit is known to have landed and nothing refunded it: the entity
+    lost the request's tokens until refill. The write that raised is left
+    alone, since its own outcome is unknown (#731).
+    """
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    @pytest.mark.parametrize("fault, error", _RAISES)
+    async def test_the_parents_write_raises_and_the_child_is_refunded(
+        self, limiter, warm, fault, error
+    ):
+        faults = await _a_cascade(limiter, warm=warm)
+        before = await _tokens_consumed(limiter, "user")
+        faults.lose("UpdateItem", match=_bucket_of("org"), **fault)
+
+        with pytest.raises(error):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                pass
+
+        assert await _tokens_consumed(limiter, "user") == before
+        # The parent's own outcome is unknown: sent once, and never refunded.
+        assert faults.count("UpdateItem", _bucket_of("org")) == 1
+
+    @pytest.mark.parametrize("fault, error", _RAISES)
+    async def test_the_childs_write_raises_and_the_parent_is_refunded(self, limiter, fault, error):
+        """The parallel pair the other way round: the parent's debit landed."""
+        faults = await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "org")
+        faults.lose("UpdateItem", match=_bucket_of("user"), **fault)
+
+        with pytest.raises(error):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                pass
+
+        assert await _tokens_consumed(limiter, "org") == before
+        assert faults.count("UpdateItem", _bucket_of("user")) == 1
+
+    @pytest.mark.parametrize("denied", ["user", "org"])
+    async def test_a_denial_behind_another_error_is_never_admitted(self, limiter, denied):
+        """Both writes raise, one of them an IAM denial. Raised behind the
+        other's 500, the denial was dropped, and ALLOW admitted the request on
+        a degraded lease; a denial is refused under every mode (#751)."""
+        faults = await _a_cascade(limiter)
+        other = "org" if denied == "user" else "user"
+        faults.lose("UpdateItem", match=_bucket_of(other), status=500, land=False)
+        faults.lose(
+            "UpdateItem",
+            match=_bucket_of(denied),
+            status=400,
+            code="AccessDeniedException",
+            land=False,
+        )
+
+        with pytest.raises(PermissionDenied):
+            async with limiter.acquire(
+                "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+            ):
+                raise AssertionError("a denied request was admitted")
+
+    async def test_two_ordinary_errors_degrade_under_allow(self, limiter):
+        """Nothing landed and nothing was refused for good: ALLOW still admits."""
+        faults = await _a_cascade(limiter)
+        before = (await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org"))
+        faults.lose("UpdateItem", status=500, land=False, times=2)
+
+        async with limiter.acquire(
+            "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+        ) as lease:
+            assert lease.degraded
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+
+async def _consumed_by_limit(limiter) -> dict[tuple[str, str], int]:
+    """``rpm`` and ``tpm`` consumed on ``user``'s and ``org``'s buckets."""
+    return {
+        (entity_id, limit): await _tokens_consumed(limiter, entity_id, limit)
+        for entity_id in ("user", "org")
+        for limit in ("rpm", "tpm")
+    }
+
+
+async def _shard_consumed(limiter, shard_id: int) -> int:
+    """``rpm`` consumed on one shard of ``user``'s bucket, in tokens."""
+    repo = limiter._repository
+    item = await repo._get_item_consistent(
+        pk_bucket(repo._namespace_id, "user", "gpt-4", shard_id), sk_state()
+    )
+    return int(item["b_rpm_tc"]["N"]) // 1000
+
+
+class _Interrupt(BaseException):
+    """Something that ends a call and is not an ``Exception``, as a cancellation is."""
+
+
+async def _never_returns(reached: asyncio.Event) -> None:
+    """Say the call was reached, then wait for the caller to be cancelled."""
+    reached.set()
+    await asyncio.Event().wait()
+
+
+async def _cancelled_acquire(limiter, reached: asyncio.Event, *limits: str) -> None:
+    """Start an acquire of 40, cancel it once ``reached``, and expect the cancellation."""
+    consume = dict.fromkeys(limits or ("rpm",), 40)
+
+    async def acquire():
+        async with limiter.acquire("user", "gpt-4", consume):
+            pytest.fail("a cancelled acquire must not yield a lease")
+
+    task = asyncio.ensure_future(acquire())
+    await reached.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+class TestAnAcquireCancelledBeforeItsLease:
+    """A cancellation between a debit landing and the lease being yielded (#869).
+
+    The request was never admitted, so the debits known to have landed are
+    returned before the ``CancelledError`` propagates. A write still in flight
+    when the cancellation arrives is left alone: its outcome is unknown (#731).
+    The cancelled cases are async only: a sync call cannot be cancelled.
+    """
+
+    async def test_cancelled_during_the_parallel_parent_write(self, limiter):
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        child_landed, reached = asyncio.Event(), asyncio.Event()
+        real = repo._speculative_consume_single
+
+        async def single(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                await child_landed.wait()
+                await _never_returns(reached)
+            result = await real(entity_id, *args, **kwargs)
+            child_landed.set()
+            return result
+
+        repo._speculative_consume_single = single
+        await _cancelled_acquire(limiter, reached)
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+    async def test_cancelled_during_the_sequential_parent_write(self, limiter):
+        await _a_cascade(limiter, warm=False)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user")
+        reached = asyncio.Event()
+        real = repo.speculative_consume
+
+        async def speculative_consume(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                await _never_returns(reached)
+            return await real(entity_id, *args, **kwargs)
+
+        repo.speculative_consume = speculative_consume
+        await _cancelled_acquire(limiter, reached)
+
+        assert await _tokens_consumed(limiter, "user") == before
+
+    async def test_cancelled_during_the_parents_raise(self, limiter):
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user")
+        await drain_wcu(repo, "org", 0)  # the parent is hot: its write tries to raise
+        reached = asyncio.Event()
+
+        async def raise_shards(*args, **kwargs):
+            await _never_returns(reached)
+
+        repo.raise_shards = raise_shards
+        await _cancelled_acquire(limiter, reached)
+
+        assert await _tokens_consumed(limiter, "user") == before
+
+    async def test_cancelled_during_the_parent_only_acquire(self, limiter):
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        await drain_wcu(repo, "org", 0)
+        reached = asyncio.Event()
+
+        async def raise_shards(entity_id, resource, current_count):
+            return current_count  # a raise that gave up: the parent keeps its shard
+
+        async def fetch(*args, **kwargs):
+            await _never_returns(reached)
+
+        repo.raise_shards = raise_shards
+        limiter._fetch_entity_and_buckets = fetch
+        await _cancelled_acquire(limiter, reached)
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    @pytest.mark.parametrize("soft", ["user", "org"])
+    @pytest.mark.parametrize("sent", [False, True], ids=["unsent", "reply-lost"])
+    async def test_cancelled_while_a_soft_limit_is_debited(self, limiter, warm, soft, sent):
+        """A soft limit is debited by a write of its own, after the one that
+        admitted the request. That first write has landed when the
+        cancellation arrives, and the call it belongs to never returns it.
+        The soft debit is the write in flight: landed or not, it is left."""
+        await _a_cascade(limiter, warm=warm, soft=soft)
+        repo = limiter._repository
+        before = await _consumed_by_limit(limiter)
+        reached = asyncio.Event()
+        real = repo._debit_fill_pair
+
+        async def debit(*args, **kwargs):
+            if sent:
+                await real(*args, **kwargs)  # it landed; its reply never comes
+            await _never_returns(reached)
+
+        repo._debit_fill_pair = debit
+        await _cancelled_acquire(limiter, reached, "rpm", "tpm")
+
+        if sent:
+            before[(soft, "tpm")] += 40
+        assert await _consumed_by_limit(limiter) == before
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    async def test_interrupted_while_the_parents_soft_limit_is_debited(self, limiter, warm):
+        """The same window, ended by something raised inside the write itself
+        rather than by a cancellation of the caller, so the sync twin has it
+        too (on workers: ``test_cascade_ledger_workers.py``)."""
+        await _a_cascade(limiter, warm=warm, soft="org")
+        repo = limiter._repository
+        before = await _consumed_by_limit(limiter)
+
+        async def debit(*args, **kwargs):
+            raise _Interrupt
+
+        repo._debit_fill_pair = debit
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40, "tpm": 40}):
+                pytest.fail("an interrupted acquire must not yield a lease")
+
+        assert await _consumed_by_limit(limiter) == before
+
+    async def test_cancelled_while_a_probed_shards_soft_limit_is_debited(self, limiter):
+        """The first shard is short and another is probed (ADR-133): the probe
+        admitted the request when the cancellation arrives."""
+        repo = limiter._repository
+        await repo.set_resource_defaults(
+            "gpt-4", [Limit.per_minute("rpm", 1000), Limit.per_minute("tpm", 1000, soft=True)]
+        )
+        freeze_clock(repo)
+        async with limiter.acquire("user", "gpt-4", {"rpm": 1}):
+            pass
+        assert await repo.raise_shards("user", "gpt-4", 1) == 2
+        with pinned_shard(0):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 480}):
+                pass  # shard 0 holds too little for the request below
+        repo._rejection_cache.clear()  # or the write is steered to shard 1 at once
+        before = await _shard_consumed(limiter, 0), await _shard_consumed(limiter, 1)
+        reached = asyncio.Event()
+
+        async def debit(*args, **kwargs):
+            await _never_returns(reached)
+
+        repo._debit_fill_pair = debit
+        with pinned_shard(0):
+            await _cancelled_acquire(limiter, reached, "rpm", "tpm")
+
+        assert (await _shard_consumed(limiter, 0), await _shard_consumed(limiter, 1)) == before
+
+    async def test_cancelled_while_an_overruled_parent_is_refunded(self, limiter):
+        """The child's item says it stopped cascading (ADR-146): the parent the
+        cache's guess debited is being refunded when the cancellation arrives."""
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": pk_bucket(repo._namespace_id, "user", "gpt-4", 0)},
+                "SK": {"S": sk_state()},
+            },
+            UpdateExpression="SET #c = :c",
+            ExpressionAttributeNames={"#c": "cascade"},
+            ExpressionAttributeValues={":c": {"BOOL": False}},
+        )
+        repo._cascade_cache.clear()  # this process has not seen the policy yet
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        reached = asyncio.Event()
+        real = limiter._compensate_speculative
+
+        async def compensate(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                await _never_returns(reached)  # the parent's refund, in flight
+            await real(entity_id, *args, **kwargs)
+
+        limiter._compensate_speculative = compensate
+        await _cancelled_acquire(limiter, reached)
+
+        # The child's debit landed and is returned; the parent's refund was
+        # the write in flight, sent once and left as it is.
+        assert await _tokens_consumed(limiter, "user") == before[0]
+        assert await _tokens_consumed(limiter, "org") == before[1] + 40
+
+    async def test_cancelled_after_the_slow_path_committed(self, limiter, monkeypatch):
+        """The commit landed and its follow-up work was cancelled: the lease is
+        committed, and nobody holds it."""
+        await _a_cascade(limiter)
+        slow = RateLimiter(repository=limiter._repository, speculative_writes=False)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        reached = asyncio.Event()
+
+        async def fan_out(self, fanouts):
+            await _never_returns(reached)
+
+        monkeypatch.setattr(Lease, "_fan_out_windows", fan_out)
+        await _cancelled_acquire(slow, reached)
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+    async def test_a_refund_that_fails_never_replaces_the_cancellation(self, limiter):
+        faults = await _a_cascade(limiter, warm=False)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user")
+        reached = asyncio.Event()
+        real = repo.speculative_consume
+
+        async def speculative_consume(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                # The child's debit has landed; its refund will be refused.
+                faults.lose("UpdateItem", match=_bucket_of("user"), status=500, land=False)
+                await _never_returns(reached)
+            return await real(entity_id, *args, **kwargs)
+
+        repo.speculative_consume = speculative_consume
+        sent = faults.count("UpdateItem", _bucket_of("user"))
+        await _cancelled_acquire(limiter, reached)
+
+        # The debit, then its refund, which was refused.
+        assert faults.count("UpdateItem", _bucket_of("user")) == sent + 2
+        assert await _tokens_consumed(limiter, "user") == before + 40
+
+
+class TestACancellationInsideTheLeaseBody:
+    """A lease cancelled inside its block keeps what it consumed (#869).
+
+    Work cancelled midway, such as a model call, has probably used its tokens
+    upstream already, so refunding it would undercount real usage. Only an
+    ``Exception`` raised in the block rolls the lease back. Nothing is written
+    at the exit either: an adjustment made before the cancellation is not
+    sent. The lease is closed all the same.
+    """
+
+    async def test_a_cancelled_block_keeps_its_consumption(self, limiter):
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        reached = asyncio.Event()
+
+        async def work():
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                await lease.consume(rpm=6)  # admitted, and kept too
+                await lease.adjust(rpm=-30)  # never written
+                await _never_returns(reached)
+
+        task = asyncio.ensure_future(work())
+        await reached.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == (before[0] + 46, before[1] + 46)
+
+    async def test_anything_but_an_exception_keeps_it(self, limiter):
+        """The sync API has no cancellation; ``KeyboardInterrupt`` and gevent's
+        ``Timeout`` end its block the same way."""
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                await lease.adjust(rpm=-30)  # never written
+                raise _Interrupt
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == (before[0] + 40, before[1] + 40)
+
+    async def test_the_lease_is_closed(self, limiter):
+        """A lease kept past its block takes no more requests or adjustments."""
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user")
+
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                raise _Interrupt
+
+        with pytest.raises(LeaseExpiredError):
+            await lease.consume(rpm=5)
+        with pytest.raises(LeaseExpiredError):
+            await lease.adjust(rpm=-5)
+        assert await _tokens_consumed(limiter, "user") == before + 40
+
+
+_SEEDED = [
+    pytest.param(Limit.per_day("bbb", 1000), id="rate"),
+    pytest.param(Limit.quota("bbb", 1000, cron="0 0 * * *"), id="quota"),
+]
+
+
+class TestARefundAfterSeedingEveryLimit:
+    """A lease whose acquire seeded its limits can hand tokens back (#862).
+
+    ``set_limits()`` replaced the entity's limits with differently named ones,
+    so the bucket item holds none of them and the next acquire seeds them all
+    (#633). That lease recorded neither the ``xi`` its write stamped nor an
+    image of the item, and every refund of it was dropped without a word.
+    """
+
+    async def _a_bucket_holding_none_of_its_limits(self, limiter, *limits: Limit) -> int:
+        repo = limiter._repository
+        await repo.set_limits("e1", [Limit.per_day("aaa", 1000)], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 1}):
+            pass
+        await repo.set_limits("e1", list(limits), resource="gpt-4")
+        return now_ms
+
+    async def _held(self, limiter, name: str, now_ms: int) -> tuple[int, int]:
+        """``name``'s balance and consumption counter on shard 0, in millitokens."""
+        repo = limiter._repository
+        item = await repo._get_item_consistent(
+            pk_bucket(repo._namespace_id, "e1", "gpt-4", 0), sk_state()
+        )
+        return balance_milli(repo, item, name, now_ms), int(item[f"b_{name}_tc"]["N"])
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_rollback_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_release_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 400}) as lease:
+            await lease.release(bbb=400)
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_negative_adjustment_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 400}) as lease:
+            await lease.adjust(bbb=-400)
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    async def test_a_quota_refund_is_not_trimmed(self, limiter):
+        """The lease holds an image of the item, so its credit is checked against
+        the ceiling and lands as it is: no ``vu = 0`` forcing a slow pass."""
+        repo = limiter._repository
+        quota = Limit.quota("bbb", 1000, cron="0 0 * * *")
+        await self._a_bucket_holding_none_of_its_limits(limiter, quota)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        item = await repo._get_item_consistent(
+            pk_bucket(repo._namespace_id, "e1", "gpt-4", 0), sk_state()
+        )
+        assert int(item["vu"]["N"]) > 0
+
+    async def test_a_quota_seeded_before_a_limit_the_lease_never_moved(self, limiter):
+        """A quota seeded first has no ``xi`` of its own; the item's is on the
+        limit read off it, which this lease named and did not move."""
+        repo = limiter._repository
+        aaa = Limit.per_day("aaa", 1000)
+        await repo.set_limits("e1", [aaa], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 10}):
+            pass
+        quota = Limit.quota("bbb", 1000, cron="0 0 * * *")
+        await repo.set_limits("e1", [quota, aaa], resource="gpt-4")
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 1, "aaa": 0}) as lease:
+            await lease.adjust(aaa=-10)
+
+        assert await self._held(limiter, "aaa", now_ms) == (1_000_000, 0)
+
+    async def test_a_seed_listed_before_a_limit_the_item_holds(self, limiter):
+        """The return's ``xi`` was read off the lease's first entry only, so a
+        seed listed first lost its refund beside a limit the item carries."""
+        repo = limiter._repository
+        aaa, bbb = Limit.per_day("aaa", 1000), Limit.per_day("bbb", 1000)
+        await repo.set_limits("e1", [aaa], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 1}):
+            pass
+        await repo.set_limits("e1", [bbb, aaa], resource="gpt-4")
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)

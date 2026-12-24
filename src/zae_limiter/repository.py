@@ -36,6 +36,7 @@ from .bucket import (
     express_created,
     fill_params,
     settle,
+    would_refill_satisfy,
 )
 from .config_cache import CacheStats, ConfigCache, ConfigSource
 from .exceptions import (
@@ -289,6 +290,28 @@ def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientErro
     return None
 
 
+def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError | None:
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
+    for link in _error_chain(error):
+        if isinstance(link, fill_instant.FillInstantOverflowError):
+            return link
+    return None
+
+
+def _first_refused(errors: Sequence[Exception]) -> Exception:
+    """Of the errors several writes of one request raised, the one to raise.
+
+    An IAM denial or a fill-instant overflow first: ``acquire()`` refuses both
+    under every mode (#751, #824) but finds them only in the chain of the one
+    error it catches. Raised behind another write's lost reply, a denial
+    reached ``on_unavailable=ALLOW`` as an outage and was admitted (#870).
+    """
+    for error in errors:
+        if _access_denied_in(error) is not None or _overflow_in(error) is not None:
+            return error
+    return errors[0]
+
+
 def _is_lost_race(error: ClientError) -> bool:
     """Whether a failed write lost to another writer, and to nothing else.
 
@@ -505,6 +528,47 @@ def _conflict_backoff_s(attempt: int) -> float:
 _WRITE_BUDGET: ContextVar["fill_instant.WriteBudget | None"] = ContextVar(
     "zae_limiter_write_budget", default=None
 )
+
+# The fast-path debits known to have landed in a `speculative_consume` call
+# that ended without a result (#870): the caller's list, set through
+# `landed_debits`. Read where the call starts, so the writes it fans out to
+# other tasks or threads share the one list.
+_LANDED_DEBITS: ContextVar["list[tuple[str, SpeculativeResult]] | None"] = ContextVar(
+    "zae_limiter_landed_debits", default=None
+)
+
+
+@contextmanager
+def landed_debits() -> Iterator[list[tuple[str, SpeculativeResult]]]:
+    """Collect the debits a ``speculative_consume`` call lands but cannot report (#870).
+
+    The parallel cascade write is two requests. When one raises, the call
+    raises too and its result is lost, while the other's debit is written.
+    Each write of the pair whose reply came back as a success is appended to
+    the yielded list, as ``(entity_id, result)``, so the caller can refund it.
+    A write that raised is never listed: its own outcome is unknown (#731).
+    Also listed: the write that admitted a request cancelled while its soft
+    limits were being debited (#869), with those limits in
+    ``soft_debits_lost``. That write landed; the soft debit was the one in
+    flight.
+
+    The list means something only when the call raised; when it returned, its
+    result reports every write.
+    """
+    landed: list[tuple[str, SpeculativeResult]] = []
+    token = _LANDED_DEBITS.set(landed)
+    try:
+        yield landed
+    finally:
+        _LANDED_DEBITS.reset(token)
+
+
+def _list_landed_debit(entity_id: str, result: "SpeculativeResult") -> None:
+    """List a landed write its call cannot report, when a caller collects them."""
+    landed = _LANDED_DEBITS.get()
+    if landed is not None:
+        landed.append((entity_id, result))
+
 
 # How many writes a soft limit's debit after admission may take before it is
 # given up (ADR-154): it never rejects, so losing it loses only the reporting
@@ -5637,7 +5701,8 @@ class Repository:
         # Every write of this call draws on one budget (ADR-154): a cascade's
         # child and parent, and every resource of a multi-resource acquire
         # when the limiter passes one. Carried in a context variable, which
-        # the concurrent child and parent writes inherit.
+        # the concurrent child and parent writes inherit as asyncio tasks and
+        # are handed when the sync twin runs them on workers.
         token = _WRITE_BUDGET.set(
             write_budget if write_budget is not None else fill_instant.WriteBudget()
         )
@@ -5715,24 +5780,49 @@ class Repository:
                     )
                 else:
                     parent_shard_id, _parent_count = self.select_shard(parent_id_cached, resource)
-                child_result, parent_result = await asyncio.gather(
-                    self._speculative_consume_single(
-                        entity_id,
-                        resource,
-                        consume,
-                        ttl_seconds,
-                        shard_id=effective_shard_id,
-                        now_ms=now_ms,
-                    ),
-                    self._speculative_consume_single(
-                        parent_id_cached,
-                        resource,
-                        consume,
-                        ttl_seconds,
-                        shard_id=parent_shard_id,
-                        now_ms=now_ms,
-                    ),
+                # Two requests, and either can raise after the other landed
+                # (#870). Each reports its own outcome, so neither is dropped
+                # with the other's error, and a debit known to have landed is
+                # listed for the caller to refund.
+                landed = _LANDED_DEBITS.get()
+                budget = _WRITE_BUDGET.get()
+
+                async def one(target: str, shard: int) -> SpeculativeResult | Exception:
+                    # The sync twin can run this on a pool thread or a
+                    # greenlet, which does not inherit the caller's context:
+                    # hand it the ledger, so a write that lists itself finds
+                    # it there too (#869), and the acquire's one write budget
+                    # (ADR-154), or each write would draw on a budget of its
+                    # own.
+                    ledger = _LANDED_DEBITS.set(landed)
+                    shared = _WRITE_BUDGET.set(budget)
+                    try:
+                        outcome = await self._speculative_consume_single(
+                            target, resource, consume, ttl_seconds, shard_id=shard, now_ms=now_ms
+                        )
+                    except Exception as exc:
+                        return exc
+                    finally:
+                        _WRITE_BUDGET.reset(shared)
+                        _LANDED_DEBITS.reset(ledger)
+                    if outcome.success and landed is not None:
+                        landed.append((target, outcome))
+                    return outcome
+
+                child_outcome, parent_outcome = await asyncio.gather(
+                    one(entity_id, effective_shard_id),
+                    one(parent_id_cached, parent_shard_id),
                 )
+                raised = [
+                    outcome
+                    for outcome in (child_outcome, parent_outcome)
+                    if isinstance(outcome, Exception)
+                ]
+                if raised:
+                    raise _first_refused(raised)
+                assert isinstance(child_outcome, SpeculativeResult)
+                assert isinstance(parent_outcome, SpeculativeResult)
+                child_result, parent_result = child_outcome, parent_outcome
                 if parent_result.success:
                     # A failure learns inside _speculative_consume_single; a
                     # success must too, or the parent's cached count never
@@ -6571,6 +6661,41 @@ class Repository:
             result.old_buckets = states
         return result
 
+    @staticmethod
+    def _short_once_converted(
+        states: list[BucketState],
+        consume: dict[str, int],
+        now_ms: int,
+        vu_closed: bool,
+    ) -> list[BucketState] | None:
+        """The image as a slow pass would read it, when that pass would reject ``consume``.
+
+        For an image holding a dripping ``tk``, judged as the slow pass would
+        judge it (#867): each dripping ``tk`` is converted first, exactly
+        (:func:`convert_to_fill_instant`, on copies), where a ``tk`` projection
+        floors a shard's rate and reads less than the conversion gives (992
+        for 1000 millitokens at 16 shards). The converted states are returned
+        so the rejection reads the balance the rejection cache keeps
+        (:meth:`_remember_bucket_image`).
+        ``None`` when the request fits or only the slow pass can tell.
+
+        With the item's ``vu`` closed, a quota's reset or a schedule's boundary
+        may be pending, and only the slow pass applies one. So the request is
+        short only when every requested limit drips with no schedule: nothing
+        pending can raise those. Any other request is left to the slow path.
+        """
+        projected = [replace(state) for state in states]
+        for state in projected:
+            convert_to_fill_instant(state)
+        if vu_closed and any(
+            state.limit_name in consume and (not state.is_dripping_state or state.sched)
+            for state in projected
+        ):
+            return None
+        if would_refill_satisfy(projected, consume, now_ms)[0]:
+            return None
+        return projected
+
     def _learn_from_image(
         self,
         entity_id: str,
@@ -6634,7 +6759,10 @@ class Repository:
         (:meth:`_debit_soft_fill`). A quota on the item keeps today's ``tk``
         terms. Anything the two writes cannot express goes to the slow path as
         ``SCHEDULE_BOUNDARY``: a closed window, a schedule boundary since the
-        item's ``xi``, an expired stamp, a limit missing from the item.
+        item's ``xi``, an expired stamp, a limit missing from the item, a
+        requested limit that drips but still holds ``tk`` (#867; one a fresh
+        image shows its refill cannot cover is ``APP_LIMIT_EXHAUSTED`` instead,
+        as on any ``tk`` item: :meth:`_short_once_converted`).
 
         Returns None, writing nothing, when an image from the cache (not
         ``fresh``) would send the request anywhere but to a write (a route
@@ -6707,6 +6835,39 @@ class Repository:
                 (until := by_name[name].soft_until_ms) is not None and until <= now_ms
                 for name in consume
             ):
+                return _route(boundary)
+            if not bypassed and any(
+                by_name[name].fill_instant is None and by_name[name].is_dripping_state
+                for name in consume
+            ):
+                # A limit that drips but still holds `tk`: a quota that a limit
+                # change made a rate limit of the same name, whose balance the
+                # change left as it was. Only the slow pass converts it (#818).
+                # Debited here as a quota's `tk`, its write carries the `vu`
+                # guard, which the change's `vu = 0` fails on every send until
+                # the budget is spent: the contended 429, for good (#867).
+                converted = (
+                    self._short_once_converted(states, consume, now_ms, vu_closed)
+                    if fresh
+                    else None
+                )
+                if converted is not None:
+                    # Short even with its refill counted: exhausted, as on any
+                    # item still holding `tk`, so the limiter rejects at once
+                    # or tries another shard. A slow pass that only rejects
+                    # writes nothing: sent there, the shard would stay
+                    # unconverted, pay the slow path's reads on every
+                    # rejection and never let a sibling serve the request.
+                    # The 429 reads the converted states, as the rejection
+                    # cache does (`_remember_bucket_image`): the image's own
+                    # floor a sharded refill.
+                    return self._image_result(
+                        seen,
+                        converted,
+                        shard_id,
+                        success=False,
+                        reason=SpeculativeFailureReason.APP_LIMIT_EXHAUSTED,
+                    )
                 return _route(boundary)
             xi = int(item[schema.BUCKET_FIELD_XI]["N"])
 
@@ -6898,7 +7059,21 @@ class Repository:
                 self._fill_images.observe(fill_key, name, write.side is fill_instant.Side.NOT_FULL)
             after_soft, soft_debited = new_states, frozenset[str]()
             if soft:
-                landed = await self._debit_soft_fill(entity_id, resource, shard_id, soft, new_item)
+                try:
+                    landed = await self._debit_soft_fill(
+                        entity_id, resource, shard_id, soft, new_item
+                    )
+                except BaseException:
+                    # Cancelled with the admitting write landed and the soft
+                    # debit in flight (#869). This call will never return that
+                    # write, so it is listed for the caller to refund, its
+                    # soft debit as not known to have landed (#731).
+                    admitted = self._image_result(
+                        new_item, new_states, shard_id, success=True, bypassed=bypassed
+                    )
+                    admitted.soft_debits_lost = frozenset(soft)
+                    _list_landed_debit(entity_id, admitted)
+                    raise
                 if landed is not None:
                     soft_states, soft_debited, followed = landed
                     if not followed:
@@ -8129,6 +8304,17 @@ class Repository:
             # it here can only under-reject (ADR-151 decision 8).
             self._rejection_cache.forget(self._namespace_id, entity_id, resource, shard_id)
             return
+        if schema.BUCKET_FIELD_XI in item and any(
+            state.fill_instant is None and state.is_dripping_state for state in buckets
+        ):
+            # A dripping limit still held as `tk` on an item storing fill
+            # instants: a quota that a limit change made a rate limit (#867).
+            # Kept as the slow pass reads it, converted exactly, on copies: a
+            # `tk` projection floors a sharded refill, and the cache would
+            # steer a request off a shard that holds what it asks for.
+            buckets = [replace(state) for state in buckets]
+            for state in buckets:
+                convert_to_fill_instant(state)
         vu_raw = item.get(schema.BUCKET_FIELD_VU, {}).get("N")
         ttl_raw = item.get("ttl", {}).get("N")
         self._rejection_cache.store(
@@ -9747,13 +9933,16 @@ class Repository:
         # pure waste (two GSI3 discovery passes, a resolve per entity and an
         # UpdateItem per bucket, all serial).
         #
-        # delete_resource_defaults gets this for free from its DeleteItem's
-        # ALL_OLD image, but this path deletes inside a TransactWriteItems,
-        # and transactions return no old image on success — the per-item
-        # Delete shape only offers ReturnValuesOnConditionCheckFailure. So it
-        # costs one projected GetItem (~0.5 RCU) to avoid a fan-out
-        # proportional to the entity's bucket count. `disabled` is a DynamoDB
-        # reserved word, hence the alias.
+        # This path deletes inside a TransactWriteItems, and transactions
+        # return no old image on success — the per-item Delete shape only
+        # offers ReturnValuesOnConditionCheckFailure. So it costs one
+        # projected GetItem (1 RCU) to avoid a fan-out proportional to the
+        # entity's bucket count. `disabled` is a DynamoDB reserved word,
+        # hence the alias.
+        #
+        # Strongly consistent (#872): what this read finds is what the
+        # fan-outs below are decided from, and a stale replica that had not
+        # seen a `disabled` set a moment ago would skip the one that lifts it.
         existing = await client.get_item(
             TableName=self.table_name,
             Key={
@@ -9765,6 +9954,7 @@ class Repository:
                 "#disabled": schema.CONFIG_FIELD_DISABLED,
                 "#cascade": schema.CONFIG_FIELD_CASCADE,
             },
+            ConsistentRead=True,
         )
         had_disabled = schema.CONFIG_FIELD_DISABLED in (existing.get("Item") or {})
         # The same question for the cascade policy (ADR-146), from the same read.
@@ -9812,21 +10002,38 @@ class Repository:
                 raise
             # Absent, or an item the provisioner wrote before it kept the
             # registry (no GSI3PK, never counted): delete that one alone.
+            #
+            # As a transaction of one, never a plain `DeleteItem` (#872). The
+            # SDK re-sends a write whose reply it lost, and a re-sent
+            # `DeleteItem` whose first send landed finds nothing: read as
+            # "nothing to delete", the call returned before the fan-outs of a
+            # delete that did happen. A re-sent transaction carries its
+            # `ClientRequestToken`, so DynamoDB answers it as it answered the
+            # first send, and success means this call deleted the item.
             try:
-                deleted = await client.delete_item(
-                    TableName=self.table_name,
-                    Key=config_key,
-                    ConditionExpression="attribute_not_exists(GSI3PK)",
-                    ReturnValues="ALL_OLD",
+                await client.transact_write_items(
+                    TransactItems=[
+                        {
+                            "Delete": {
+                                "TableName": self.table_name,
+                                "Key": config_key,
+                                "ConditionExpression": (
+                                    "attribute_exists(PK) AND attribute_not_exists(GSI3PK)"
+                                ),
+                            }
+                        }
+                    ]
                 )
             except ClientError as fallback_error:
-                if fallback_error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                if _cancellation_reasons(fallback_error) != {"ConditionalCheckFailed"}:
                     raise
-                # A counted item appeared in between (a concurrent set_limits):
-                # this delete lost the race, exactly as if it had run first.
-                return
-            if not deleted.get("Attributes"):
-                # Config doesn't exist - nothing to delete, skip audit
+                # Nothing to delete, another caller's delete landed first, or
+                # a counted item appeared in between (a concurrent
+                # set_limits) and this delete lost the race exactly as if it
+                # had run first: no fan-out, no audit. Whichever it was, the
+                # level may have changed under this process's cache, which
+                # the caller resolves the fallback limits from.
+                self._config_cache.evict_entity(entity_id, resource)
                 return
             counted = False
 
@@ -9996,6 +10203,9 @@ class Repository:
         A change to the limits reaches the resource's active buckets
         (ADR-153, #823): each bucket its defaults decide is read and written
         once (`_fanout_params`). Re-setting the same limits writes no bucket.
+        Whether anything changed is read off the level before the write
+        (strongly consistent, 1 RCU), so a write the SDK had to send twice
+        still fans out (#872).
 
         Raises:
             VersionMismatchError: ``limits`` carries a ``reset_after`` limit
@@ -10019,9 +10229,14 @@ class Repository:
 
         # Full-replace PutItem would drop `disabled` and `cascade`; preserve
         # them unless the caller passed an explicit value (ADR-125, ADR-146).
-        # One read serves both.
+        # One read serves both, and is what the limit fan-outs below are
+        # predicted from (#872), so it is strongly consistent.
         disabled_explicit = disabled is not _PRESERVE_DISABLED
-        stored_disabled, stored_cascade = await self._get_resource_config_flags(resource)
+        before = await self._read_config_level(
+            schema.pk_resource(self._namespace_id, resource), schema.sk_config()
+        )
+        stored_disabled = schema.decode_disabled(before) if before else None
+        stored_cascade = schema.decode_cascade(before) if before else None
         if not disabled_explicit:
             disabled = stored_disabled
         if not cascade_explicit:
@@ -10048,14 +10263,17 @@ class Repository:
         if cascade_attr is not None:
             item[schema.CONFIG_FIELD_CASCADE] = cascade_attr
 
-        # Single PutItem replaces any existing config for this resource. The
-        # old image is free and says whether any limit's soft-ness changed
-        # (#467): only then do existing buckets need restamping.
+        # Single PutItem replaces any existing config for this resource. Only
+        # a change needs existing buckets restamped (#467, #823): predicted
+        # from the read above, to which the write's free old image can only
+        # add. A write the SDK sent twice returns the first send's item as its
+        # old image, which says nothing changed (#872).
         replaced = await client.put_item(
             TableName=self.table_name, Item=item, ReturnValues="ALL_OLD"
         )
-        soft_changed = self._soft_changed(replaced.get("Attributes"), limits)
-        limits_changed, dropped = self._limits_changed(replaced.get("Attributes"), limits)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, replaced.get("Attributes"), limits
+        )
 
         # Add resource to the registry using atomic ADD operation
         await client.update_item(
@@ -10182,9 +10400,18 @@ class Repository:
         validate_resource(resource)
         client = await self._get_client()
 
-        # Single DeleteItem removes the composite config. ALL_OLD returns the
-        # deleted image at no extra capacity charge, which is what decides
-        # whether the fan-out below is needed at all.
+        # What the level holds before the delete decides which fan-outs below
+        # are needed (#872). Read first, because the delete's own image cannot
+        # be relied on: a `DeleteItem` the SDK sent twice returns no item,
+        # which reads as "the level did not exist", and every bucket kept the
+        # deleted level's limits and its `disabled` and cascade stamps.
+        before = await self._read_config_level(
+            schema.pk_resource(self._namespace_id, resource), schema.sk_config()
+        )
+
+        # Single DeleteItem removes the composite config. Its ALL_OLD image is
+        # free, and can only add to what the read predicts: a value another
+        # writer put on the level between the read and the delete.
         deleted = await client.delete_item(
             TableName=self.table_name,
             Key={
@@ -10193,10 +10420,12 @@ class Repository:
             },
             ReturnValues="ALL_OLD",
         )
-        had_disabled = schema.CONFIG_FIELD_DISABLED in (deleted.get("Attributes") or {})
-        had_cascade = schema.CONFIG_FIELD_CASCADE in (deleted.get("Attributes") or {})
-        soft_changed = self._soft_changed(deleted.get("Attributes"), [])
-        limits_changed, dropped = self._limits_changed(deleted.get("Attributes"), [])
+        seen = [before or {}, deleted.get("Attributes") or {}]
+        had_disabled = any(schema.CONFIG_FIELD_DISABLED in item for item in seen)
+        had_cascade = any(schema.CONFIG_FIELD_CASCADE in item for item in seen)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, deleted.get("Attributes"), []
+        )
 
         # Remove resource from the registry using atomic DELETE operation
         await client.update_item(
@@ -10220,8 +10449,9 @@ class Repository:
         # If the deleted item carried no `disabled` attribute at all, it was
         # never the deciding level, so the resolution is unchanged and every
         # bucket's stamp is already correct. Skipping is not an optimisation
-        # guess: `had_disabled` comes from the image of the item actually
-        # deleted, so there is no window in which it could be stale. An
+        # guess: `had_disabled` is true when either the strongly consistent
+        # read before the delete or the image of the item actually deleted
+        # carried the attribute, so a value set in between is seen too. An
         # explicit `disabled: false` counts as present — removing a resource
         # level re-enable does change the resolution.
         if had_disabled:
@@ -10288,6 +10518,9 @@ class Repository:
 
         A change to the limits reaches every active bucket in the namespace
         that the system defaults decide (ADR-153, #823; `_fanout_params`).
+        Whether anything changed is read off the level before the write
+        (strongly consistent, 1 RCU), so a write the SDK had to send twice
+        still fans out (#872).
 
         Raises:
             VersionMismatchError: ``limits`` carries a ``reset_after`` limit
@@ -10317,15 +10550,23 @@ class Repository:
         item["GSI4PK"] = {"S": self._namespace_id}
         item["GSI4SK"] = {"S": schema.pk_system(self._namespace_id)}
 
-        # Single PutItem replaces any existing system config; the free old
-        # image decides the change-only soft fan-out (#467).
+        # What the change-only fan-outs are predicted from (#872): the level
+        # as it is before the write, which a re-sent write cannot change.
+        before = await self._read_config_level(
+            schema.pk_system(self._namespace_id), schema.sk_config()
+        )
+
+        # Single PutItem replaces any existing system config. Its free old
+        # image can add to the prediction (a change made since the read) and
+        # never takes from it.
         replaced = await client.put_item(
             TableName=self.table_name, Item=item, ReturnValues="ALL_OLD"
         )
-        soft_changed = self._soft_changed(replaced.get("Attributes"), limits)
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, replaced.get("Attributes"), limits
+        )
         if soft_changed:
             await self._fanout_soft(resource=None, names=soft_changed)
-        limits_changed, dropped = self._limits_changed(replaced.get("Attributes"), limits)
         if limits_changed:
             await self._fanout_params(resource=None, stale_limit_names=dropped)
 
@@ -10394,8 +10635,18 @@ class Repository:
         """
         client = await self._get_client()
 
-        # Get existing limits for audit logging before deleting
-        limits, on_unavailable = await self.get_system_defaults()
+        # The level before the delete: what the audit event names, and what
+        # the fan-outs below are predicted from (#872). The delete's own image
+        # cannot decide them alone: a `DeleteItem` the SDK sent twice returns
+        # no item, which reads as "there were no system defaults".
+        before = await self._read_config_level(
+            schema.pk_system(self._namespace_id), schema.sk_config()
+        )
+        limits = self._deserialize_composite_limits(before) if before else []
+        on_unavailable = cast(
+            OnUnavailableAction | None,
+            (before or {}).get("on_unavailable", {}).get("S") or None,
+        )
 
         # Single DeleteItem removes the composite config
         deleted = await client.delete_item(
@@ -10406,10 +10657,11 @@ class Repository:
             },
             ReturnValues="ALL_OLD",
         )
-        soft_changed = self._soft_changed(deleted.get("Attributes"), [])
+        soft_changed, limits_changed, dropped = self._owed_fanouts(
+            before, deleted.get("Attributes"), []
+        )
         if soft_changed:
             await self._fanout_soft(resource=None, names=soft_changed)
-        limits_changed, dropped = self._limits_changed(deleted.get("Attributes"), [])
         if limits_changed:
             await self._fanout_params(resource=None, stale_limit_names=dropped)
 
@@ -13244,11 +13496,61 @@ class Repository:
             owner.incarnation,
         )
 
+    async def _read_config_level(self, pk: str, sk: str) -> dict[str, Any] | None:
+        """One config level's item as stored now, read strongly consistently (#872).
+
+        Taken before a resource- or system-level config write, it is what the
+        write's bucket fan-outs are predicted from (:meth:`_owed_fanouts`): a
+        read cannot be changed by the SDK sending the write twice, which the
+        write's own ``ALL_OLD`` image can. Strongly consistent (1 RCU), since a
+        stale replica would predict from a level an earlier call has already
+        replaced. None when the level has no item.
+        """
+        client = await self._get_client()
+        response = await client.get_item(
+            TableName=self.table_name,
+            Key={"PK": {"S": pk}, "SK": {"S": sk}},
+            ConsistentRead=True,
+        )
+        return response.get("Item") or None
+
+    def _owed_fanouts(
+        self,
+        before: dict[str, Any] | None,
+        image: dict[str, Any] | None,
+        limits: list[Limit],
+    ) -> tuple[set[str], bool, set[str]]:
+        """The limit fan-outs a config replace or delete owes its buckets (#872).
+
+        ``before`` is the level as read before the write
+        (:meth:`_read_config_level`), ``image`` the write's ``ALL_OLD``, and
+        ``limits`` what the level holds afterwards (empty for a delete).
+        Returns the names whose soft-ness changed (:meth:`_soft_changed`),
+        whether anything else about a limit changed, and the names the write
+        dropped (:meth:`_limits_changed`).
+
+        The prediction from ``before`` stands whatever the image shows. The
+        SDK re-sends a config write whose reply was lost, and the caller sees
+        only the second reply: a re-sent ``PutItem`` returns the item the
+        first send wrote ("nothing changed"), a re-sent ``DeleteItem`` returns
+        nothing ("the level did not exist"). Decided from the image alone,
+        such a call wrote the config and touched no bucket in use. The image
+        only adds: a level another writer changed between the read and the
+        write. Fanning out for a change that turns out not to be one is safe,
+        since every fan-out writes each bucket from its live config.
+        """
+        soft = self._soft_changed(before, limits) | self._soft_changed(image, limits)
+        predicted, predicted_dropped = self._limits_changed(before, limits)
+        shown, shown_dropped = self._limits_changed(image, limits)
+        return soft, predicted or shown, predicted_dropped | shown_dropped
+
     def _soft_changed(self, old_item: dict[str, Any] | None, limits: list[Limit]) -> set[str]:
         """Limit names whose soft-ness a config replace or delete changed (#467).
 
-        ``old_item`` is the ``ALL_OLD`` image of the write (None when the level
-        did not exist). A limit absent on either side counts as hard there, so
+        ``old_item`` is the level as it was: the read taken before the write,
+        or the write's ``ALL_OLD`` image (None when the level did not exist;
+        ``_owed_fanouts`` asks about both, #872). A limit absent on either side
+        counts as hard there, so
         dropping a soft limit, or adding one, is a change; a hard limit coming
         or going is not. An old image that will not deserialize is treated as
         having changed every limit it names, so the fan-out errs toward
@@ -13270,12 +13572,13 @@ class Repository:
     ) -> tuple[bool, set[str]]:
         """Whether a config replace or delete changed any limit but its soft-ness (#823).
 
-        ``old_item`` is the write's ``ALL_OLD`` image (None when the level did
-        not exist). Returns whether a limit was added, removed or changed in
-        anything other than soft-ness (``_soft_changed`` covers that), and the
-        names the write dropped. An old image that will not deserialize counts
-        as changed, dropping every limit it names, so the fan-out errs toward
-        writing.
+        ``old_item`` is the level as it was: the read taken before the write,
+        or the write's ``ALL_OLD`` image (None when the level did not exist;
+        ``_owed_fanouts`` asks about both, #872). Returns whether a limit was
+        added, removed or changed in anything other than soft-ness
+        (``_soft_changed`` covers that), and the names the write dropped. An
+        old image that will not deserialize counts as changed, dropping every
+        limit it names, so the fan-out errs toward writing.
         """
         new = {limit.name: replace(limit, soft=False) for limit in limits}
         if not old_item:

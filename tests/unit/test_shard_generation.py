@@ -150,6 +150,35 @@ async def test_tokens_handed_back_leave_a_bucket_of_another_generation_alone(
 
 
 @pytest.mark.parametrize("limit", [RPM, QUOTA], ids=["rate", "quota"])
+@pytest.mark.parametrize("how", ["rollback", "release", "adjust"])
+async def test_a_refund_after_seeding_leaves_a_bucket_of_another_generation_alone(
+    limiter, clock, limit, how
+):
+    """A lease that seeded every user limit on its item read only ``wcu`` off it,
+
+    and still knows the generation its refund belongs to (#862).
+    """
+    repo = limiter._repository
+    await repo.set_limits("e1", [TPM], resource=RESOURCE)
+    await _spend_on(limiter, "e1", 0, tpm=1)
+    await repo.set_limits("e1", [limit], resource=RESOURCE)
+    amounts = {limit.name: 2}
+    if how == "rollback":
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", RESOURCE, consume=amounts):
+                before = await _replace(repo, 0, T0 + 1)
+                raise RuntimeError("abort")
+    else:
+        async with limiter.acquire("e1", RESOURCE, consume=amounts) as lease:
+            if how == "release":
+                await lease.release(**{limit.name: 1})
+            else:
+                await lease.adjust(**{limit.name: -1})
+            before = await _replace(repo, 0, T0 + 1)
+    assert await _item(repo, "e1", 0) == before
+
+
+@pytest.mark.parametrize("limit", [RPM, QUOTA], ids=["rate", "quota"])
 async def test_a_bucket_with_no_generation_still_admits_and_refunds(limiter, clock, limit):
     """An item written before v0.19.0 carries no ``sgen``: it is generation 0."""
     repo = limiter._repository
@@ -718,6 +747,61 @@ def _race_each_send(monkeypatch, limiter, clock, resources) -> list[str]:
 
     monkeypatch.setattr(repo, "transact_write", race)
     return left
+
+
+@pytest.mark.parametrize("also", [None, {"a": {"rpd": 2}}], ids=["alone", "beside-another"])
+async def test_a_quota_create_that_lost_its_race_is_refunded(limiter, clock, monkeypatch, also):
+    """The lease never read the item that won, so its view of the quota's period
+
+    is that item as the lost ``Put`` returned it (#862). With no view the
+    refund was dropped.
+    """
+    repo = limiter._repository
+    await repo.set_system_defaults([QUOTA])
+    limiter._speculative_writes = False
+    left = _race_each_send(monkeypatch, limiter, clock, ["b"])
+    with pytest.raises(RuntimeError, match="abort"):
+        async with limiter.acquire("e1", "b", consume={"rpd": 2}, also=also):
+            raise RuntimeError("abort")
+    assert not left
+    client = await repo._get_client()
+    key = _key(repo, "e1", 0) | {"PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", "b", 0)}}
+    won = (await client.get_item(TableName=repo.table_name, Key=key, ConsistentRead=True))["Item"]
+    # The rival's one token is all that stays spent.
+    assert (won["b_rpd_tk"], won["b_rpd_tc"]) == ({"N": "499000"}, {"N": "1000"})
+
+
+async def test_a_lost_create_is_not_refunded_against_an_item_it_did_not_plan(
+    limiter, clock, monkeypatch
+):
+    """The lease's ceiling is the planned item's. A winner created from other
+
+    limits is not that item, so its image pins nothing and the quota's refund
+    is dropped: under-admission, as before (#862).
+    """
+    repo = limiter._repository
+    await repo.set_system_defaults([QUOTA])
+    limiter._speculative_writes = False
+    send = repo.transact_write
+    raced = False
+
+    async def race(items):
+        nonlocal raced
+        if not raced:
+            raced = True
+            await repo.set_system_defaults([Limit.quota("rpd", 300, cron="0 0 * * *")])
+            async with limiter.acquire("e1", "b", consume={"rpd": 1}):
+                pass
+        return await send(items)
+
+    monkeypatch.setattr(repo, "transact_write", race)
+    with pytest.raises(RuntimeError, match="abort"):
+        async with limiter.acquire("e1", "b", consume={"rpd": 2}):
+            raise RuntimeError("abort")
+    client = await repo._get_client()
+    key = _key(repo, "e1", 0) | {"PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", "b", 0)}}
+    won = (await client.get_item(TableName=repo.table_name, Key=key, ConsistentRead=True))["Item"]
+    assert (won["b_rpd_tk"], won["b_rpd_tc"]) == ({"N": "297000"}, {"N": "3000"})
 
 
 async def test_a_second_lost_create_re_plans_instead_of_rejecting(limiter, clock, monkeypatch):
