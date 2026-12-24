@@ -5169,9 +5169,11 @@ reads a fill instant's balance at any instant with nothing to refill.</p>
    raise (the same planner the client uses, <code>shard_raise.py</code>) or doubles <code>shard_count</code> on a
    quota-only bucket, never past <code>MAX_SHARD_COUNT</code> (32)</li>
 <li><strong>Shard propagation</strong> -- for a quota-only bucket, <code>propagate_shard_count()</code> propagates a
-   <code>shard_count</code> change on shard 0 to the other shards (<code>shard_count &lt; :new</code>) and pre-creates the
-   new shards, each funded by an ADR-145 quota move. A raise already wrote every shard, so it
-   propagates nothing for a bucket holding a dripping limit</li>
+   <code>shard_count</code> change on shard 0 to the other shards (<code>shard_count &lt; :new</code>, pinned on the
+   bucket generation of shard 0's image, ADR-157: a record handled after a collapse stamps
+   nothing on the bucket that replaced it) and pre-creates the new shards, each funded by an
+   ADR-145 quota move. A raise already wrote every shard, so it propagates nothing for a bucket
+   holding a dripping limit</li>
 </ol>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>Quota reset flow (per composite bucket shard):
 </span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>1. Aggregate tc deltas + last NewImage across stream batch per (entity, resource, shard)

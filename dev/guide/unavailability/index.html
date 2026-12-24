@@ -4224,6 +4224,10 @@ missing permission does not heal, and the write it blocks is the one that would 
 entity's bucket: no bucket ever exists, so <code>ALLOW</code> would admit every request from then on with
 no limit at all, and nothing would report it. DynamoDB reports a denied write the same way
 whether it is a single <code>UpdateItem</code> or one item inside a <code>TransactWriteItems</code>.</p>
+<p>Only a denial raised inside <code>acquire()</code> (or <code>lease.consume()</code>) counts. Calling <code>acquire()</code> from
+an <code>except</code> block that is handling a permission error of your own, such as a denied S3 call, does
+not turn a later DynamoDB outage into <code>PermissionDenied</code>: under <code>ALLOW</code> that request proceeds
+unlimited, as for any outage.</p>
 <p><code>PermissionDenied</code> is a subclass of <code>RateLimiterUnavailable</code>, so a handler written for <code>BLOCK</code>
 already catches it. Its message carries AWS's own text, which names the missing action, and a
 link to the <a href="../../infra/deployment/#application-iam-policies">policies <code>acquire()</code> needs</a>.</p>
