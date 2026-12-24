@@ -570,6 +570,17 @@ def _resendable() -> Iterator[None]:
         _RESENDABLE.reset(token)
 
 
+def _sent_twice(error: ClientError) -> bool:
+    """Whether the SDK sent the write more than once, read behind a wrapper's error too.
+
+    A client wrapper's own ``ClientError`` carries none of the reply's
+    metadata, and reads as the answer to a write sent once. The denial behind
+    it still says how often the write was sent (#888).
+    """
+    behind = _refusal_in(error)
+    return _was_resent(error) or (isinstance(behind, ClientError) and _was_resent(behind))
+
+
 def _outcome_unknown(error: Exception) -> bool:
     """Whether a write that failed with ``error`` may have landed all the same (#888).
 
@@ -583,7 +594,7 @@ def _outcome_unknown(error: Exception) -> bool:
         return True
     status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
     code = error.response.get("Error", {}).get("Code")
-    return _was_resent(error) or status >= 500 or status == 408 or code in _UNKNOWN_OUTCOME_CODES
+    return _sent_twice(error) or status >= 500 or status == 408 or code in _UNKNOWN_OUTCOME_CODES
 
 
 def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any) -> None:
@@ -5522,10 +5533,10 @@ class Repository:
                     return await self._update_stamp(client, **kwargs)
                 return await client.update_item(**kwargs)
             except ClientError as e:
-                metadata = e.response.get("ResponseMetadata")
-                if resent and metadata is not None:
+                if resent:
+                    metadata = cast(dict[str, Any], e.response).setdefault("ResponseMetadata", {})
                     metadata["RetryAttempts"] = max(1, metadata.get("RetryAttempts", 0))
-                resent = resent or (stamp and _was_resent(e))
+                resent = resent or (stamp and _sent_twice(e))
                 if attempt == _ITEM_CONFLICT_MAX_RETRIES or not _is_item_transaction_conflict(e):
                     raise
                 delay = _conflict_backoff_s(attempt)

@@ -406,6 +406,16 @@ def no_backoff(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", soon)
 
 
+def _recoded(code: str):
+    """A client wrapper's own ``ClientError``: a reply's code, and none of its metadata."""
+
+    def raised() -> ClientError:
+        return ClientError({"Error": {"Code": code}}, "UpdateItem")
+
+    raised.__name__ = code
+    return raised
+
+
 async def _wrap_updates(repo, monkeypatch, wrapper) -> None:
     """A client wrapper that raises ``wrapper`` from each ``UpdateItem`` error."""
     client = await repo._get_client()
@@ -529,14 +539,24 @@ class TestADoublingWhoseOutcomeStaysUnknown:
 
         assert await _counts(limiter, 2) == [4, 4]
 
-    @pytest.mark.parametrize("wrapper", [BotoCoreError, RuntimeError])
+    @pytest.mark.parametrize(
+        "wrapper",
+        [
+            BotoCoreError,
+            RuntimeError,
+            _recoded("ConditionalCheckFailedException"),
+            _recoded("ThrottlingException"),
+            _recoded("TransactionConflictException"),
+        ],
+    )
     async def test_a_denied_re_send_behind_a_wrapper_is_raised_too(
         self, limiter, faults, monkeypatch, wrapper
     ):
         """The same denial, raised from a client wrapper's own error (#887): the
         doubling settled it as a lost reply and returned as if nothing had been
-        refused."""
-        repo = await _shards(limiter, 1)
+        refused. A wrapper's own ``ClientError`` reads as a refusal of a write
+        sent once, and only the denial behind it says the write was sent twice."""
+        repo = await _shards(limiter, 2)
         faults.lose("UpdateItem", match=_doubles_shard_0, status=500)
         faults.lose(
             "UpdateItem",
@@ -549,10 +569,11 @@ class TestADoublingWhoseOutcomeStaysUnknown:
         await _wrap_updates(repo, monkeypatch, wrapper)
 
         with pytest.raises(ClientError) as failure:
-            await repo.bump_shard_count("e", "r", 1)
+            await repo.bump_shard_count("e", "r", 2)
 
         assert failure.value.response["Error"]["Code"] == "AccessDeniedException"
-        assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 2
+        assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 4
+        assert await _counts(limiter, 2) == [4, 4]
 
     async def test_a_read_that_is_denied_is_raised(self, limiter, faults):
         """A missing permission does not heal (#751): it is not the write's error
@@ -677,11 +698,7 @@ class TestADoublingInsideTheCallersHandler:
 class TestADenialBehindAnotherReply:
     """A denial behind an error of any class or code is raised as itself (#891)."""
 
-    @staticmethod
-    def _lost_condition() -> ClientError:
-        return ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
-
-    @pytest.mark.parametrize("wrapper", [_lost_condition, RuntimeError])
+    @pytest.mark.parametrize("wrapper", [_recoded("ConditionalCheckFailedException"), RuntimeError])
     @pytest.mark.parametrize("denied", [_doubles_shard_0, _stamps_a_sibling])
     async def test_it_is_raised(self, limiter, faults, monkeypatch, wrapper, denied):
         repo = await _shards(limiter, 2)
@@ -767,6 +784,28 @@ class TestADeniedSiblingStamp:
 
         assert await _counts(limiter, 4) == [8, 4, 8, 8]
         assert "shard_count propagation to 8" in caplog.text
+
+    async def test_a_stamp_with_no_reply_does_not_hide_a_denial(self, limiter, faults):
+        """Raised at once, the first sibling's timeout was logged as the outcome
+        of every stamp, and the denial on another sibling was never seen."""
+        repo = await _shards(limiter, 4)
+        faults.lose(
+            "UpdateItem",
+            match=lambda body: _stamps_a_sibling(body) and body["Key"]["PK"]["S"].endswith("#1"),
+            land=False,
+            times=EVERY_SEND,
+        )
+        faults.lose(
+            "UpdateItem",
+            match=lambda body: _stamps_a_sibling(body) and body["Key"]["PK"]["S"].endswith("#3"),
+            **self._DENIED,
+        )
+
+        with pytest.raises(ClientError) as denial:
+            await repo.bump_shard_count("e", "r", 4)
+
+        assert denial.value.response["Error"]["Code"] == "AccessDeniedException"
+        assert await _counts(limiter, 4) == [8, 4, 8, 4]
 
 
 class TestTransactionIsIdempotent:
