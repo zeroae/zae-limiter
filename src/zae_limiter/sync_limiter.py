@@ -93,9 +93,11 @@ from .sync_repository import (
     SyncRepository,
     _access_denied_in,
     _callers_errors_set_aside,
+    _first_refused,
     _handled_errors,
     _overflow_in,
     _refusal_in,
+    landed_debits,
 )
 from .sync_repository_protocol import SpeculativeFailureReason
 from .write_errors import failure_codes as _failure_codes
@@ -866,6 +868,15 @@ class SyncRateLimiter:
         Yields:
             SyncLease for managing additional consumption
 
+        An ``Exception`` raised in the block rolls the lease back. A
+        cancellation (``asyncio.CancelledError``; ``KeyboardInterrupt`` or
+        gevent's ``Timeout`` in the sync API) is not one (#869): arriving
+        before the lease is yielded, the debits known to have landed are
+        returned, best effort (a write still in flight may land and is not);
+        arriving inside the block, the consumption stays, nothing is written
+        at the exit and the lease is closed, since work cancelled midway has
+        probably used its tokens already.
+
         Raises:
             RateLimitExceeded: If any limit would be exceeded. With ``also``,
                 carries a status for every declared limit of every resource
@@ -950,6 +961,9 @@ class SyncRateLimiter:
             lease._commit_adjustments()
         except Exception:
             lease._rollback()
+            raise
+        except BaseException:
+            lease._close_keeping_consumption()
             raise
 
     def _admit_one(
@@ -1091,8 +1105,13 @@ class SyncRateLimiter:
             steering["avoid_parent_shards"] = avoid_parent
         if write_budget is not None:
             steering["write_budget"] = write_budget
-        result = self._repository.speculative_consume(
-            entity_id=entity_id, resource=resource, consume=consume, now_ms=now_ms, **steering
+        result = self._speculative_write(
+            entity_id,
+            resource,
+            consume,
+            return_soft_of=entity_id if overridden else None,
+            now_ms=now_ms,
+            **steering,
         )
         if not result.success:
             written_parent = result.debited_parent_id or result.parent_id
@@ -1177,14 +1196,20 @@ class SyncRateLimiter:
         if result.parent_result is not None and _item_overrules_debited_parent(result):
             parent_result = result.parent_result
             if parent_result.success and parent_result.buckets:
-                self._compensate_speculative(
-                    parent_result.buckets[0].entity_id,
-                    resource,
-                    consume,
-                    parent_result.shard_id,
-                    parent_result.buckets,
-                    bypassed=parent_result.bypassed,
-                )
+                try:
+                    self._compensate_speculative(
+                        parent_result.buckets[0].entity_id,
+                        resource,
+                        consume,
+                        parent_result.shard_id,
+                        parent_result.buckets,
+                        bypassed=parent_result.bypassed,
+                    )
+                except BaseException:
+                    self._refund_fast_debit(
+                        entity_id, resource, consume, result, return_soft=overridden
+                    )
+                    raise
             result.parent_result = None
             result.debited_parent_id = None
         if result.parent_result is not None:
@@ -1197,13 +1222,19 @@ class SyncRateLimiter:
                 return (nested, result.shard_id, result.shard_count, parent_hint)
         elif result.cascade and result.parent_id:
             parent_id = result.parent_id
-            parent_result = self._repository.speculative_consume(
-                entity_id=parent_id,
-                resource=resource,
-                consume=consume,
-                shard_id=self._repository.select_shard(parent_id, resource)[0],
-                now_ms=now_ms,
-            )
+            try:
+                parent_result = self._speculative_write(
+                    parent_id,
+                    resource,
+                    consume,
+                    shard_id=self._repository.select_shard(parent_id, resource)[0],
+                    now_ms=now_ms,
+                )
+            except BaseException:
+                self._refund_fast_debit(
+                    entity_id, resource, consume, result, return_soft=overridden
+                )
+                raise
             if parent_result.success:
                 entries.extend(_speculative_entries(parent_result, consume, owner=False))
             else:
@@ -1290,22 +1321,7 @@ class SyncRateLimiter:
 
         def refund_child() -> None:
             """Return what the child's fast-path write debited."""
-            debited = {
-                name: amount
-                for name, amount in consume.items()
-                if name not in result.soft_debits_lost
-            }
-            if not debited:
-                return
-            self._compensate_speculative(
-                entity_id,
-                resource,
-                debited,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-                return_soft=overridden,
-            )
+            self._refund_fast_debit(entity_id, resource, consume, result, return_soft=overridden)
 
         if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
             refund_child()
@@ -1340,7 +1356,7 @@ class SyncRateLimiter:
                 parent_shard, parent_shard_count = self._shard_after_wcu_exhaustion(
                     parent_id, resource, parent_result, now_ms
                 )
-            except Exception:
+            except BaseException:
                 refund_child()
                 raise
             if parent_shard != parent_result.shard_id:
@@ -1354,7 +1370,7 @@ class SyncRateLimiter:
             parent_lease = self._try_parent_only_acquire(
                 parent_id, resource, consume, entries, parent_shard, parent_shard_count
             )
-        except Exception:
+        except BaseException:
             refund_child()
             raise
         if parent_lease is not None:
@@ -1588,6 +1604,72 @@ class SyncRateLimiter:
         )
         return set(parent_short)
 
+    def _speculative_write(
+        self,
+        entity_id: str,
+        resource: str,
+        consume: dict[str, int],
+        *,
+        return_soft_of: str | None = None,
+        **options: Any,
+    ) -> "SpeculativeResult":
+        """``speculative_consume``, refunding what it landed when it does not return.
+
+        A call that raises has no result to report a landed debit in: one
+        write of the parallel cascade pair raised after the other landed
+        (#870), or the call was cancelled with a write landed and another in
+        flight (#869). Each such debit is refunded here, best effort, before
+        the error propagates. A write that raised or was still in flight is
+        not: its own outcome is unknown (#731). ``return_soft_of`` names the
+        entity whose soft debits a refund returns too (#890).
+        """
+        with landed_debits() as landed:
+            try:
+                return self._repository.speculative_consume(
+                    entity_id=entity_id, resource=resource, consume=consume, **options
+                )
+            except BaseException:
+                for debited_id, debit in landed:
+                    self._refund_fast_debit(
+                        debited_id,
+                        resource,
+                        consume,
+                        debit,
+                        return_soft=debited_id == return_soft_of,
+                    )
+                raise
+
+    def _refund_fast_debit(
+        self,
+        entity_id: str,
+        resource: str,
+        consume: dict[str, int],
+        result: "SpeculativeResult",
+        *,
+        return_soft: bool,
+    ) -> None:
+        """Return what one landed fast-path write debited, best effort.
+
+        ``result`` is that write's own successful result. A soft debit not
+        known to have landed (a lost reply counts) is left out whole:
+        returned when it was never made, it would mint the request's tokens
+        (#890). ``return_soft`` as for :meth:`_compensate_speculative`.
+        """
+        debited = {
+            name: amount for name, amount in consume.items() if name not in result.soft_debits_lost
+        }
+        if not debited:
+            return
+        self._compensate_speculative(
+            entity_id,
+            resource,
+            debited,
+            result.shard_id,
+            result.buckets,
+            bypassed=result.bypassed,
+            return_soft=return_soft,
+        )
+
     def _compensate_speculative(
         self,
         entity_id: str,
@@ -1751,8 +1833,13 @@ class SyncRateLimiter:
                 break
             new_shard = random.choice(untried)
             tried_shards.add(new_shard)
-            retry = self._repository.speculative_consume(
-                entity_id, resource, consume, ttl_seconds, shard_id=new_shard, now_ms=now_ms
+            retry = self._speculative_write(
+                entity_id,
+                resource,
+                consume,
+                ttl_seconds=ttl_seconds,
+                shard_id=new_shard,
+                now_ms=now_ms,
             )
             new_shard = retry.shard_id
             tried_shards.add(new_shard)
@@ -2994,11 +3081,7 @@ class SyncRateLimiter:
                 statuses + self._admitted_statuses(admitted),
                 contended=all(error.contended for error in rejections),
             )
-        for error in errors:
-            refused = _refusal_in(error)
-            if refused is not None:
-                return refused
-        return errors[0]
+        return _first_refused(errors)
 
     def _do_acquire(
         self,

@@ -13,13 +13,17 @@ both.
 """
 
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from tests.fixtures.balances import balance_milli
 from tests.fixtures.capacity import CapacityCounter, _counting_client
-from zae_limiter import Limit, RateLimiter, RateLimitExceeded
+from tests.fixtures.sharding import pinned_shard
+from zae_limiter import Limit, RateLimiter, RateLimitExceeded, Repository
 from zae_limiter import fill_instant as fi
+from zae_limiter.bucket import would_refill_satisfy
 from zae_limiter.fill_instant import FILL_INSTANT_EXTRA_WRITES, Side
 from zae_limiter.repository_protocol import SpeculativeFailureReason, SpeculativeResult
 from zae_limiter.schema import (
@@ -885,3 +889,391 @@ class TestMixedForms:
         clock.now = midnight + 60_000
         result = await repo.speculative_consume("e1", RESOURCE, {"rpm": 1}, shard_id=0)
         assert result.failure_reason is SpeculativeFailureReason.SCHEDULE_BOUNDARY
+
+
+CALENDAR = Limit.quota("q", 500, cron="0 0 * * *")
+SESSION = Limit.quota("q", 500, reset_after=timedelta(hours=5))
+PER_DAY = Limit.per_day("q", 500)
+
+
+async def _set_level(repo, level: str, limits: list[Limit]) -> None:
+    if level == "entity":
+        await repo.set_limits("e1", limits, resource=RESOURCE)
+    elif level == "entity-default":
+        await repo.set_limits("e1", limits)
+    elif level == "resource":
+        await repo.set_resource_defaults(RESOURCE, limits)
+    else:
+        await repo.set_system_defaults(limits)
+
+
+async def _shard(repo, shard: int) -> dict[str, Any]:
+    client = await repo._get_client()
+    key = _key(repo, "e1", shard=shard)
+    return (await client.get_item(TableName=repo.table_name, Key=key)).get("Item") or {}
+
+
+class TestAQuotaChangedIntoARateLimit:
+    """#867: a limit that drips but still holds ``tk`` is the slow path's to convert.
+
+    A limit change turns a quota into a dripping limit of the same name by
+    rewriting its parameters; the balance stays as the quota's ``tk`` until a
+    slow pass converts it (#818). The fast path took that ``tk`` for a quota's
+    and sent the quota's write, whose ``vu`` guard the change's ``vu = 0``
+    fails: every request burned its write budget and got the contended 429,
+    with 400 of 500 tokens in the bucket, for good.
+    """
+
+    @pytest.mark.parametrize("quota", [CALENDAR, SESSION], ids=["calendar", "session"])
+    @pytest.mark.parametrize("level", ["entity", "entity-default", "resource", "system"])
+    async def test_the_first_request_after_the_change_converts_it(
+        self, limiter, clock, quota, level
+    ) -> None:
+        repo = limiter._repository
+        await _set_level(repo, level, [quota])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+            pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, level, [PER_DAY])
+
+        clock.now = T0 + 62_000
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+            pass
+
+        item = await _raw(repo, "e1")
+        assert "b_q_fi" in item and "b_q_tk" not in item
+        assert "vu" not in item
+        # 400 left by the quota at its last write (T0), a day's drip of 500
+        # since, the one token just taken.
+        refilled = 500_000 * 62_000 // 86_400_000
+        assert balance_milli(repo, item, "q", clock.now) == 400_000 + refilled - 1_000
+
+    async def test_a_session_quota_whose_window_never_opened_is_converted_too(
+        self, limiter, clock
+    ) -> None:
+        """A bucket created under bypass opens no session window, so it leaves
+        no window start behind to keep ``vu`` closed: changed into a rate
+        limit, it got the contended 429 like a calendar quota."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [SESSION])
+        await repo.bypass_entity("e1", resource=RESOURCE)
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+            pass
+        assert "b_q_ws" not in await _raw(repo, "e1")
+        await repo.clear_entity_disabled("e1", resource=RESOURCE)
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY])
+
+        clock.now = T0 + 62_000
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+            pass
+        item = await _raw(repo, "e1")
+        assert "b_q_fi" in item and "b_q_tk" not in item
+
+    async def test_the_fast_path_is_back_after_that_one_pass(self, limiter, clock) -> None:
+        repo = limiter._repository
+        await _set_level(repo, "entity", [CALENDAR])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+            pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY])
+        clock.now = T0 + 62_000
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+            pass
+
+        clock.now = T0 + 64_000
+        counter = CapacityCounter()
+        with _counting_client(counter, limiter):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+                pass
+        assert counter.update_item == 1
+        assert counter.get_item == counter.query == 0
+        assert counter.batch_get_item == counter.transact_write_items == []
+
+    async def test_it_goes_to_the_slow_path_on_the_first_write(self, limiter, clock) -> None:
+        """Not after the write budget: one refused write returns the item, and
+        the item says the limit is not a fill instant yet."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [CALENDAR])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+            pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY])
+        clock.now = T0 + 62_000
+        counter = CapacityCounter()
+        with _counting_client(counter, limiter):
+            result = await repo.speculative_consume("e1", RESOURCE, {"q": 1}, shard_id=0)
+        assert result.failure_reason is SpeculativeFailureReason.SCHEDULE_BOUNDARY
+        assert counter.update_item == 1  # today's write, refused on `xi`
+
+    async def test_a_change_made_by_another_process_is_converted_too(
+        self, limiter, clock, mock_dynamodb
+    ) -> None:
+        """This process still holds the quota's image: its write is refused on
+        the change's ``xi``, and the item it returns goes to the slow path."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [CALENDAR])
+        for _ in range(2):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 50}):
+                pass
+        assert repo._fill_images.get((repo._namespace_id, "e1", RESOURCE, 0)) is not None
+        other = await Repository.open(stack="test-rate-limits")
+        other._now_ms = lambda: clock.now
+        try:
+            clock.now = T0 + 60_000
+            await other.set_limits("e1", [PER_DAY], resource=RESOURCE)
+        finally:
+            await other.close()
+        await repo._config_cache.invalidate_async()  # this process's config has expired
+
+        clock.now = T0 + 62_000
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+            pass
+        item = await _raw(repo, "e1")
+        assert "b_q_fi" in item and "b_q_tk" not in item
+
+    async def test_every_shard_of_a_sharded_bucket_converts(self, limiter, clock) -> None:
+        """Each shard's ``tk`` becomes its own fill instant, at most its share:
+        the shards never hold more between them than the limit."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [CALENDAR])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+            pass
+        await repo.bump_shard_count("e1", RESOURCE, 1)
+        with pinned_shard(1):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 10}):
+                pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY])
+
+        clock.now = T0 + 62_000
+        for shard in (0, 1):
+            with pinned_shard(shard):
+                async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+                    pass
+        items = [await _shard(repo, shard) for shard in (0, 1)]
+        assert all("b_q_fi" in item and "b_q_tk" not in item for item in items)
+        held = [balance_milli(repo, item, "q", clock.now) for item in items]
+        assert all(0 < balance <= 250_000 for balance in held)
+        assert sum(held) <= 500_000 - 100_000 - 10_000
+
+    @pytest.mark.parametrize("quota", [CALENDAR, SESSION], ids=["calendar", "session"])
+    async def test_a_shard_too_short_for_the_request_lets_a_sibling_serve_it(
+        self, limiter, clock, quota
+    ) -> None:
+        """A slow pass that rejects writes nothing, so sent there, a short
+        shard stayed unconverted and never tried the shard that has the
+        tokens: refused with 240 of them one shard over. A session quota
+        leaves its window start behind, which keeps the item's ``vu`` closed:
+        no slow pass can raise a limit with no schedule, so it is judged the
+        same."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [quota])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+            pass
+        await repo.bump_shard_count("e1", RESOURCE, 1)
+        with pinned_shard(1):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 10}):
+                pass
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 141}):
+                pass
+        held = [int((await _shard(repo, shard))["b_q_tk"]["N"]) for shard in (0, 1)]
+        assert held == [9_000, 240_000]
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY])
+
+        clock.now = T0 + 62_000
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 30}):
+                pass
+        sibling = await _shard(repo, 1)
+        assert "b_q_fi" in sibling and "b_q_tk" not in sibling
+
+    @pytest.mark.parametrize("quota", [CALENDAR, SESSION], ids=["calendar", "session"])
+    async def test_a_spent_bucket_is_rejected_by_the_fast_path(self, limiter, clock, quota) -> None:
+        """Refill cannot cover the request: one refused write and no read, as
+        for any exhausted bucket, and no slow pass per rejection."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [quota])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 500}):
+            pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY])
+
+        clock.now = T0 + 62_000
+        counter = CapacityCounter()
+        with _counting_client(counter, limiter):
+            with pytest.raises(RateLimitExceeded) as rejected:
+                async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+                    pass
+        assert not rejected.value.contended
+        assert [status.limit_name for status in rejected.value.violations] == ["q"]
+        assert counter.update_item == 1
+        assert counter.get_item == counter.query == 0
+        assert counter.batch_get_item == counter.transact_write_items == []
+
+    async def test_a_short_bucket_that_refill_covers_is_converted(self, limiter, clock) -> None:
+        """Short as stored, enough once the new rate's refill is counted: the
+        slow pass converts it and admits."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [CALENDAR])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 495}):
+            pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY])
+
+        clock.now = T0 + 2 * 3_600_000  # 2 h of 500 a day: 41 tokens
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 30}):
+            pass
+        item = await _raw(repo, "e1")
+        assert "b_q_fi" in item and "b_q_tk" not in item
+
+    async def test_a_short_shard_beside_a_quota_lets_a_sibling_serve_it(
+        self, limiter, clock
+    ) -> None:
+        """Another limit's quota on the item keeps its ``vu`` closed after the
+        change. The request names only the limit that now drips, which no
+        slow pass can raise: the short shard still answers exhausted."""
+        repo = limiter._repository
+        untouched = Limit.quota("other", 500, cron="0 0 * * *")
+        await _set_level(repo, "entity", [CALENDAR, untouched])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 100}):
+            pass
+        await repo.bump_shard_count("e1", RESOURCE, 1)
+        with pinned_shard(1):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 10}):
+                pass
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 141}):
+                pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY, untouched])
+
+        clock.now = T0 + 62_000
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 30}):
+                pass
+        sibling = await _shard(repo, 1)
+        assert "b_q_fi" in sibling and "b_q_tk" not in sibling
+
+    async def test_a_request_that_also_names_the_quota_goes_to_the_slow_path(
+        self, limiter, clock
+    ) -> None:
+        """With the window closed, a quota the request names may be about to
+        reset: its image cannot be judged, so the slow path decides."""
+        repo = limiter._repository
+        untouched = Limit.quota("other", 500, cron="0 0 * * *")
+        await _set_level(repo, "entity", [CALENDAR, untouched])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 500}):
+            pass
+        clock.now = T0 + 60_000
+        await _set_level(repo, "entity", [PER_DAY, untouched])
+
+        clock.now = T0 + 62_000
+        result = await repo.speculative_consume("e1", RESOURCE, {"q": 100, "other": 1}, shard_id=0)
+        assert result.failure_reason is SpeculativeFailureReason.SCHEDULE_BOUNDARY
+
+    async def test_a_sharded_refill_is_counted_as_the_slow_pass_counts_it(
+        self, limiter, clock
+    ) -> None:
+        """The slow pass converts the balance exactly; a ``tk`` projection
+        floors each shard's rate first (1000 // 16 a second reads 992 after
+        16 s, where the conversion reads the whole token). Judged that way the
+        fast path refused a request the slow pass admits."""
+        repo = limiter._repository
+        await self._spent_shard_of_sixteen(limiter, clock)
+
+        clock.now = T0 + 16_000
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+                pass
+        item = await _shard(repo, 0)
+        assert "b_q_fi" in item and "b_q_tk" not in item
+
+    async def _spent_shard_of_sixteen(self, limiter, clock, *beside: Limit) -> None:
+        """Shard 0 of 16, spent as a quota that then becomes 1 token a second:
+        62.5 millitokens a second on each shard, which a ``tk`` projection
+        floors to 62. ``beside`` are other limits on the same bucket."""
+        repo = limiter._repository
+        await _set_level(repo, "entity", [CALENDAR, *beside])
+        async with limiter.acquire("e1", RESOURCE, consume={"q": 500}):
+            pass
+        for count in (1, 2, 4, 8):
+            assert await repo.bump_shard_count("e1", RESOURCE, count) == count * 2
+        clock.now = T0 + 1_000
+        per_second = Limit("q", capacity=32, refill_amount=1, refill_period_seconds=1)
+        await _set_level(repo, "entity", [per_second, *beside])
+
+    async def test_a_short_shard_is_reported_as_the_slow_pass_reads_it(
+        self, limiter, clock
+    ) -> None:
+        """The limiter builds the 429 from the states the rejection returns.
+        Left unconverted, they read the floored refill: 0 available and a
+        wait for 1008 millitokens, where the shard holds exactly one token
+        and lacks 1000. (The wait itself divides by the floored 62 a second
+        on both paths.)"""
+        repo = limiter._repository
+        await self._spent_shard_of_sixteen(limiter, clock)
+
+        clock.now = T0 + 16_000
+        result = await repo.speculative_consume("e1", RESOURCE, {"q": 2}, shard_id=0)
+
+        assert result.failure_reason is SpeculativeFailureReason.APP_LIMIT_EXHAUSTED
+        fits, statuses = would_refill_satisfy(result.old_buckets, {"q": 2}, clock.now)
+        assert not fits
+        assert [(status.limit_name, status.available) for status in statuses] == [("q", 1)]
+        assert statuses[0].retry_after_seconds == pytest.approx(1000 / 62, abs=0.001)
+
+    async def test_a_short_shard_is_not_remembered_as_shorter_than_it_is(
+        self, limiter, clock
+    ) -> None:
+        """The rejection cache keeps the states the rejection returns too, and
+        steers later requests off a shard it reads as short. Unconverted, the
+        shard read 992 millitokens against a request for one token it holds:
+        the request went to another shard and was refused."""
+        repo = limiter._repository
+        await self._spent_shard_of_sixteen(limiter, clock)
+
+        clock.now = T0 + 16_000
+        result = await repo.speculative_consume("e1", RESOURCE, {"q": 2}, shard_id=0)
+        assert result.failure_reason is SpeculativeFailureReason.APP_LIMIT_EXHAUSTED
+
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+                pass
+        item = await _shard(repo, 0)
+        assert "b_q_fi" in item and "b_q_tk" not in item
+
+    async def test_a_request_for_another_limit_does_not_remember_it_short_either(
+        self, limiter, clock
+    ) -> None:
+        """Every speculative response feeds the rejection cache, not only the
+        short rejection: a request for another limit on the bucket left the
+        unconverted balance there, and the next request for the one token the
+        shard holds was steered off it and refused."""
+        repo = limiter._repository
+        await self._spent_shard_of_sixteen(limiter, clock, RPM)
+
+        clock.now = T0 + 16_000
+        with pinned_shard(0):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):
+                pass
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+                pass
+        item = await _shard(repo, 0)
+        assert "b_q_fi" in item and "b_q_tk" not in item
+
+    async def test_a_quota_still_on_the_item_keeps_its_tk_write(self, limiter, clock) -> None:
+        """Only a limit that drips is converted: a real quota's ``tk`` is its
+        balance, and the fast path still debits it in one write."""
+        repo = limiter._repository
+        await _warm(limiter, "e1", [CALENDAR])
+        clock.now = T0 + 1_000
+        counter = CapacityCounter()
+        with _counting_client(counter, limiter):
+            async with limiter.acquire("e1", RESOURCE, consume={"q": 1}):
+                pass
+        assert counter.update_item == 1
+        assert counter.batch_get_item == counter.transact_write_items == []
+        assert int((await _raw(repo, "e1"))["b_q_tk"]["N"]) == 497_000
