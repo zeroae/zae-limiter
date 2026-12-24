@@ -29,7 +29,6 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-import zae_limiter
 from tests.unit.test_fill_instant_fast_path import RESOURCE, T0, Clock
 from zae_limiter import Limit, RateLimiterUnavailable
 from zae_limiter import lease as lease_module
@@ -184,7 +183,7 @@ def _leaks(source: str) -> list[str]:
 class TestTheSourceLogsNoExceptionText:
     @pytest.mark.parametrize("module", MODULES)
     def test_no_log_line_carries_a_traceback_or_an_errors_text(self, module) -> None:
-        source = (Path(zae_limiter.__file__).parent / module).read_text()
+        source = (Path(limiter_module.__file__).parent / module).read_text()
         assert _leaks(source) == []
 
     @pytest.mark.parametrize(
