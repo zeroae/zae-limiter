@@ -270,12 +270,14 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     `bump_shard_count` raises, which a throttled doubling does not: it keeps
     the count and logs a warning. Only an IAM denial or a fill-instant
     overflow still reaches `acquire()`, which refuses both under every
-    `on_unavailable` mode; when several marker writes fail, a denial is the
-    error raised (#887), also beside one that got no reply, and also a denial
-    behind another error (a client wrapper's own, or a reply raised `from`
-    the denial): the denial itself is then raised. A reply of another code
-    that holds a denial only as implicit context is classified by its own
-    code (#891). The removal is
+    `on_unavailable` mode; when several marker writes fail, a denial or an
+    overflow is the error raised (#887), also beside one that got no reply,
+    and also one behind another error, as its cause or as the error it was
+    raised while handling (a client wrapper's own, or a throttled or
+    lost-race reply): the denial or overflow itself is then raised, by
+    `bump_shard_count` too. Only the raise's own errors are read: an
+    error its caller was already handling when it called is set aside
+    (#891), and `bump_shard_count` does the same. The removal is
     best effort: a marker that cannot be removed, or one left by a connection
     error, lapses at its deadline. Every
     write that moves a fill instant, `xi` or the shard count must refuse a

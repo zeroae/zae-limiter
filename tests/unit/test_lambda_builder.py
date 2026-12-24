@@ -6,6 +6,8 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 
 def _mock_builder_build(
     source_dir: str,
@@ -341,6 +343,70 @@ class TestVendoredSchedule:
         from zae_limiter.infra.lambda_builder import _get_runtime_requirements
 
         assert_package_imports_resolve(self._build(), _get_runtime_requirements())
+
+    def test_a_module_imported_by_name_from_the_stub_must_be_vendored(self) -> None:
+        """``from zae_limiter import write_errors`` names a module the zip must hold.
+
+        The check read only the package of a ``from`` import, which the stub's
+        ``__init__`` always satisfies, so a module imported that way could be
+        left out of the zip unnoticed: an ``ImportError`` at cold start.
+        """
+        from tests.fixtures.lambda_packages import assert_package_imports_resolve
+        from zae_limiter.infra.lambda_builder import _get_runtime_requirements
+
+        without = io.BytesIO()
+        with (
+            zipfile.ZipFile(io.BytesIO(self._build())) as built,
+            zipfile.ZipFile(without, "w") as out,
+        ):
+            assert "zae_limiter/write_errors.py" in built.namelist()
+            for name in built.namelist():
+                if name != "zae_limiter/write_errors.py":
+                    out.writestr(name, built.read(name))
+
+        with pytest.raises(AssertionError, match="write_errors"):
+            assert_package_imports_resolve(without.getvalue(), _get_runtime_requirements())
+
+    @pytest.mark.parametrize(
+        "init",
+        [
+            "from . import gone\n",
+            "from pkg import gone\n",
+            "def helper():\n    gone = 1\n    return gone\n",
+            "ITEMS = [gone for gone in range(3)]\n",
+            "gone: int\n",
+        ],
+        ids=[
+            "its own relative import",
+            "its own absolute import",
+            "a function's local",
+            "a comprehension's variable",
+            "an annotation with no value",
+        ],
+    )
+    def test_a_packages_init_cannot_vouch_for_a_missing_module(self, init: str) -> None:
+        """Only a name the ``__init__`` binds at module level, from elsewhere, is the package's."""
+        from tests.fixtures.lambda_packages import assert_package_imports_resolve
+
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as out:
+            out.writestr("pkg/__init__.py", init)
+            out.writestr("handler.py", "from pkg import gone\n")
+
+        with pytest.raises(AssertionError, match="gone"):
+            assert_package_imports_resolve(package.getvalue(), [])
+
+    def test_a_packages_init_can_rename_a_module_it_has(self) -> None:
+        """``from . import real as exported`` gives the package ``exported``."""
+        from tests.fixtures.lambda_packages import assert_package_imports_resolve
+
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as out:
+            out.writestr("pkg/__init__.py", "from . import real as exported\n")
+            out.writestr("pkg/real.py", "")
+            out.writestr("handler.py", "from pkg import exported\n")
+
+        assert_package_imports_resolve(package.getvalue(), [])
 
     def test_lambda_extra_carries_cronsim_and_tzdata(self) -> None:
         """`schedule.py` needs cronsim, and zoneinfo needs tzdata because the

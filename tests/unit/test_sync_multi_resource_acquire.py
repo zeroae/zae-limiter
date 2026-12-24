@@ -18,6 +18,7 @@ from tests.fixtures.balances import balance_milli
 from zae_limiter import (
     LeaseExpiredError,
     OnUnavailable,
+    PermissionDenied,
     RateLimiterUnavailable,
     RateLimitExceeded,
     ResourceDisabled,
@@ -630,6 +631,52 @@ class TestCombinedError:
                     on_unavailable=on_unavailable,
                 ) as lease:
                     assert not lease.degraded
+        assert _ledger(repo) == before
+
+    @pytest.mark.parametrize("on_unavailable", [OnUnavailable.BLOCK, OnUnavailable.ALLOW])
+    def test_a_denial_held_as_context_survives_a_caller_handling_an_error(
+        self, repo, on_unavailable
+    ):
+        """The combined error is the denial itself, not the error that holds it (#891).
+
+        The acquire raises what `_combined_error` returns. Raised while the
+        caller is handling an error of its own, an error's implicit context
+        is replaced by the caller's, so a denial held only there was lost and
+        ALLOW admitted the call on a degraded lease.
+        """
+        limiter = SyncRateLimiter(repository=repo)
+        before = _ledger(repo)
+        denied = ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDeniedException",
+                    "Message": "not authorized to perform: dynamodb:UpdateItem",
+                }
+            },
+            "UpdateItem",
+        )
+
+        def fail(entity_id, resource, consume, **kwargs):
+            if resource == "search":
+                raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+            try:
+                raise denied
+            except ClientError:
+                raise RuntimeError("cleanup failed")
+
+        with patch.object(limiter, "_try_speculative_acquire", side_effect=fail):
+            try:
+                raise KeyError("nothing to do with the limiter")
+            except KeyError:
+                with pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+                    with limiter.acquire(
+                        "user",
+                        "search",
+                        {"rpm": 1},
+                        also={"budget": {"weekly": 1}},
+                        on_unavailable=on_unavailable,
+                    ) as lease:
+                        assert not lease.degraded
         assert _ledger(repo) == before
 
 

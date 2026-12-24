@@ -118,6 +118,51 @@ All log entries follow this JSON structure:
 }
 ```
 
+**Failed shard raise:**
+
+When write pressure on a bucket is high, the aggregator splits it across more
+shards (a raise). A raise that gives up is logged by what stopped it, and
+never fails the batch:
+
+| Level | `message` | Meaning |
+|-------|-----------|---------|
+| DEBUG | `Shard raise cancelled - left to the client` | Another writer got there first. Nothing to do. |
+| WARNING | `Shard raise throttled - left to the client` | DynamoDB throttled the raise. It clears on its own. |
+| ERROR | `Shard raise failed - left to the client` | Anything else: an IAM denial, a rejected transaction, an item collection over its size limit, no reply. It fails the same way on every batch until it is fixed. |
+
+```json
+{
+  "timestamp": "2024-01-15T10:30:01.000000+00:00",
+  "level": "ERROR",
+  "logger": "zae_limiter_aggregator.processor",
+  "message": "Shard raise failed - left to the client",
+  "resource": "gpt-4",
+  "error": "ClientError TransactionCanceledException [ValidationError]"
+}
+```
+
+`error` is the error's type and DynamoDB's error codes. These entries carry
+no entity id, message text or traceback. The limiter client still splits the
+bucket itself when it finds the shard busy, so rate limiting keeps working;
+an ERROR here means the aggregator's earlier split is not happening.
+
+### Client Library Logs
+
+The client library logs through Python's standard `logging` under the
+`zae_limiter` logger, in whatever format your application configures. A
+best-effort write that fails (a refund, a soft limit's debit, a session
+window's fan-out) is logged as a warning and never fails the request:
+
+```text
+soft debit failed for resource=gpt-4 shard=0 (ClientError ValidationException)
+```
+
+The text in parentheses is the error's type and DynamoDB's error codes. An
+entity id is often an API key, so these lines never contain one: they carry
+no entity id, no error message (DynamoDB's messages can quote the item's key,
+which holds the entity id) and no traceback. Use the resource, the shard and
+the error code to find the failing write.
+
 ## CloudWatch Metrics
 
 ### Lambda Metrics

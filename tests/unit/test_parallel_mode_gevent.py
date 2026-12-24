@@ -42,6 +42,24 @@ class TestGeventParallelMode:
         with pytest.raises(RuntimeError, match="boom"):
             executor([fail])
 
+    def test_gevent_executor_keeps_the_context_an_error_was_raised_with(self):
+        """Raised again in the caller's ``except`` block, it lost it (#891)."""
+        executor = SyncRepository._resolve_parallel_mode("gevent")
+        inner = ValueError("what the greenlet was handling")
+
+        def fail():
+            try:
+                raise inner
+            except ValueError:
+                raise RuntimeError("a wrapper raised while handling it")
+
+        try:
+            raise KeyError("what the caller is handling")
+        except KeyError:
+            with pytest.raises(RuntimeError) as failure:
+                executor([fail, lambda: 1])
+        assert failure.value.__context__ is inner
+
     def test_run_in_executor_with_gevent_mode(self):
         repo = SyncRepository(
             name="test", region="us-east-1", _skip_deprecation_warning=True, parallel_mode="gevent"
