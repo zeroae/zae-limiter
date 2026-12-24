@@ -669,6 +669,22 @@ class TestADeniedSiblingStamp:
         assert await _counts(limiter, 4) == [8, 4, 8, 8]
         assert "shard_count propagation to 8" in caplog.text
 
+    async def test_a_stamp_with_no_reply_does_not_stop_the_others(self, limiter, faults, caplog):
+        """A connection error is no ``ClientError``: the siblings after it are
+        still stamped, and the doubling stands."""
+        repo = await _shards(limiter, 4)
+        faults.lose(
+            "UpdateItem",
+            match=lambda body: _stamps_a_sibling(body) and body["Key"]["PK"]["S"].endswith("#1"),
+            land=False,
+            times=EVERY_SEND,
+        )
+
+        assert await repo.bump_shard_count("e", "r", 4) == 8
+
+        assert await _counts(limiter, 4) == [8, 4, 8, 8]
+        assert "shard_count propagation to 8" in caplog.text
+
 
 class TestTransactionIsIdempotent:
     """The lease commit of more than one item is a `TransactWriteItems`."""

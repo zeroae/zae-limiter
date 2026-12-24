@@ -1588,6 +1588,9 @@ class _CacheOnly:
         self._on_read(self._bucket_generations, resource)
         return 2
 
+    def _cached_shard_count(self, entity_id, resource):
+        return 2
+
 
 def _entry(resource, shard, *, read_at=None, planned_on=None):
     from zae_limiter.lease import LeaseEntry
@@ -1646,4 +1649,31 @@ async def test_a_plan_on_the_generation_still_known_passes_the_check():
     b = _entry("b", 1, read_at=T0)
     await _check_sibling_generations(
         repo, [(("e1", "a", 1), [a]), (("e1", "b", 1), [b])], [a, b], T0
+    )
+
+
+async def test_a_rejection_on_a_plan_of_an_older_generation_is_planned_again():
+    """The shard is the bucket's own, but its quota was planned before another
+    task learned the bucket's newer generation: the grant it is short of was
+    computed from the older one's siblings, so the rejection does not stand."""
+    from zae_limiter.lease import ShardGuardLostError, settle_rejected_siblings
+
+    def not_read(known, resource):
+        raise AssertionError("nothing to ask shard 0")
+
+    repo = _CacheOnly({("ns", "e1", "a"): T0 + 100}, not_read)
+    short = _entry("a", 1, read_at=T0 + 100, planned_on=T0)
+    with pytest.raises(ShardGuardLostError):
+        await settle_rejected_siblings(repo, [short], {"e1"}, T0)
+
+
+async def test_a_backend_that_keeps_no_generations_is_not_checked():
+    """A custom backend need not keep ``_bucket_generations``: it knows none,
+    and a rejection read off one of its shards stands."""
+    from zae_limiter.lease import known_generation, settle_rejected_siblings
+
+    backend = object()
+    assert known_generation(backend, "e1", "a") is None
+    assert (
+        await settle_rejected_siblings(backend, [_entry("a", 1, read_at=T0)], {"e1"}, T0) == set()
     )

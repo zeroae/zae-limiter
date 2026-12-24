@@ -18,7 +18,7 @@ from tests.fixtures.capacity import CapacityCounter, _counting_client
 from tests.fixtures.sharding import pinned_shard
 from tests.unit.test_fill_instant_fast_path import Clock
 from tests.unit.test_shard_raise import QUOTA, RESOURCE, T0, _item, _spend_on
-from zae_limiter import Limit, RateLimitExceeded
+from zae_limiter import Limit, OnUnavailable, RateLimitExceeded
 from zae_limiter.exceptions import PermissionDenied
 
 PER_DAY = Limit.per_day("rpm", 1000)
@@ -227,6 +227,26 @@ async def test_a_denied_check_of_a_rejected_pass_is_raised(limiter, short_siblin
     monkeypatch.setattr(repo, "_read_shard_0_stamp", denied)
     with pytest.raises(PermissionDenied):
         await _spend_on(limiter, "e1", 1, rpm=1)
+
+
+async def test_a_rejection_stands_when_its_check_fails(limiter, short_sibling, monkeypatch, caplog):
+    """The check's read of shard 0 failed: the request was still rejected. Raised
+    as an outage, ``on_unavailable=ALLOW`` would have admitted it unlimited."""
+    repo = short_sibling
+    await _put(repo, 1, sgen=T0 + 1)
+
+    async def unavailable(entity_id, resource):
+        raise ClientError(
+            {"Error": {"Code": "InternalServerError", "Message": "try again"}}, "GetItem"
+        )
+
+    monkeypatch.setattr(repo, "_read_shard_0_stamp", unavailable)
+    with pinned_shard(1), pytest.raises(RateLimitExceeded) as exc:
+        async with limiter.acquire("e1", RESOURCE, {"rpm": 1}, on_unavailable=OnUnavailable.ALLOW):
+            pass
+    assert not exc.value.contended
+    assert "could not be checked" in caplog.text
+    assert "e1" not in caplog.text  # an entity id is routinely an API key
 
 
 @pytest.mark.parametrize("other", [T0, T0 + 1], ids=["its-own", "another"])
