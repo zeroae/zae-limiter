@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797964646078,
+  "lastUpdate": 1798136874151,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -43152,6 +43152,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.21124906792472686",
             "extra": "mean: 1.2915317240000035 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7444e5c5e5d43edc6655f2e36925760ce8761c6b",
+          "message": "🐛 fix(limiter): log no error text, classify raises, own errors only (#940)\n\nFixes #893\nFixes #866\nFixes #891\n\n## Summary\n\nThree ways the limiter misreported a failed write:\n\n- **#893** A warning about a failed write could print the entity id,\nwhich is routinely an API key: DynamoDB's own message quotes the item.\nEvery log line reachable from `acquire()`, a lease's exit or\n`delete_entity` now gives the error's type and codes, never its text or\na traceback.\n- **#866** The aggregator logged every failed shard split as a debug\nline, so a hot shard could stay unsplit with nothing in the log. A lost\nrace is still debug, a throttle is a warning, anything else is an error,\nand the raise markers are removed in every case.\n- **#891** An `acquire()` called from an `except` block that was\nhandling an unrelated access denial raised `PermissionDenied` for a mere\noutage. The error the caller was handling is no longer read as the\nlimiter's. A denial raised inside `acquire()` is still refused under\nevery mode.\n\n```text\nacquire() called inside `except AccessDeniedException` (an S3 call, say)\n  a backend write is throttled\n    before: PermissionDenied, naming the S3 call\n    now:    a degraded lease under ALLOW, RateLimiterUnavailable under BLOCK\n  a backend write is denied\n    PermissionDenied, as before\n```\n\n## Evidence\n\n- **Before:** the scenario above raised `PermissionDenied: s3:GetObject\n…` under ALLOW; a failed soft debit logged a traceback holding\n`{ns}/BUCKET#{entity_id}#…`; the aggregator logged a `ValidationError`\nas \"Shard raise cancelled\" at debug.\n**After:** each is pinned by a test, in async and sync where a twin\nexists.\n- CI on the head `8abca052`: 9192 unit, 46 gevent, 222 integration and\n36 e2e tests pass (the last two on LocalStack), with 100% patch\ncoverage. `tests/benchmark/test_capacity.py` passed locally on\n`dc0350ae` (58), so no DynamoDB call count changed; only an import in a\ntest file has changed since.\n- The first push was refused by one wall-clock test, the sync\n`test_time_until_available_skips_zero_amount` (`assert 29 < 28.801`): it\nallows one second between two calls. It passed three times alone and in\nthe next full run.\n- Not run: AWS e2e.\n\n## Ticket\n\n**#893**\n- [x] `rg -n \"exc_info=True|logger\\.exception\"` over the six modules\nprints nothing\n- [x] Each line logs the exception's type and, for a `ClientError`, its\ncodes. The recount found **ten** sites, not eight: two more formatted\nthe exception with `%r`\n- [x] A test makes these writes fail with a message holding the entity\nid and asserts it is absent from the log\n- [x] Regenerating the sync files leaves no diff\n\n**#866**\n- [x] A lost race is logged at debug and leaves the count\n- [x] A throttled raise is a warning without the entity id\n- [x] Any other failure is an error without the entity id, and the batch\nstill succeeds\n- [x] The raise markers are removed in every case\n\n**#891**\n- [x] Inside `except` for an unrelated denial, a throttle is an outage:\ndegraded under ALLOW, plain `RateLimiterUnavailable` under BLOCK\n- [x] A denial raised inside `acquire()` is `PermissionDenied` under\nboth modes, also when held only in `__context__` and when the caller is\nin an unrelated `except` block\n- [x] The same two for `FillInstantOverflowError`\n- [x] A failed shard raise inside such an `acquire()` is logged and left\nto the slow path\n- [x] Sync twins regenerated\n- The six wider items in the ticket's comment are built too, except one:\na `TransactionConflictException` raised `from` a denial is still retried\nbefore it is classified (older behaviour)\n\n`#891` keeps four corner cases open, each an issue below. Three need a\nbackend that raises an error object it kept, which nothing in the\nlibrary does; the fourth an event loop started inside an `except` block.\n\n## Merge with #935 and #936\n\n`main` added its own \"raise the refusal first\" helper (`_first_refused`,\n#870). It returned the error *holding* the refusal; raised again from a\ncaller's `except` block, that error loses a denial it holds only as\ncontext, and ALLOW admitted. It now returns the refusal itself, with a\ntest for the pair of changes.\n\n## Council review\n\n| Delegate | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |\n| --- | --- | --- | --- | --- | --- |\n| Claude Opus | 8.5/10 | 9/10 | 7/10 | 7/10 | 7/10 |\n| GPT Astra | 6/10 | 7/10 | 8/10 | 7/10 | 6/10 |\n| Gemini Neon | 8.5/10 | 8.5/10 | 8.5/10 | 8.5/10 | 6/10 |\n\nStopped at round 5, the limit, and not clean: all three found that round\n4's rule let a real denial through in two shapes. That is fixed in\n`e2a82225` with a test that failed first, along the one-line change one\nreviewer proposed. **That commit and the merge with `main` have had no\ncouncil review.** What round 5 left open is in #937 and #938.\n\n**Minor, no issue**\n- `tests/unit/test_log_hygiene.py` reads the source: it does not see an\nerror logged after its handler or through a helper, and it flags\n`sys.exc_info()[0].__name__`, which is harmless.\n- Code in a request that raises the caller's own error again, swallows\nit and fails in the same frame has that failure read as the request's\n(fails closed; in `CLAUDE.md`).\n- The aggregator's structured logger still writes `entity_id`, a\ndocumented log field.\n- Two wall-clock tests failed once under load and passed on every later\nrun: `test_a_no_wait_retry_loop_does_not_stall_other_tasks` and the sync\n`test_acquire_succeeds_after_refill_wait_non_speculative`. Same kind as\n#892, not on its list.\n\n## Also fixed\n\n- The check that a built Lambda zip contains every module it imports\nmissed some import forms; it now resolves them (`4457fe2d`, `5c6fe149`,\n`7479fbd7`).\n- The sync API's thread-pool and gevent modes replaced the context of an\nerror raised in a worker, which could hide a denial (`813fe21a`,\n`4018db60`).\n\n## New issues\n\nAll linked to #891, none under a spec.\n\n- #933: a stored backend error raised twice is read with the caller's\nearlier, unrelated denial (refuses wrongly)\n- #934: a kept wrapper of a denial is admitted under ALLOW on the second\nnested retry\n- #937: a denial the caller itself is handling, raised again behind a\ncleanup or beside another waiter, is admitted under ALLOW\n- #938: the error behind an event loop is read as the request's when the\ncaller handles one a thread delivered (refuses wrongly)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-24T13:22:53-05:00",
+          "tree_id": "f23eaf5d3fb1b30a377212a2e7398febb52f698c",
+          "url": "https://github.com/zeroae/zae-limiter/commit/7444e5c5e5d43edc6655f2e36925760ce8761c6b"
+        },
+        "date": 1798136873005,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 28.958262809104944,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01041423509280549",
+            "extra": "mean: 34.53245819999893 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 19.452472769778232,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01242620632220471",
+            "extra": "mean: 51.407346090910394 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 45.37060524154555,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004452953939696792",
+            "extra": "mean: 22.040702227271744 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 38.71083598252378,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00664661037111841",
+            "extra": "mean: 25.83256017646985 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 29.638564559118716,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006236813120132104",
+            "extra": "mean: 33.739825625001 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 130.12237837742023,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009147069324624532",
+            "extra": "mean: 7.685073178569622 msec\nrounds: 56"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 30.493307804499235,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006102752764640942",
+            "extra": "mean: 32.79408079999939 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 21.469667417195573,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05818649515650241",
+            "extra": "mean: 46.577340047618804 msec\nrounds: 21"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 34.22798532654617,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006906810725714201",
+            "extra": "mean: 29.215859199998864 msec\nrounds: 35"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 32.11730503330537,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00702160262184338",
+            "extra": "mean: 31.13586270588421 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 38.74453371414225,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007400950846721066",
+            "extra": "mean: 25.810092525000172 msec\nrounds: 40"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 29.6275446460421,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008950485390482854",
+            "extra": "mean: 33.75237509374873 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 39.88657336445626,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004051322815834466",
+            "extra": "mean: 25.07109324390148 msec\nrounds: 41"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9247385261574643,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009077331768859505",
+            "extra": "mean: 519.5510904000002 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9434019678918806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016068032124470966",
+            "extra": "mean: 514.5615865999957 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9504767433755761,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011081188064751826",
+            "extra": "mean: 1.0521035963999963 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9298399964733941,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0031192804941038888",
+            "extra": "mean: 1.0754538455999978 sec\nrounds: 5"
           }
         ]
       }
