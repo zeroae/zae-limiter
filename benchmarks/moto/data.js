@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797964338358,
+  "lastUpdate": 1798136967306,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -75311,6 +75311,240 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00844960927180241",
             "extra": "mean: 344.2756733999971 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7444e5c5e5d43edc6655f2e36925760ce8761c6b",
+          "message": "🐛 fix(limiter): log no error text, classify raises, own errors only (#940)\n\nFixes #893\nFixes #866\nFixes #891\n\n## Summary\n\nThree ways the limiter misreported a failed write:\n\n- **#893** A warning about a failed write could print the entity id,\nwhich is routinely an API key: DynamoDB's own message quotes the item.\nEvery log line reachable from `acquire()`, a lease's exit or\n`delete_entity` now gives the error's type and codes, never its text or\na traceback.\n- **#866** The aggregator logged every failed shard split as a debug\nline, so a hot shard could stay unsplit with nothing in the log. A lost\nrace is still debug, a throttle is a warning, anything else is an error,\nand the raise markers are removed in every case.\n- **#891** An `acquire()` called from an `except` block that was\nhandling an unrelated access denial raised `PermissionDenied` for a mere\noutage. The error the caller was handling is no longer read as the\nlimiter's. A denial raised inside `acquire()` is still refused under\nevery mode.\n\n```text\nacquire() called inside `except AccessDeniedException` (an S3 call, say)\n  a backend write is throttled\n    before: PermissionDenied, naming the S3 call\n    now:    a degraded lease under ALLOW, RateLimiterUnavailable under BLOCK\n  a backend write is denied\n    PermissionDenied, as before\n```\n\n## Evidence\n\n- **Before:** the scenario above raised `PermissionDenied: s3:GetObject\n…` under ALLOW; a failed soft debit logged a traceback holding\n`{ns}/BUCKET#{entity_id}#…`; the aggregator logged a `ValidationError`\nas \"Shard raise cancelled\" at debug.\n**After:** each is pinned by a test, in async and sync where a twin\nexists.\n- CI on the head `8abca052`: 9192 unit, 46 gevent, 222 integration and\n36 e2e tests pass (the last two on LocalStack), with 100% patch\ncoverage. `tests/benchmark/test_capacity.py` passed locally on\n`dc0350ae` (58), so no DynamoDB call count changed; only an import in a\ntest file has changed since.\n- The first push was refused by one wall-clock test, the sync\n`test_time_until_available_skips_zero_amount` (`assert 29 < 28.801`): it\nallows one second between two calls. It passed three times alone and in\nthe next full run.\n- Not run: AWS e2e.\n\n## Ticket\n\n**#893**\n- [x] `rg -n \"exc_info=True|logger\\.exception\"` over the six modules\nprints nothing\n- [x] Each line logs the exception's type and, for a `ClientError`, its\ncodes. The recount found **ten** sites, not eight: two more formatted\nthe exception with `%r`\n- [x] A test makes these writes fail with a message holding the entity\nid and asserts it is absent from the log\n- [x] Regenerating the sync files leaves no diff\n\n**#866**\n- [x] A lost race is logged at debug and leaves the count\n- [x] A throttled raise is a warning without the entity id\n- [x] Any other failure is an error without the entity id, and the batch\nstill succeeds\n- [x] The raise markers are removed in every case\n\n**#891**\n- [x] Inside `except` for an unrelated denial, a throttle is an outage:\ndegraded under ALLOW, plain `RateLimiterUnavailable` under BLOCK\n- [x] A denial raised inside `acquire()` is `PermissionDenied` under\nboth modes, also when held only in `__context__` and when the caller is\nin an unrelated `except` block\n- [x] The same two for `FillInstantOverflowError`\n- [x] A failed shard raise inside such an `acquire()` is logged and left\nto the slow path\n- [x] Sync twins regenerated\n- The six wider items in the ticket's comment are built too, except one:\na `TransactionConflictException` raised `from` a denial is still retried\nbefore it is classified (older behaviour)\n\n`#891` keeps four corner cases open, each an issue below. Three need a\nbackend that raises an error object it kept, which nothing in the\nlibrary does; the fourth an event loop started inside an `except` block.\n\n## Merge with #935 and #936\n\n`main` added its own \"raise the refusal first\" helper (`_first_refused`,\n#870). It returned the error *holding* the refusal; raised again from a\ncaller's `except` block, that error loses a denial it holds only as\ncontext, and ALLOW admitted. It now returns the refusal itself, with a\ntest for the pair of changes.\n\n## Council review\n\n| Delegate | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |\n| --- | --- | --- | --- | --- | --- |\n| Claude Opus | 8.5/10 | 9/10 | 7/10 | 7/10 | 7/10 |\n| GPT Astra | 6/10 | 7/10 | 8/10 | 7/10 | 6/10 |\n| Gemini Neon | 8.5/10 | 8.5/10 | 8.5/10 | 8.5/10 | 6/10 |\n\nStopped at round 5, the limit, and not clean: all three found that round\n4's rule let a real denial through in two shapes. That is fixed in\n`e2a82225` with a test that failed first, along the one-line change one\nreviewer proposed. **That commit and the merge with `main` have had no\ncouncil review.** What round 5 left open is in #937 and #938.\n\n**Minor, no issue**\n- `tests/unit/test_log_hygiene.py` reads the source: it does not see an\nerror logged after its handler or through a helper, and it flags\n`sys.exc_info()[0].__name__`, which is harmless.\n- Code in a request that raises the caller's own error again, swallows\nit and fails in the same frame has that failure read as the request's\n(fails closed; in `CLAUDE.md`).\n- The aggregator's structured logger still writes `entity_id`, a\ndocumented log field.\n- Two wall-clock tests failed once under load and passed on every later\nrun: `test_a_no_wait_retry_loop_does_not_stall_other_tasks` and the sync\n`test_acquire_succeeds_after_refill_wait_non_speculative`. Same kind as\n#892, not on its list.\n\n## Also fixed\n\n- The check that a built Lambda zip contains every module it imports\nmissed some import forms; it now resolves them (`4457fe2d`, `5c6fe149`,\n`7479fbd7`).\n- The sync API's thread-pool and gevent modes replaced the context of an\nerror raised in a worker, which could hide a denial (`813fe21a`,\n`4018db60`).\n\n## New issues\n\nAll linked to #891, none under a spec.\n\n- #933: a stored backend error raised twice is read with the caller's\nearlier, unrelated denial (refuses wrongly)\n- #934: a kept wrapper of a denial is admitted under ALLOW on the second\nnested retry\n- #937: a denial the caller itself is handling, raised again behind a\ncleanup or beside another waiter, is admitted under ALLOW\n- #938: the error behind an event loop is read as the request's when the\ncaller handles one a thread delivered (refuses wrongly)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-24T13:22:53-05:00",
+          "tree_id": "f23eaf5d3fb1b30a377212a2e7398febb52f698c",
+          "url": "https://github.com/zeroae/zae-limiter/commit/7444e5c5e5d43edc6655f2e36925760ce8761c6b"
+        },
+        "date": 1798136965908,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_single_limit_latency",
+            "value": 180.51623962002012,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00038810585571287266",
+            "extra": "mean: 5.539667799999393 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_two_limits_latency",
+            "value": 159.11581349742323,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00034008905019672326",
+            "extra": "mean: 6.2847304615401685 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_cascade_latency",
+            "value": 103.98848456478405,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005879247761304594",
+            "extra": "mean: 9.616449400000704 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_available_check_latency",
+            "value": 314.9663662336843,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005439135763494082",
+            "extra": "mean: 3.174942175438713 msec\nrounds: 285"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_stored_limits_latency",
+            "value": 174.84582925291872,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00038295929915115685",
+            "extra": "mean: 5.71932430000075 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_baseline_no_cascade",
+            "value": 192.41790922441115,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002943894562157748",
+            "extra": "mean: 5.197021441667005 msec\nrounds: 120"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_with_cascade",
+            "value": 103.66257951180857,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001776373892750159",
+            "extra": "mean: 9.64668258024668 msec\nrounds: 81"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_one_limit",
+            "value": 169.58974375501043,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006734966781287446",
+            "extra": "mean: 5.8965829999991115 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_two_limits",
+            "value": 148.97327470104648,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004932929938882832",
+            "extra": "mean: 6.712613399999157 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_five_limits",
+            "value": 99.98924515680194,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004575917290731697",
+            "extra": "mean: 10.001075599998899 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_single_limit",
+            "value": 177.96739045029142,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00030531133743696314",
+            "extra": "mean: 5.61900692857163 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_multiple_limits",
+            "value": 149.67870157023347,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003260832006560739",
+            "extra": "mean: 6.680977249998203 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_available_check",
+            "value": 309.4113325171207,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007541786910509177",
+            "extra": "mean: 3.2319436779021884 msec\nrounds: 267"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_transactional_acquire",
+            "value": 180.53592022277297,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00036546960062049653",
+            "extra": "mean: 5.539063909088265 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_without_cascade",
+            "value": 167.84298302364243,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00036245907448367626",
+            "extra": "mean: 5.957949400000473 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_with_cascade",
+            "value": 97.47173144341922,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0021218368691970223",
+            "extra": "mean: 10.259384799996951 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_cascade_with_stored_limits",
+            "value": 105.80453661503984,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00038542339394390785",
+            "extra": "mean: 9.45139057352908 msec\nrounds: 68"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_with_cached_config",
+            "value": 134.2176963322239,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0218599040197052",
+            "extra": "mean: 7.450582354838951 msec\nrounds: 93"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cold_config",
+            "value": 12.471649619302928,
+            "unit": "iter/sec",
+            "range": "stddev: 0.057639936040709806",
+            "extra": "mean: 80.1818548888878 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cascade_with_cached_config",
+            "value": 60.06027101326169,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010062004972806503",
+            "extra": "mean: 16.64994151923147 msec\nrounds: 52"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_sequential_acquisitions",
+            "value": 19.618923443593395,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014234803629021107",
+            "extra": "mean: 50.97119640000187 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_same_entity_sequential",
+            "value": 14.960105728579336,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06391001318522295",
+            "extra": "mean: 66.84444736841867 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_disabled",
+            "value": 93.95112431504492,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011844200941956073",
+            "extra": "mean: 10.643832176469914 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_enabled",
+            "value": 49.15790300054154,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00529909757982475",
+            "extra": "mean: 20.342609000001154 msec\nrounds: 49"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_sequential",
+            "value": 22.31768617798597,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06528733297178202",
+            "extra": "mean: 44.807512392857014 msec\nrounds: 28"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_batched",
+            "value": 23.59390258099851,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005383676950716739",
+            "extra": "mean: 42.38383186363395 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_cold",
+            "value": 91.70243386365719,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000669562827709626",
+            "extra": "mean: 10.904835977274015 msec\nrounds: 44"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_warm",
+            "value": 52.98025949067892,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00393056701038411",
+            "extra": "mean: 18.874954739999623 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_disabled",
+            "value": 14.415884665815442,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0029380412733516557",
+            "extra": "mean: 69.36792456250096 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_enabled",
+            "value": 3.176126598180453,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011157515971178122",
+            "extra": "mean: 314.84891079999215 msec\nrounds: 5"
           }
         ]
       }
