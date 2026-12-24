@@ -1246,25 +1246,31 @@ class TestPlanQuotaShardRaise:
 
         quota = Limit.quota("rpd", 1000, cron="0 0 * * *")
         now = repo._now_ms()
-        for shard_id, tokens, grant_count, shard_count in ((0, 500000, None, 2), (1, 0, 4, 4)):
+        for shard_id, tokens, grant_count, shard_count in ((0, 0, 4, 4), (1, 500000, None, 2)):
             state = BucketState.from_limit("e1", "gpt-4", quota, now)
             state.tokens_milli = tokens
             state.grant_count = grant_count
             repo.transact_write(
                 [
                     repo.build_composite_create(
-                        "e1", "gpt-4", [state], now, shard_id=shard_id, shard_count=shard_count
+                        "e1",
+                        "gpt-4",
+                        [state],
+                        now,
+                        shard_id=shard_id,
+                        shard_count=shard_count,
+                        sgen=now,
                     )
                 ]
             )
-        count, grants, debits = repo.plan_quota_shard("e1", "gpt-4", [quota], 3, 4, now)
+        count, grants, debits = repo.plan_quota_shard("e1", "gpt-4", [quota], 2, 4, now)
         assert count == 4
         assert grants["rpd"].donor_shard is None and debits == []
         client = repo._get_client()
         response = client.get_item(
             TableName=repo.table_name,
             Key={
-                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", "gpt-4", 0)},
+                "PK": {"S": schema.pk_bucket(repo._namespace_id, "e1", "gpt-4", 1)},
                 "SK": {"S": schema.sk_state()},
             },
         )
@@ -4529,7 +4535,7 @@ class TestBumpShardCount:
             )
             mock_get_client.return_value = mock_client
             with pytest.raises(ClientError) as exc_info:
-                repo._propagate_shard_count("e1", "gpt-4", old_count=2, new_count=4)
+                repo._propagate_shard_count("e1", "gpt-4", old_count=2, new_count=4, generation=0)
         assert exc_info.value.response["Error"]["Code"] == "ProvisionedThroughputExceededException"
 
     def test_bump_from_one_propagates_nothing(self, repo):
@@ -4540,7 +4546,8 @@ class TestBumpShardCount:
         repo.transact_write(
             [repo.build_composite_create("e1", "gpt-4", states, now_ms, shard_id=0, shard_count=1)]
         )
-        assert repo._propagate_shard_count("e1", "gpt-4", old_count=1, new_count=2) == 0
+        stamped = repo._propagate_shard_count("e1", "gpt-4", old_count=1, new_count=2, generation=0)
+        assert stamped == 0
 
     def test_bump_shard_count_returns_current_on_race(self, repo):
         """When another client already doubled, the loser learns the winner's
@@ -4559,10 +4566,12 @@ class TestBumpShardCount:
         assert result == 2
         assert repo._entity_cache[ns, "e1"][2]["gpt-4"] == 2
 
-    def test_bump_shard_count_never_lowers_a_warm_cache(self, repo):
-        """Shard 0 can lag its siblings (TTL-recreated at shard_count=1). A
-        losing bump must not adopt that lower count: the cache keeps the
-        higher count it already learned so draws still cover every shard."""
+    def test_a_losing_bump_takes_the_count_shard_0_stores(self, repo):
+        """Shard 0 owns the count (#877): a losing bump takes the count its own
+        image shows, a lower one included (a collapse, or a quota-only bucket's
+        shard 0 re-created after its TTL, which opens a new bucket generation).
+        Keeping the larger of the two left the cache on a count no shard is
+        created under."""
         ns = repo._namespace_id
         repo._entity_cache[ns, "e1"] = (False, None, {"gpt-4": 4})
         now_ms = int(time.time() * 1000)
@@ -4570,9 +4579,9 @@ class TestBumpShardCount:
         repo.transact_write(
             [repo.build_composite_create("e1", "gpt-4", states, now_ms, shard_id=0, shard_count=1)]
         )
-        assert repo.bump_shard_count("e1", "gpt-4", current_count=4) == 4
-        assert repo._entity_cache[ns, "e1"][2]["gpt-4"] == 4
-        assert repo.select_shard("e1", "gpt-4")[1] == 4
+        assert repo.bump_shard_count("e1", "gpt-4", current_count=4) == 1
+        assert repo._entity_cache[ns, "e1"][2]["gpt-4"] == 1
+        assert repo.select_shard("e1", "gpt-4")[1] == 1
 
     def test_bump_shard_count_refuses_to_exceed_the_cap(self, repo, caplog):
         """shard_count is capped at MAX_SHARD_COUNT: the bump is refused (no

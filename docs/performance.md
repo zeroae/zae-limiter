@@ -297,7 +297,9 @@ therefore neither creates nor destroys quota allowance
 ([ADR-145](adr/145-sharded-quota-conserves-allowance.md)). A shard creation that moves tokens
 reads the entity's other shards once and writes one transaction carrying the new shard, the donor's debit and the owner check (6 WCU), once per shard,
 then reads shard 0's count once (1 RCU) to catch a doubling that landed while it was being
-created.
+created. A shard that gets a fresh share is planned from a strongly consistent read of every
+shard slot below the count (1 RCU a slot, at most 32), so a shard the index has not listed yet
+still covers its slots.
 
 **Works without the aggregator:** Deployments using `--no-aggregator` get the same
 write-sharding behaviour. A raise costs `5S + 2` WCU from `S` to `2S` shards (82 WCU at the last

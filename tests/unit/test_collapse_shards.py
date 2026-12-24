@@ -536,10 +536,13 @@ class TestTheCollapse:
     async def test_a_client_that_cached_the_old_count_recovers(self, limiter, clock) -> None:  # noqa: F811
         """The gap the 2026-10-24 comment found: a running client undid the repair."""
         repo = await _sharded(limiter, clock, 8)
+        key = (repo._namespace_id, "e1", RESOURCE)
+        before = repo._bucket_generations[key]
         await repo.collapse_shards("e1", RESOURCE)
-        # A process still believing the bucket has 8 shards (a cached image).
-        repo._learn_shard_count("e1", RESOURCE, 8, meta=(False, None))
-        assert repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] > 0
+        assert repo._bucket_generations[key] > before
+        # A process still believing the bucket has 8 shards, in the generation
+        # it had them (what it cached before the collapse).
+        repo._adopt_bucket_generation("e1", RESOURCE, 8, before)
 
         with pinned_shard(5):
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):

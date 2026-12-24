@@ -548,24 +548,34 @@ bucket open and its drain record left.
   (under-admission of one refund).
 - A process that has not yet learned a bucket's generation pays one strongly consistent read
   of shard 0 (1 RCU, once per process and bucket) before its first write to a sibling.
-  A quota plan whose images and known generation do not all agree reads each shard the
-  index listed, and shard 0, once more, strongly consistent (1 RCU per 4 KB of each, only
-  then).
-- A quota plan made from images that are all stale and all agree (every replica behind a
-  delete and re-create) is caught only when it writes: a create by its shard-0 guard, a donor
-  by its pin, a seed on a sibling by the commit's own read of shard 0 when the client knew
-  another generation, a seed on shard 0 by the generation shard 0 itself was read at. A
-  client that knows no generation and lists no shard 0 can still seed from such a plan: the
-  exposure any eventually consistent sibling read already had. So can any plan whose index
-  query did not list a donor at all.
-- Three interleavings inside one process are left open. A plan's settled read answered after
-  another task learned a newer generation is still planned from, and can grant a fresh share
-  beside a live donor (#880). The commit's check compares each bucket's plan generation
-  before it reads for the next bucket, so in a commit of several buckets a generation learned
-  during that read is missed, with the same result (#881). And a refresh of shard 0 adopts
-  its answer whatever the client learned meanwhile, and can lower the cached count within
-  one generation (#882). Each needs a bucket replaced or collapsed during one round trip of
-  a request that is planning a quota shard on it.
+  A quota plan that grants a fresh share, or whose images and known generation do not all
+  agree, reads every shard the index listed and every slot below the count strongly
+  consistently by key (1 RCU per 4 KB of each, 1 RCU per slot that does not exist; #878). A
+  move is planned from the index's view and pays nothing more: its donor debit is pinned on
+  what was read.
+- Shard 0 owns the count (#877). A quota plan whose count, the caller's or a sibling's, is
+  above the one shard 0 stores writes nothing and is made again from the cache; the count
+  raise never writes shard 0. A shard 0 storing a lower count than siblings of its own
+  generation is therefore no longer raised by a plan: a quota create or seed on it answers
+  the contended 429 until `collapse_shards` repairs the bucket or a reset or top-up raises it.
+  No writer of this build leaves a bucket that way.
+- One rule settles every strongly consistent answer of shard 0 into the cache (#882): nothing
+  changes when the cache no longer holds the generation and count it held when the read was
+  sent; otherwise the answer replaces both, so the count can come down within one generation (a
+  count shard 0 does not store creates no shard, and an unstamped shard 0 that replaced a
+  pre-v0.19 bucket shares its generation 0). An image of the generation known still only grows
+  the count. A plan during which another task learned a generation is made again, three times
+  at most, then answered the contended 429 (#880), and the commit compares every plan's
+  generation once more after its last read (#881).
+- Every write of a shard count to a sibling is pinned on the generation it was computed in
+  (#876, #863): a doubling's stamps, the count raise before a fresh grant or a reset, the
+  created-shard repair, and the aggregator's stamp, freeze, donor debit and clone repair. A
+  rejected slow pass settles its siblings against shard 0 before it answers, so a short
+  sibling of another generation is never quoted as this bucket's balance. A sibling a
+  collapse fenced still is, until the flip: it carries the generation the client knows.
+- A doubling whose write to shard 0 ends with its outcome unknown reads shard 0 once and
+  stamps the siblings when it stores the new count (#888). A raise in the same position
+  leaves its marker to lapse.
 - Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
   the API/CLI parity rule.
 

@@ -622,9 +622,11 @@ The aggregator processes DynamoDB Stream records in each batch to:
    raise (the same planner the client uses, `shard_raise.py`) or doubles `shard_count` on a
    quota-only bucket, never past `MAX_SHARD_COUNT` (32)
 4. **Shard propagation** -- for a quota-only bucket, `propagate_shard_count()` propagates a
-   `shard_count` change on shard 0 to the other shards (`shard_count < :new`) and pre-creates the
-   new shards, each funded by an ADR-145 quota move. A raise already wrote every shard, so it
-   propagates nothing for a bucket holding a dripping limit
+   `shard_count` change on shard 0 to the other shards (`shard_count < :new`, pinned on the
+   bucket generation of shard 0's image, ADR-157: a record handled after a collapse stamps
+   nothing on the bucket that replaced it) and pre-creates the new shards, each funded by an
+   ADR-145 quota move. A raise already wrote every shard, so it propagates nothing for a bucket
+   holding a dripping limit
 
 ```
 Quota reset flow (per composite bucket shard):

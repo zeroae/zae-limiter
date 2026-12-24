@@ -3197,7 +3197,7 @@ def _merged_guard_lost(repo: Any, merged: dict[tuple[str, str], tuple[int, int]]
     lost = False
     for (entity_id, resource), (shard_id, known) in merged.items():
         count = repo.refresh_bucket_generation(entity_id, resource)
-        generation = repo._bucket_generations.get((repo._namespace_id, entity_id, resource), 0)
+        generation = known_generation(repo, entity_id, resource) or 0
         lost = lost or count <= shard_id or generation != known
     return lost
 
@@ -3303,10 +3303,21 @@ def _ceiling_inputs(limit: CreditLimitImage | None) -> tuple[Any, ...] | None:
     return None if limit is None else (limit.capacity_milli, limit.grant_count, limit.sched_raw)
 
 
+def _tracks_generations(repo: "SyncRepositoryProtocol") -> bool:
+    """Whether ``repo`` keeps bucket generations at all; a custom backend may not."""
+    return isinstance(getattr(repo, "_bucket_generations", None), dict)
+
+
 def known_generation(repo: "SyncRepositoryProtocol", entity_id: str, resource: str) -> int | None:
-    """The bucket generation ``repo`` knows for one bucket (ADR-157); None when it knows none."""
+    """The bucket generation ``repo`` knows for one bucket (ADR-157); None when it knows none.
+
+    The one place the lease reads the repository's generation cache: every
+    check and pin below asks here, so they cannot key it differently.
+    """
+    if not _tracks_generations(repo):
+        return None
     backend: Any = repo
-    known: dict[tuple[str, str, str], int] = getattr(backend, "_bucket_generations", {})
+    known: dict[tuple[str, str, str], int] = backend._bucket_generations
     return known.get((getattr(backend, "_namespace_id", ""), entity_id, resource))
 
 
@@ -3325,8 +3336,7 @@ def _check_fenced_siblings(
     (a lost shard guard). Until then the fence reads as any live marker does:
     contention, raised by the caller. Nothing is written in either case.
     """
-    known = getattr(repo, "_bucket_generations", None)
-    if not isinstance(known, dict):
+    if not _tracks_generations(repo):
         return
     checking: Any = repo
     fenced = {
@@ -3336,10 +3346,9 @@ def _check_fenced_siblings(
     }
     moved = False
     for (entity_id, resource), shard_id in fenced.items():
-        key = (checking._namespace_id, entity_id, resource)
-        cached = known.get(key)
+        cached = known_generation(repo, entity_id, resource)
         count = checking.refresh_bucket_generation(entity_id, resource)
-        moved = moved or count <= shard_id or known.get(key) != cached
+        moved = moved or count <= shard_id or known_generation(repo, entity_id, resource) != cached
     if moved:
         raise _shard_guard_lost(entries, now_ms)
 
@@ -3366,20 +3375,28 @@ def _check_sibling_generations(
     re-created elsewhere changes every resource at once). Nothing is written
     in either case. A repository without ``_bucket_generations`` checks
     nothing.
+
+    Each read here is an await, during which another task can learn a newer
+    generation for a bucket this loop has already compared (#881: a commit
+    of several buckets). So every plan is compared once more after the last
+    read, with no before the caller builds its items: a create and its
+    shard-0 guard are then built from the generation the plan was made on,
+    or not at all.
     """
-    known = getattr(repo, "_bucket_generations", None)
-    if not isinstance(known, dict):
+    if not _tracks_generations(repo):
         return
     checking: Any = repo
     moved = stale = False
+    planned: list[tuple[str, str, int]] = []
     for (entity_id, resource, shard_id), group in groups:
-        key = (checking._namespace_id, entity_id, resource)
         planned_on = next(
             (e._plan_generation for e in group if e._plan_generation is not None), None
         )
-        if planned_on is not None and known.get(key) != planned_on:
-            moved = True
-            continue
+        if planned_on is not None:
+            planned.append((entity_id, resource, planned_on))
+            if known_generation(repo, entity_id, resource) != planned_on:
+                moved = True
+                continue
         generation = _group_generation(group)
         if generation is None:
             continue
@@ -3388,20 +3405,111 @@ def _check_sibling_generations(
                 checking.refresh_bucket_generation(entity_id, resource)
                 moved = True
             continue
-        if key not in known:
+        if known_generation(repo, entity_id, resource) is None:
             checking.learn_bucket_generation(entity_id, resource)
-        cached = known.get(key)
+        cached = known_generation(repo, entity_id, resource)
         if cached == generation:
             continue
         count = checking.refresh_bucket_generation(entity_id, resource)
-        if count <= shard_id or known.get(key) != cached:
+        if count <= shard_id or known_generation(repo, entity_id, resource) != cached:
             moved = True
         else:
             stale = True
+    if any(
+        (
+            known_generation(repo, entity_id, resource) != planned_on
+            for entity_id, resource, planned_on in planned
+        )
+    ):
+        moved = True
     if moved:
         raise _shard_guard_lost(entries, now_ms)
     if stale:
         raise _contention_rejection(entries, now_ms)
+
+
+def settle_rejected_siblings(
+    repo: "SyncRepositoryProtocol", entries: list[LeaseEntry], rejected: set[str], now_ms: int
+) -> set[str]:
+    """Settle a rejected pass's short siblings against shard 0 before it answers (#863).
+
+    A rejection is quoted from the balance the pass read, and a rejected pass
+    never reaches the commit, where :func:`_check_sibling_generations` runs.
+    On a shard N>0 of another generation than shard 0's that balance is
+    another bucket's: the same check runs here, with the same two answers, a
+    lost shard guard (the caller plans again) or the contended 429. Reads
+    only for a sibling that disagrees with the generation known, or when none
+    is known.
+
+    Only the buckets of the entities in ``rejected`` (those with an exceeded
+    status) are asked: a shard that did not reject the request changes
+    nothing about the answer. And one bucket that is short on a shard of its
+    own generation settles it: a real "no" outranks a shard that is not this
+    bucket's (#724), so a child out of its own allowance is not told to retry
+    in 0.1 s for as long as its parent has a stray shard. A shard the check
+    refused only because this process knew an earlier generation of its
+    bucket is the bucket's own once shard 0 has answered, and short for real.
+
+    Returns:
+        The entities whose rejection was read off a shard that is not their
+        bucket's, when another entity's rejection stands: the caller leaves
+        their statuses out of the 429, or the wait it quotes could be a
+        balance's that is not the request's to wait for.
+    """
+    groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
+    for entry in entries:
+        if entry.entity_id in rejected:
+            groups.setdefault((entry.entity_id, entry.resource, entry._shard_id), []).append(entry)
+    lost: RateLimitExceeded | None = None
+    stray: set[str] = set()
+    real: set[str] = set()
+    for group in groups.items():
+        try:
+            _check_sibling_generations(repo, [group], entries, now_ms)
+        except RateLimitExceeded as exc:
+            if _is_bucket_shard(repo, *group):
+                real.add(group[0][0])
+                continue
+            stray.add(group[0][0])
+            if lost is None or isinstance(exc, ShardGuardLostError):
+                lost = exc
+        else:
+            real.add(group[0][0])
+    if lost is not None and (not real):
+        raise lost
+    return stray - real
+
+
+def _is_bucket_shard(
+    repo: "SyncRepositoryProtocol", key: tuple[str, str, int], group: list[LeaseEntry]
+) -> bool:
+    """Whether a shard the check refused is one of the bucket this process now knows.
+
+    Asked after :func:`_check_sibling_generations` read shard 0: the shard
+    carries the generation now cached, sits below the count now cached, and
+    no quota plan on it was made on another generation.
+    """
+    entity_id, resource, shard_id = key
+    known = known_generation(repo, entity_id, resource)
+    if known is None or _group_generation(group) != known:
+        return False
+    if any(e._plan_generation not in (None, known) for e in group):
+        return False
+    backend: Any = repo
+    return shard_id < int(backend._cached_shard_count(entity_id, resource))
+
+
+def read_off_another_generation(repo: "SyncRepositoryProtocol", entry: LeaseEntry) -> bool:
+    """Whether ``entry`` was read off a shard N>0 that is not shard 0's bucket's (#863).
+
+    Its generation is not the one this process knows for the bucket, which
+    only shard 0 teaches. Nothing is read: a pass that will not commit asks
+    here before it writes anything to the item.
+    """
+    if not entry._shard_id or not _tracks_generations(repo):
+        return False
+    known = known_generation(repo, entry.entity_id, entry.resource)
+    return entry.state.stored_generation != known
 
 
 def _pin_admission_generations(
@@ -3422,10 +3530,8 @@ def _pin_admission_generations(
     ``Put`` and its shard-0 guard are built from one view of the cache.
     A repository without ``_bucket_generations`` pins nothing.
     """
-    known = getattr(repo, "_bucket_generations", None)
-    if not isinstance(known, dict):
+    if not _tracks_generations(repo):
         return
-    pinning: Any = repo
     for ((entity_id, resource, shard_id), group), item in zip(groups, items, strict=True):
         if "Update" not in item:
             continue
@@ -3433,13 +3539,12 @@ def _pin_admission_generations(
         names = update.setdefault("ExpressionAttributeNames", {})
         if "#sg" in names:
             continue
-        key = (pinning._namespace_id, entity_id, resource)
         generation = _group_generation(group)
         if generation is None:
             if not shard_id:
                 continue
-            generation = known.get(key, 0)
-        elif shard_id and known.get(key) != generation:
+            generation = known_generation(repo, entity_id, resource) or 0
+        elif shard_id and known_generation(repo, entity_id, resource) != generation:
             raise _contention_rejection(entries, now_ms)
         values = update.setdefault("ExpressionAttributeValues", {})
         pin = generation_pin(generation, names, values)

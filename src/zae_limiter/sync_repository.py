@@ -18,7 +18,7 @@ from binascii import crc32
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -95,7 +95,12 @@ from .rejection_cache import (
 from .sync_config_cache import ConfigSource, SyncConfigCache
 from .sync_repository_protocol import PRESERVE_CASCADE as _PRESERVE_CASCADE
 from .sync_repository_protocol import PRESERVE_DISABLED as _PRESERVE_DISABLED
-from .sync_repository_protocol import FillInstantWrite, SpeculativeFailureReason, SpeculativeResult
+from .sync_repository_protocol import (
+    FillInstantWrite,
+    QuotaPlanLostError,
+    SpeculativeFailureReason,
+    SpeculativeResult,
+)
 
 if TYPE_CHECKING:
     from .sync_repository_builder import SyncRepositoryBuilder
@@ -499,6 +504,33 @@ def _resendable() -> Iterator[None]:
         _RESENDABLE.reset(token)
 
 
+def _sent_twice(error: ClientError) -> bool:
+    """Whether the SDK sent the write more than once, read behind a wrapper's error too.
+
+    A client wrapper's own ``ClientError`` carries none of the reply's
+    metadata, and reads as the answer to a write sent once. The denial behind
+    it still says how often the write was sent (#888).
+    """
+    behind = _refusal_in(error)
+    return _was_resent(error) or (isinstance(behind, ClientError) and _was_resent(behind))
+
+
+def _outcome_unknown(error: Exception) -> bool:
+    """Whether a write that failed with ``error`` may have landed all the same (#888).
+
+    No reply at all (anything but DynamoDB's own answer), an answer that
+    leaves it open (a 5xx, a 408, a request timeout), or any answer to a
+    request the SDK sent more than once: an earlier send can have landed
+    whatever a later one was told. A refusal of a request sent once (a failed
+    condition, a throttle, a conflict, a denial) wrote nothing.
+    """
+    if not isinstance(error, ClientError):
+        return True
+    status = int(error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
+    code = error.response.get("Error", {}).get("Code")
+    return _sent_twice(error) or status >= 500 or status == 408 or (code in _UNKNOWN_OUTCOME_CODES)
+
+
 def _mark_bucket_write(params: dict[str, Any], context: dict[str, Any], **_: Any) -> None:
     """Mark an ``UpdateItem`` / ``PutItem`` of a bucket item for the retry hook (#731).
 
@@ -630,6 +662,7 @@ _DEBIT_ATTEMPTS = 16
 _RETURN_ATTEMPTS = 4
 _SPLIT_RETURN_ATTEMPTS = 8
 _SPLIT_RETURN_SHARDS = 100
+_QUOTA_PLAN_ATTEMPTS = 3
 _COLLAPSE_ATTEMPTS = 3
 _COLLAPSE_PASSES = 3
 _DRAIN_CHUNK = 16
@@ -852,6 +885,23 @@ def _credit_period_terms(
                 values[f":bq{code}{i}"] = {"N": str(number)}
                 terms.append(f"{alias} = :bq{code}{i}")
     return terms
+
+
+@dataclass(frozen=True)
+class _QuotaShardPlan:
+    """What one view of a bucket's shards gives a quota shard (ADR-145)."""
+
+    count: int
+    grants: dict[str, QuotaGrant]
+    debits: list[QuotaDonorDebit]
+    stored: dict[int, dict[str, Any]]
+    counts: dict[int, int]
+    sizes: dict[int, list[tuple[str, int]]]
+
+    @property
+    def fresh(self) -> bool:
+        """Whether any quota is granted a fresh share: allowance nobody moved."""
+        return any(grant.donor_shard is None for grant in self.grants.values())
 
 
 class SyncRepository:
@@ -3616,20 +3666,69 @@ class SyncRepository:
         return (int(item.get("shard_count", {}).get("N", "1")), _stamped_sgen(item))
 
     def refresh_bucket_generation(self, entity_id: str, resource: str) -> int:
-        """Re-read shard 0 and make its count and generation the cached truth (ADR-157).
+        """Re-read shard 0 and settle the cached count and generation on it (ADR-157).
 
-        Authoritative whatever the order of generations: a guard cancelled the
-        create, so what this process knew is wrong, including a generation
-        ahead of a re-created shard 0. Shard 0 absent means no count to trust:
-        the cache falls back to one shard, so the re-plan targets shard 0.
+        A guard cancelled a create, or a sibling disagreed with the generation
+        known, so what this process knew may be wrong, including a generation
+        ahead of a re-created shard 0: the answer replaces the cached
+        generation and count, whatever their order. Shard 0 absent means no
+        count to trust: the cache falls back to one shard, so the re-plan
+        targets shard 0. One answer changes nothing (#882,
+        :meth:`_settle_bucket_generation`): one that arrives after this
+        process learned another generation or count for the bucket.
 
         Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
 
         Returns:
             The shard count now cached.
         """
-        count, generation = self._read_shard_0_stamp(entity_id, resource) or (1, 0)
+        held = self._cached_bucket(entity_id, resource)
+        stamp = self._read_shard_0_stamp(entity_id, resource)
+        return self._settle_bucket_generation(entity_id, resource, held, stamp)
+
+    def _settle_bucket_generation(
+        self,
+        entity_id: str,
+        resource: str,
+        held: tuple[int | None, int],
+        stamp: tuple[int, int] | None,
+    ) -> int:
+        """Take a strongly consistent answer of shard 0 into the cache (ADR-157, #882).
+
+        ``held`` is what the cache held for the bucket when the read was sent
+        (:meth:`_cached_bucket`), ``stamp`` shard 0's ``(shard_count,
+        generation)`` or None when it does not exist. One rule for every such
+        read (the refresh, the quota planner's settled read):
+
+        - the cache no longer holds ``held``: another task learned a
+          generation or a count while the read was in flight, from a write or
+          a later read, so this answer is the one out of date (a collapse or
+          a doubling landed in between) and nothing is changed;
+        - otherwise the answer replaces the cached generation and count, a
+          missing shard 0 included (one shard, generation 0). Shard 0 owns
+          the count (#877): no shard is created above the one it stores, so a
+          higher count kept from an image, or from the bucket an unstamped
+          shard 0 replaced, made every draw above it the contended 429.
+
+        Returns:
+            The shard count now cached.
+        """
+        if self._cached_bucket(entity_id, resource) != held:
+            return self._cached_shard_count(entity_id, resource)
+        count, generation = stamp or (1, 0)
         return self._adopt_bucket_generation(entity_id, resource, count, generation)
+
+    def _cached_bucket(self, entity_id: str, resource: str) -> tuple[int | None, int]:
+        """The ``(generation, shard_count)`` cached for a bucket: None and 1 when unknown."""
+        return (
+            self._bucket_generations.get((self._namespace_id, entity_id, resource)),
+            self._cached_shard_count(entity_id, resource),
+        )
+
+    def _cached_shard_count(self, entity_id: str, resource: str) -> int:
+        """The shard count cached for a bucket; 1 when none is."""
+        entry = self._entity_cache.get((self._namespace_id, entity_id))
+        return entry[2].get(resource, 1) if entry is not None else 1
 
     def _adopt_bucket_generation(
         self, entity_id: str, resource: str, count: int, generation: int
@@ -3648,19 +3747,22 @@ class SyncRepository:
     def learn_bucket_generation(self, entity_id: str, resource: str) -> None:
         """Ask shard 0 for a generation this process has never learned (ADR-157, #858).
 
-        Unlike :meth:`refresh_bucket_generation` nothing this process knew has
-        been shown wrong, so shard 0's image is learned from like any other
-        (:meth:`_learn_shard_count`): the generation is recorded and the
-        cached count only grows. A shard 0 that lags its siblings' count must
-        not narrow the draw (#439). Shard 0 absent records generation 0.
+        The answer is settled like every strongly consistent read of shard 0
+        (:meth:`_settle_bucket_generation`): a process that knows no
+        generation takes shard 0's count with it, since a count it cached
+        without one may be a predecessor's (a collapse it never saw). Shard 0
+        absent records generation 0 and leaves the cached count alone:
+        nothing this process knew has been shown wrong.
 
         Cost: one strongly consistent, projected ``GetItem`` (1 RCU).
         """
+        key = (self._namespace_id, entity_id, resource)
+        held = self._cached_bucket(entity_id, resource)
         stamp = self._read_shard_0_stamp(entity_id, resource)
         if stamp is None:
-            self._bucket_generations.setdefault((self._namespace_id, entity_id, resource), 0)
+            self._bucket_generations.setdefault(key, 0)
             return
-        self._learn_shard_count(entity_id, resource, stamp[0], sgen=stamp[1])
+        self._settle_bucket_generation(entity_id, resource, held, stamp)
 
     def learn_created_generation(self, entity_id: str, resource: str, sgen: int) -> None:
         """Record the generation a landed create stamped (ADR-157); never lowers one known."""
@@ -4611,10 +4713,10 @@ class SyncRepository:
                     return self._update_stamp(client, **kwargs)
                 return client.update_item(**kwargs)
             except ClientError as e:
-                metadata = e.response.get("ResponseMetadata")
-                if resent and metadata is not None:
+                if resent:
+                    metadata = cast(dict[str, Any], e.response).setdefault("ResponseMetadata", {})
                     metadata["RetryAttempts"] = max(1, metadata.get("RetryAttempts", 0))
-                resent = resent or (stamp and _was_resent(e))
+                resent = resent or (stamp and _sent_twice(e))
                 if attempt == _ITEM_CONFLICT_MAX_RETRIES or not _is_item_transaction_conflict(e):
                     raise
                 delay = _conflict_backoff_s(attempt)
@@ -5228,7 +5330,7 @@ class SyncRepository:
         if not recovered:
             count = self.refresh_bucket_generation(entity_id, resource)
             if (
-                _stamped_sgen(item) == self._bucket_generations[key]
+                _stamped_sgen(item) == self._bucket_generations.get(key)
                 and shard_id < count
                 and (not schema.collapse_fenced(item))
             ):
@@ -7244,25 +7346,43 @@ class SyncRepository:
             current_count: Current shard_count to double.
 
         Returns:
-            The new shard_count (doubled), or — if another client already
-            doubled (ConditionalCheckFailedException) — the winner's count
-            read from the failed write's ALL_OLD image, so the loser draws
-            from the new shard range instead of caching its stale count and
-            landing back on the exhausted shard (issue #439). The count this
-            process already knows (``current_count``, or a larger one learned
-            since) when the write is throttled or still conflicts after its
-            retries: nothing was doubled, and a warning is logged for a
-            throttle (#885).
+            The new shard_count (doubled), or — if another writer changed
+            shard 0 first (ConditionalCheckFailedException) — shard 0's count
+            read from the failed write's ALL_OLD image: larger after another
+            client's doubling, so the loser draws from the new shard range
+            instead of caching its stale count and landing back on the
+            exhausted shard (issue #439), smaller after a collapse. The count this
+            process already knows when the write is throttled, still
+            conflicts after its retries or is refused at ``MAX_SHARD_COUNT``:
+            the cached one when a bucket generation is known (larger after
+            another doubling, smaller after a collapse), else the larger of
+            it and ``current_count``. Nothing was doubled, and a warning is
+            logged for a throttle (#885).
+
+        The siblings are stamped in the bucket generation shard 0 doubled in
+        (:meth:`_propagate_shard_count`, #876). A write to shard 0 whose
+        outcome is unknown (no reply, a 5xx, or any error after the SDK sent
+        it twice) is settled by one strongly consistent read of shard 0
+        (1 RCU, #888): when it stores the new count the doubling is done, and
+        the siblings are stamped; left unstamped they kept the old count and
+        too large a share (1250 admitted against 1000).
 
         Raises:
             ClientError: Any other failure of the write. Inside ``acquire()``
                 the limiter logs it and decides the request on the shard it
                 has (#885), except an IAM denial, which ``acquire()`` raises
-                as ``PermissionDenied`` under every mode (#751).
+                as ``PermissionDenied`` under every mode (#751). A sibling
+                stamp that is denied is raised too, once every sibling was
+                tried (#888); any other failed stamp is logged. A denied
+                re-send of a doubling that had landed is raised as well, once
+                the siblings were stamped and the count learned.
         """
         cache_key = (self._namespace_id, entity_id)
         meta = None if cache_key in self._entity_cache else (False, None)
         generation: int | None = None
+        stamp_generation: int | None = None
+        denied: Exception | None = None
+        held = self._cached_bucket(entity_id, resource)
         if current_count >= schema.MAX_SHARD_COUNT:
             if (entity_id, resource) not in self._shard_cap_warned:
                 self._shard_cap_warned.add((entity_id, resource))
@@ -7271,12 +7391,14 @@ class SyncRepository:
                     resource,
                     schema.MAX_SHARD_COUNT,
                 )
+            if held[0] is not None:
+                return held[1]
             return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
         new_count = current_count * 2
         client = self._get_client()
         with _callers_errors_set_aside():
             try:
-                self._update_item_retrying_conflict(
+                response = self._update_item_retrying_conflict(
                     client,
                     stamp=True,
                     TableName=self.table_name,
@@ -7295,28 +7417,37 @@ class SyncRepository:
                         ":new": {"N": str(new_count)},
                         ":fence": {"N": str(schema.COLLAPSE_FENCE)},
                     },
+                    ReturnValues="ALL_NEW",
                     ReturnValuesOnConditionCheckFailure="ALL_OLD",
                 )
                 effective_count = new_count
-                won = True
+                stamp_generation = generation = _stamped_sgen(response.get("Attributes") or {})
             except ClientError as e:
-                won = False
                 refusal = _refusal_in(e)
-                if refusal is not None:
-                    raise refusal
-                if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                code = e.response.get("Error", {}).get("Code")
+                lost = refusal is None and code == "ConditionalCheckFailedException"
+                landed = None if lost else self._doubling_landed(entity_id, resource, new_count, e)
+                if lost:
                     winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
                     winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
-                    effective_count = max(current_count, winner_count)
-                    won = _was_resent(e) and winner_count == new_count
+                    effective_count = winner_count
+                    if _was_resent(e) and winner_count == new_count:
+                        stamp_generation = _stamped_sgen(winner)
                     if "shard_count" in winner:
-                        known = self._bucket_generations.get(
-                            (self._namespace_id, entity_id, resource)
+                        generation = _stamped_sgen(winner)
+                        cached = self._cached_bucket(entity_id, resource)
+                        self._settle_bucket_generation(
+                            entity_id,
+                            resource,
+                            cached if cached[0] is None else held,
+                            (winner_count, generation),
                         )
-                        winner_sgen = _stamped_sgen(winner)
-                        if known is not None and winner_sgen > known:
-                            effective_count = winner_count
-                        generation = winner_sgen
+                elif landed is not None:
+                    effective_count = new_count
+                    stamp_generation = generation = landed
+                    denied = refusal
+                elif refusal is not None:
+                    raise refusal
                 elif _is_item_transaction_conflict(e):
                     effective_count = current_count
                 elif _is_throttled(e):
@@ -7328,19 +7459,65 @@ class SyncRepository:
                     effective_count = current_count
                 else:
                     raise
-        if won:
-            try:
-                self._propagate_shard_count(entity_id, resource, current_count, new_count)
-            except Exception as exc:
-                logger.warning(
-                    "shard_count propagation to %d for resource=%s incomplete (%s)",
-                    new_count,
-                    resource,
-                    type(exc).__name__,
-                )
-        return self._learn_shard_count(
+            except Exception as e:
+                refusal = _refusal_in(e)
+                landed = self._doubling_landed(entity_id, resource, new_count, e)
+                if landed is None:
+                    if refusal is not None:
+                        raise refusal
+                    raise
+                effective_count = new_count
+                stamp_generation = generation = landed
+                denied = refusal
+            if stamp_generation is not None:
+                try:
+                    self._propagate_shard_count(
+                        entity_id, resource, current_count, new_count, stamp_generation
+                    )
+                except Exception as exc:
+                    if _refusal_in(exc) is not None:
+                        self._learn_shard_count(
+                            entity_id, resource, effective_count, meta=meta, sgen=generation
+                        )
+                        raise
+                    logger.warning(
+                        "shard_count propagation to %d for resource=%s incomplete (%s)",
+                        new_count,
+                        resource,
+                        write_errors.failure_codes(exc),
+                    )
+        if generation is None and self._cached_bucket(entity_id, resource)[0] is not None:
+            return self._cached_shard_count(entity_id, resource)
+        count = self._learn_shard_count(
             entity_id, resource, effective_count, meta=meta, sgen=generation
         )
+        if denied is not None:
+            raise denied
+        return count
+
+    def _doubling_landed(
+        self, entity_id: str, resource: str, new_count: int, error: Exception
+    ) -> int | None:
+        """The generation shard 0 stores ``new_count`` in, after a doubling that failed (#888).
+
+        Asked only when ``error`` leaves the write's outcome unknown
+        (:func:`_outcome_unknown`): one strongly consistent, projected read of
+        shard 0 (1 RCU). None when the outcome is known, when shard 0 stores
+        another count or is gone, or when it cannot be read: the write's own
+        error then stands. A read IAM denies is raised instead (#751).
+        """
+        if not _outcome_unknown(error):
+            return None
+        try:
+            stamp = self._read_shard_0_stamp(entity_id, resource)
+        except Exception as exc:
+            refusal = _refusal_in(exc)
+            if refusal is not None:
+                raise refusal
+            return None
+        if stamp is None or stamp[0] != new_count:
+            return None
+        return stamp[1]
 
     def raise_shards(self, entity_id: str, resource: str, current_count: int) -> int:
         """Raise a bucket holding a dripping limit from ``current_count`` to twice it (ADR-156).
@@ -7531,7 +7708,7 @@ class SyncRepository:
             return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
 
     def _propagate_shard_count(
-        self, entity_id: str, resource: str, old_count: int, new_count: int
+        self, entity_id: str, resource: str, old_count: int, new_count: int, generation: int
     ) -> int:
         """Stamp ``new_count`` on the shards that already exist.
 
@@ -7547,14 +7724,28 @@ class SyncRepository:
         monotonic, so racing with the aggregator or another client is a no-op
         rather than a conflict.
 
+        Each is also pinned on ``generation``, the bucket generation shard 0
+        doubled in (ADR-157, #876; 0 also matches an item with no ``sgen``):
+        a stamp held back across a collapse landed on a shard of the bucket
+        that replaced it, which then stored a count shard 0 never held. A
+        sibling of another generation is not this bucket's (#863): it is left
+        as it is and not counted. One conditional write per sibling, no read.
+
+        Every sibling is tried before a failure is raised, an IAM denial
+        ahead of any other (#888): one stamp that cannot be written must not
+        leave the rest on the old count.
+
         Returns:
             The number of shards actually updated.
         """
         if old_count <= 1:
             return 0
         client = self._get_client()
+        names: dict[str, str] = {}
+        values: dict[str, Any] = {":new": {"N": str(new_count)}}
+        condition = "shard_count < :new AND " + schema.generation_pin(generation, names, values)
 
-        def stamp(target_shard: int) -> int:
+        def stamp(target_shard: int) -> int | Exception:
             try:
                 self._update_item_retrying_conflict(
                     client,
@@ -7569,21 +7760,29 @@ class SyncRepository:
                         "SK": {"S": schema.sk_state()},
                     },
                     UpdateExpression="SET shard_count = :new",
-                    ConditionExpression="shard_count < :new",
-                    ExpressionAttributeValues={":new": {"N": str(new_count)}},
+                    ConditionExpression=condition,
+                    ExpressionAttributeNames=names,
+                    ExpressionAttributeValues=values,
                 )
                 return 1
             except ClientError as e:
+                if _refusal_in(e) is not None:
+                    return e
                 code = e.response.get("Error", {}).get("Code")
                 if code == "ConditionalCheckFailedException":
                     return 0
                 if _is_item_transaction_conflict(e):
                     logger.warning("shard count stamp still contended; sibling left behind")
                     return 0
-                raise
+                return e
+            except Exception as e:
+                return e
 
         results = self._run_in_executor(*[lambda n=n: stamp(n) for n in range(1, old_count)])
-        return sum(results)
+        failures = [result for result in results if isinstance(result, Exception)]
+        if failures:
+            raise _first_refused(failures)
+        return sum(result for result in results if isinstance(result, int))
 
     def _propagate_window_start(
         self,
@@ -10535,72 +10734,189 @@ class SyncRepository:
     ) -> tuple[int, dict[str, QuotaGrant], list[QuotaDonorDebit]]:
         """Plan the grant of every quota in ``limits`` for shard ``shard_id`` (ADR-145).
 
-        Reads the siblings once — one GSI3 KEYS_ONLY query + one
-        ``BatchGetItem``, the #587 reclaim's cost — and decides per quota, with
-        the pure ``models.plan_quota_grant``: a **move** off the current-period
-        sibling covering this slot, or a fresh grant when none covers it.
+        Decides per quota, with the pure ``models.plan_quota_grant``: a
+        **move** off the current-period sibling covering this slot, or a fresh
+        grant when none covers it. The count is the largest of ``shard_count``
+        and every sibling's stored count, and each quota's share is its
+        schedule-effective capacity at ``now_ms`` over that count. Writes
+        nothing but the count raise below: the returned debits ride in the
+        acquire's own transaction (I5), built by
+        :meth:`build_quota_donor_debits`.
 
-        The count is the largest of ``shard_count`` and every sibling's stored
-        count, and each quota's share is its schedule-effective capacity at
-        ``now_ms`` over that count. Before a fresh grant, a sibling still below
-        that count has it raised (design §8 R5) — a write only when a lag is
-        seen — and a legacy (no ``gc``) quota on it has its grant size frozen
-        at the count read, which is also the ``grant_count`` every planned
-        debit expects, so the move and the freeze agree. Writes nothing else:
-        the returned debits ride in the acquire's own transaction (I5), built
-        by :meth:`build_quota_donor_debits`.
+        **A move is planned from any view; a fresh grant only from a settled
+        one.** The siblings are first read as the index lists them, eventually
+        consistent (one GSI3 KEYS_ONLY query + one ``BatchGetItem``). A move
+        planned from that view is safe whatever it missed: the donor's debit
+        is pinned on the grant, balance, period and generation read, and it
+        only moves tokens. A fresh grant creates allowance, and a view that
+        missed a live donor (a shard the index has not listed yet, an image a
+        replica has not got, or one from before a reset) would grant a share
+        twice (#878). So before any fresh grant, and whenever the images and
+        the generation this process knows do not all agree, the bucket is
+        read again **strongly consistent, by key**: every shard the index
+        listed and every slot below the count, shard 0 included (1 RCU per
+        slot, absent ones too), and the plan is made from that read alone.
 
-        A sibling N>0 of another bucket generation than shard 0's is left out
-        of the plan (ADR-157, #858): it neither covers a slot nor donates.
-        When the images read and the generation this process knows do not all
-        agree, no image is trusted: every shard the index listed, and shard 0,
-        is read again strongly consistent (1 RCU per 4 KB of each, only then),
-        and shard 0's answer becomes the generation this process knows, unless
-        it learned another while that read was in flight. The generation known
-        when this returns is the one the siblings were kept or left out by.
+        **Shard 0 owns the count and the generation** (ADR-157). Its settled
+        answer goes into the cache by :meth:`_settle_bucket_generation`. A
+        sibling N>0 of another generation than the one then known is left out
+        of the plan: it neither covers a slot nor donates (#858). A plan whose
+        count is above the one shard 0 stores is not made:
+        ``QuotaPlanLostError``, and the caller plans again from the cache,
+        which now holds shard 0's answer (#877: a process holding the count
+        from before a collapse). Before a fresh grant, a sibling N>0 still
+        below the count has it raised (design §8 R5), with a legacy (no
+        ``gc``) quota's grant size frozen at the count read. Shard 0 is never
+        raised here.
+
+        **The generation known when this returns is the one the plan was made
+        on.** When it moved while the settled read or the count raise was in
+        flight (another task learned a collapse, or a bucket re-created),
+        that read describes a bucket this process no longer believes in, so
+        the plan is made again, up to ``_QUOTA_PLAN_ATTEMPTS`` times, then
+        ``QuotaPlanLostError(contended=True)`` (#880).
 
         Returns:
             ``(count, {quota_name: QuotaGrant}, debits)``. Grants and debits
             are empty when ``limits`` holds no quota or ``shard_count <= 1``
             (no sibling to read); a quota absent from the grants takes its full
             share.
+
+        Raises:
+            QuotaPlanLostError: The plan cannot be made on the bucket as it
+                stands; nothing was debited.
         """
         quotas = [limit for limit in limits if limit.is_quota]
         if not quotas or shard_count <= 1:
             return (shard_count, {}, [])
-        generation_key = (self._namespace_id, entity_id, resource)
+        for _attempt in range(_QUOTA_PLAN_ATTEMPTS):
+            plan = self._plan_quota_shard_once(
+                entity_id, resource, quotas, shard_id, shard_count, now_ms
+            )
+            if plan is not None:
+                return plan
+        raise QuotaPlanLostError(contended=True)
+
+    def _plan_quota_shard_once(
+        self,
+        entity_id: str,
+        resource: str,
+        quotas: Sequence[Limit],
+        shard_id: int,
+        shard_count: int,
+        now_ms: int,
+    ) -> tuple[int, dict[str, QuotaGrant], list[QuotaDonorDebit]] | None:
+        """One attempt of :meth:`plan_quota_shard`; None when it must be made again."""
+        key = (self._namespace_id, entity_id, resource)
+        head_pk = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
         pks = self._discover_entity_bucket_pks(entity_id, resource)
         items = self._bucket_items(entity_id, pks)
-        known = self._bucket_generations.get(generation_key)
+        known = self._bucket_generations.get(key)
         generations = {_stamped_sgen(item) for item in items}
         if known is not None:
             generations.add(known)
-        if len(generations) > 1:
-            head = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
-            items = self._bucket_items(entity_id, sorted({*pks, head}), consistent_read=True)
+        head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+        if len(generations) == 1 and (known is not None or head is not None):
+            if head is not None:
+                self._learn_shard_count(
+                    entity_id, resource, self._stored_shard_count(head), sgen=_stamped_sgen(head)
+                )
+            plan = self._plan_quota_grants(
+                items, quotas, shard_id, shard_count, self._bucket_generations.get(key), now_ms
+            )
+            if not plan.fresh and (head is None or plan.count <= self._stored_shard_count(head)):
+                return (plan.count, plan.grants, plan.debits)
+        held = self._cached_bucket(entity_id, resource)
+        items = self._settled_quota_shards(entity_id, resource, pks, shard_count)
+        if self._cached_bucket(entity_id, resource) != held:
+            return None
+        head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+        if head is not None:
+            self._settle_bucket_generation(
+                entity_id, resource, held, (self._stored_shard_count(head), _stamped_sgen(head))
+            )
+        generation = self._bucket_generations.get(key)
+        plan = self._plan_quota_grants(items, quotas, shard_id, shard_count, generation, now_ms)
+        if head is not None and plan.count > self._stored_shard_count(head):
+            raise QuotaPlanLostError()
+        if plan.fresh:
+            lagging = sorted(
+                (sid for sid, count in plan.counts.items() if sid and count < plan.count)
+            )
+            planned = {limit.name for limit in quotas}
+            sizes = {sid: list(plan.sizes.get(sid, [])) for sid in lagging}
+            for sid in lagging:
+                sizes[sid].extend(self._legacy_quota_sizes(sid, plan.stored[sid], planned, now_ms))
+            if lagging:
+                self._freeze_and_raise_shard_counts(
+                    entity_id,
+                    resource,
+                    [(sid, sizes[sid], _stamped_sgen(plan.stored[sid])) for sid in lagging],
+                    plan.count,
+                )
+                if self._bucket_generations.get(key) != generation:
+                    return None
+        return (plan.count, plan.grants, plan.debits)
+
+    def _settled_quota_shards(
+        self, entity_id: str, resource: str, pks: Sequence[str], shard_count: int
+    ) -> list[dict[str, Any]]:
+        """Every shard a quota plan could draw on, strongly consistent, by key.
+
+        The shards the index listed, and every slot below the larger of the
+        caller's count and the one shard 0 stores (the highest stored count
+        when shard 0 does not exist): the index is eventually consistent, so
+        a live donor may not be listed yet (#878). 1 RCU per 4 KB of each
+        item, and 1 RCU per slot that does not exist.
+        """
+        head_pk = schema.pk_bucket(self._namespace_id, entity_id, resource, 0)
+        wanted = {
+            *pks,
+            *[
+                schema.pk_bucket(self._namespace_id, entity_id, resource, slot)
+                for slot in range(shard_count)
+            ],
+        }
+        asked: set[str] = set()
+        items: list[dict[str, Any]] = []
+        while wanted - asked:
+            batch = sorted(wanted - asked)
+            asked.update(batch)
+            items.extend(self._bucket_items(entity_id, batch, consistent_read=True))
+            head = next((item for item in items if item["PK"]["S"] == head_pk), None)
+            top = (
+                self._stored_shard_count(head)
+                if head is not None
+                else max((self._stored_shard_count(item) for item in items), default=1)
+            )
+            wanted.update(
+                schema.pk_bucket(self._namespace_id, entity_id, resource, slot)
+                for slot in range(top)
+            )
+        return items
+
+    def _plan_quota_grants(
+        self,
+        items: Sequence[dict[str, Any]],
+        quotas: Sequence[Limit],
+        shard_id: int,
+        shard_count: int,
+        generation: int | None,
+        now_ms: int,
+    ) -> "_QuotaShardPlan":
+        """The grants ``items`` give shard ``shard_id`` (ADR-145); pure, nothing is read.
+
+        ``generation`` is the bucket generation known, or None when none is:
+        a sibling N>0 carrying another is left out (ADR-157, #858). Shard 0
+        says which generation the bucket is in, so it is never left out.
+        """
         stored: dict[int, dict[str, Any]] = {}
-        shard_0: dict[str, Any] | None = None
         for item in items:
             sibling_id = schema.parse_bucket_pk(item["PK"]["S"])[3]
-            if sibling_id == 0:
-                shard_0 = item
-            if sibling_id != shard_id:
+            if sibling_id == shard_id:
+                continue
+            if sibling_id == 0 or generation is None or _stamped_sgen(item) == generation:
                 stored[sibling_id] = item
-        if shard_0 is not None:
-            stamped = _stamped_sgen(shard_0)
-            stamped_count = self._stored_shard_count(shard_0)
-            unmoved = self._bucket_generations.get(generation_key) == known
-            if known is not None and stamped < known and unmoved:
-                self._adopt_bucket_generation(entity_id, resource, stamped_count, stamped)
-            else:
-                self._learn_shard_count(entity_id, resource, stamped_count, sgen=stamped)
-        generation = self._bucket_generations.get(generation_key)
-        if generation is not None:
-            stored = {
-                sid: item
-                for sid, item in stored.items()
-                if sid == 0 or _stamped_sgen(item) == generation
-            }
         counts = {sid: self._stored_shard_count(item) for sid, item in stored.items()}
         count = max([shard_count, *counts.values()])
         grants: dict[str, QuotaGrant] = {}
@@ -10637,28 +10953,13 @@ class SyncRepository:
                         now_ms,
                     )
                 )
-        if any(grant.donor_shard is None for grant in grants.values()):
-            lagging = sorted((sid for sid, stored_count in counts.items() if stored_count < count))
-            planned = {limit.name for limit in quotas}
-            for sid in lagging:
-                sizes.setdefault(sid, []).extend(
-                    self._legacy_quota_sizes(sid, stored[sid], planned, now_ms)
-                )
-            if lagging:
-                self._freeze_and_raise_shard_counts(
-                    entity_id, resource, [(sid, sizes.get(sid, [])) for sid in lagging], count
-                )
-                if self._bucket_generations.get(generation_key) != generation:
-                    return self.plan_quota_shard(
-                        entity_id, resource, limits, shard_id, shard_count, now_ms
-                    )
-        return (count, grants, debits)
+        return _QuotaShardPlan(count, grants, debits, stored, counts, sizes)
 
     def _freeze_and_raise_shard_counts(
         self,
         entity_id: str,
         resource: str,
-        lagging: Sequence[tuple[int, Sequence[tuple[str, int]]]],
+        lagging: Sequence[tuple[int, Sequence[tuple[str, int]], int]],
         new_count: int,
     ) -> int:
         """Raise lagging siblings to ``new_count``, freezing their legacy grant size (R5).
@@ -10674,8 +10975,13 @@ class SyncRepository:
         balance showed a grant sized at a lower count (R7). The generic
         :meth:`_propagate_shard_count` is left alone.
 
+        Each write is pinned on the bucket generation its sibling was read at
+        (ADR-157, #863): the item a collapse or a re-creation put at the key
+        since is another bucket's, and is neither raised nor frozen.
+
         Args:
-            lagging: ``(shard_id, [(quota_name, grant_count), ...])`` each.
+            lagging: ``(shard_id, [(quota_name, grant_count), ...],
+                generation)`` each, the generation the one the item was read at.
             new_count: The count to raise them to.
 
         Returns:
@@ -10683,13 +10989,15 @@ class SyncRepository:
         """
         client = self._get_client()
 
-        def raise_one(shard_id: int, quota_grants: Sequence[tuple[str, int]]) -> int:
+        def raise_one(
+            shard_id: int, quota_grants: Sequence[tuple[str, int]], generation: int
+        ) -> int:
             try:
                 self._update_item_retrying_conflict(
                     client,
                     stamp=True,
                     **self._build_quota_count_freeze(
-                        entity_id, resource, shard_id, new_count, quota_grants
+                        entity_id, resource, shard_id, new_count, quota_grants, generation
                     ),
                 )
                 return 1
@@ -10710,11 +11018,17 @@ class SyncRepository:
         shard_id: int,
         new_count: int,
         quota_grants: Sequence[tuple[str, int]],
+        generation: int,
     ) -> dict[str, Any]:
-        """``SET shard_count = :new, gc = if_not_exists(gc, :g)`` per quota (#634 tokens)."""
+        """``SET shard_count = :new, gc = if_not_exists(gc, :g)`` per quota (#634 tokens).
+
+        Under ``shard_count < :new`` and the item still carrying
+        ``generation``, the bucket generation its caller read (ADR-157, #863).
+        """
         names: dict[str, str] = {"#qsc": "shard_count"}
         sets = ["#qsc = :qnew"]
-        values = {":qnew": {"N": str(new_count)}}
+        values: dict[str, Any] = {":qnew": {"N": str(new_count)}}
+        pin = schema.generation_pin(generation, names, values)
         for i, (name, grant_count) in enumerate(quota_grants):
             names[f"#qf{i}"] = schema.bucket_attr(name, schema.BUCKET_FIELD_GC)
             values[f":qo{i}"] = {"N": str(grant_count)}
@@ -10726,7 +11040,7 @@ class SyncRepository:
                 "SK": {"S": schema.sk_state()},
             },
             "UpdateExpression": "SET " + ", ".join(sets),
-            "ConditionExpression": "#qsc < :qnew",
+            "ConditionExpression": f"#qsc < :qnew AND {pin}",
             "ExpressionAttributeNames": names,
             "ExpressionAttributeValues": values,
         }
@@ -10750,34 +11064,28 @@ class SyncRepository:
         over-admission of one new share per period.
 
         So after the ``Put`` lands: one **strongly consistent** projected
-        ``GetItem`` of shard 0's ``shard_count`` (1 RCU), and, only when it is
-        higher, the grant-size freeze (:meth:`_build_quota_count_freeze`):
+        ``GetItem`` of shard 0's ``shard_count`` and generation (1 RCU), and,
+        only when the count is higher, the grant-size freeze
+        (:meth:`_build_quota_count_freeze`):
         ``SET shard_count = :new, gc = if_not_exists(gc, :old)`` under
-        ``shard_count < :new``. The current grant keeps the size it was planned
-        at; the next reset grants at the new count. Shard 0 is never written.
+        ``shard_count < :new`` and the created item carrying shard 0's
+        generation (ADR-157, #863: an item of another one is not shard 0's
+        bucket's, and its count is not shard 0's to raise). The current grant
+        keeps the size it was planned at; the next reset grants at the new
+        count. Shard 0 is never written.
 
         Returns:
             True when the created item was raised.
         """
         if shard_id == 0 or not quota_names:
             return False
-        client = self._get_client()
-        response = client.get_item(
-            TableName=self.table_name,
-            Key={
-                "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
-                "SK": {"S": schema.sk_state()},
-            },
-            ProjectionExpression="#qsc",
-            ExpressionAttributeNames={"#qsc": "shard_count"},
-            ConsistentRead=True,
-        )
-        item = response.get("Item")
-        if not item:
+        stamp = self._read_shard_0_stamp(entity_id, resource)
+        if stamp is None:
             return False
-        current = self._stored_shard_count(item)
+        current, generation = stamp
         if current <= created_count:
             return False
+        client = self._get_client()
         try:
             self._update_stamp(
                 client,
@@ -10787,6 +11095,7 @@ class SyncRepository:
                     shard_id,
                     current,
                     [(name, created_count) for name in quota_names],
+                    generation,
                 ),
             )
         except ClientError as e:
@@ -12354,6 +12663,7 @@ class SyncRepository:
                                 self._legacy_quota_sizes(
                                     shard.shard_id, raw[shard.shard_id], set(), now_ms
                                 ),
+                                _stamped_sgen(raw[shard.shard_id]),
                             )
                             for shard in lagging
                         ],
@@ -12739,6 +13049,7 @@ class SyncRepository:
             bypass_until_ms=stamp_deadline if access.bypass else None,
             pgen=entity.parent_generation if entity is not None else None,
             pinc=entity.incarnation if entity is not None else None,
+            sgen=self.create_generation(entity_id, resource, 0, now_ms, created_empty=False),
         )
         result = BucketOperationResult(entity_id, resource, 1, amounts)
         try:

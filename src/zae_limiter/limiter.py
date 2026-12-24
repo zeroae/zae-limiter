@@ -58,6 +58,8 @@ from .lease import (
     credit_ceilings,
     credit_image,
     known_generation,
+    read_off_another_generation,
+    settle_rejected_siblings,
     write_credit,
 )
 from .models import (
@@ -91,7 +93,7 @@ from .repository import (
     _refusal_in,
     landed_debits,
 )
-from .repository_protocol import SpeculativeFailureReason
+from .repository_protocol import QuotaPlanLostError, SpeculativeFailureReason
 from .schedule import (
     effective_params,
     next_boundary,
@@ -4152,12 +4154,14 @@ class RateLimiter:
             # takes its share by a **move** off the current-period sibling
             # covering its slot, or a fresh grant when none covers it. The
             # donor debit rides in this acquire's own transaction (I5). Costs
-            # 1 GSI3 KEYS_ONLY query + 1 BatchGetItem, paid only here — once
-            # per shard creation or seed, for a resource that actually
-            # carries a quota, and never on the speculative fast path. The
-            # count is the largest of the cached one and the item's own
-            # (`seed_shard_count` already folds in the item's); the planner
-            # raises it further to any sibling's.
+            # 1 GSI3 KEYS_ONLY query + 1 BatchGetItem, plus a strongly
+            # consistent read of every slot below the count before a fresh
+            # grant (#878), paid only here — once per shard creation or seed,
+            # for a resource that actually carries a quota, and never on the
+            # speculative fast path. The count is the largest of the cached
+            # one and the item's own (`seed_shard_count` already folds in the
+            # item's); the planner raises it further to any sibling's, and
+            # makes no plan above the count shard 0 stores (#877).
             quota_needing = (
                 [limit for limit in missing if limit.is_quota]
                 if any_existing
@@ -4173,18 +4177,21 @@ class RateLimiter:
                     else (plan_count, {}, [])
                 )
             except Exception as exc:
-                if not _is_transaction_conflict(exc):
+                lost = exc if isinstance(exc, QuotaPlanLostError) else None
+                if lost is None and not _is_transaction_conflict(exc):
                     raise
                 # The grant-size freeze on a lagging sibling kept conflicting
-                # (#729): the table is busy, nothing was debited. A short 429,
-                # never `on_unavailable`, which under ALLOW admits unlimited.
-                # A real violation already found (the child's, when this is
-                # the parent) outranks "busy": its wait is the true one, and a
-                # 0.1 s retry would only re-pay this planning at 10 Hz. Stop
-                # here and let the ordinary rejection below report it.
+                # (#729), or the bucket kept changing generation while the
+                # plan read it (#880): the table is busy, nothing was debited.
+                # A short 429, never `on_unavailable`, which under ALLOW
+                # admits unlimited. A real violation already found (the
+                # child's, when this is the parent) outranks "busy": its wait
+                # is the true one, and a 0.1 s retry would only re-pay this
+                # planning at 10 Hz. Stop here and let the ordinary rejection
+                # below report it.
                 if any(status.exceeded for status in statuses):
                     break
-                raise self._planning_contention(
+                contention = self._planning_contention(
                     eid,
                     resource,
                     entity_limits[eid],
@@ -4193,7 +4200,14 @@ class RateLimiter:
                     now_ms,
                     statuses,
                     plan_count,
-                ) from exc
+                )
+                if lost is not None and not lost.contended:
+                    # Planned at a count above the one shard 0 stores (#877:
+                    # a collapse this process had not seen). The cache now
+                    # holds shard 0's answer: a lost shard guard, so the pass
+                    # is planned again on a shard drawn from it.
+                    raise ShardGuardLostError(contention.statuses, contended=True) from exc
+                raise contention from exc
             if disable_moves:
                 # Only a slot whose donor held tokens to move: one whose donor
                 # was already empty gets 0 because the quota is spent, and its
@@ -4612,6 +4626,36 @@ class RateLimiter:
                 anchor=not violations,
             )
         if violations:
+            stray: set[str] = set()
+            try:
+                # A short sibling of another generation than shard 0's quotes
+                # a balance that is not this bucket's (#863): contended, or
+                # planned again, as its commit would have been.
+                stray = await settle_rejected_siblings(
+                    self._repository, entries, {v.entity_id for v in violations}, now_ms
+                )
+                if stray:
+                    # Another entity's rejection stands: the 429 quotes no
+                    # balance read off a shard that is not its bucket's.
+                    statuses = [s for s in statuses if s.entity_id not in stray]
+                    violations = [v for v in violations if v.entity_id not in stray]
+            except RateLimitExceeded:
+                raise
+            except Exception as exc:
+                refusal = _refusal_in(exc)
+                if refusal is not None:
+                    # A missing permission does not heal: acquire() refuses
+                    # it under every mode (#751).
+                    raise refusal
+                # The rejection stands: a backend error here would let
+                # on_unavailable=ALLOW admit a request that was rejected.
+                # Never the entity id: it is routinely an API key. Nor the
+                # error itself, whose text can quote the item (#893).
+                logger.warning(
+                    "A rejected pass's shards on resource %r could not be checked (%s)",
+                    resource,
+                    _failure_codes(exc),
+                )
             if _commits_when_rejected(entries):
                 # The move's rf-locked write carries this pass's stamps too.
                 await self._commit_rejected_moves(entries, carriers)
@@ -4619,8 +4663,11 @@ class RateLimiter:
                 await self._fix_rejected_stamps(entries, now_ms)
             if moves_contended and all((v.entity_id, v.limit_name) in zeroed for v in violations):
                 # Short only because a busy donor's move was given up (#724):
-                # nothing is debited, and the quota is not spent.
-                raise _contention_rejection(entries, now_ms, consume)
+                # nothing is debited, and the quota is not spent. Nothing of
+                # a shard that is not its bucket's is quoted here either.
+                raise _contention_rejection(
+                    [e for e in entries if e.entity_id not in stray], now_ms, consume
+                )
             raise RateLimitExceeded(statuses)
 
         return Lease(
@@ -4830,6 +4877,8 @@ class RateLimiter:
         for entry in entries:
             if entry._is_new or entry._seed:
                 continue  # nothing on the item to correct
+            if read_off_another_generation(self._repository, entry):
+                continue  # not shard 0's bucket's (#863): never written
             key = (entry.entity_id, entry.resource, entry._shard_id)
             bypass, soft = plans.get(key, (None, {}))
             if entry._bypass:

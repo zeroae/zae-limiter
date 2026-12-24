@@ -87,6 +87,8 @@ from .sync_lease import (
     credit_ceilings,
     credit_image,
     known_generation,
+    read_off_another_generation,
+    settle_rejected_siblings,
     write_credit,
 )
 from .sync_repository import (
@@ -99,7 +101,7 @@ from .sync_repository import (
     _refusal_in,
     landed_debits,
 )
-from .sync_repository_protocol import SpeculativeFailureReason
+from .sync_repository_protocol import QuotaPlanLostError, SpeculativeFailureReason
 from .write_errors import failure_codes as _failure_codes
 
 _UNSET: Any = object()
@@ -3312,11 +3314,12 @@ class SyncRateLimiter:
                     else (plan_count, {}, [])
                 )
             except Exception as exc:
-                if not _is_transaction_conflict(exc):
+                lost = exc if isinstance(exc, QuotaPlanLostError) else None
+                if lost is None and (not _is_transaction_conflict(exc)):
                     raise
                 if any(status.exceeded for status in statuses):
                     break
-                raise self._planning_contention(
+                contention = self._planning_contention(
                     eid,
                     resource,
                     entity_limits[eid],
@@ -3325,7 +3328,10 @@ class SyncRateLimiter:
                     now_ms,
                     statuses,
                     plan_count,
-                ) from exc
+                )
+                if lost is not None and (not lost.contended):
+                    raise ShardGuardLostError(contention.statuses, contended=True) from exc
+                raise contention from exc
             if disable_moves:
                 zeroed |= {
                     (eid, name)
@@ -3564,12 +3570,33 @@ class SyncRateLimiter:
                 anchor=not violations,
             )
         if violations:
+            stray: set[str] = set()
+            try:
+                stray = settle_rejected_siblings(
+                    self._repository, entries, {v.entity_id for v in violations}, now_ms
+                )
+                if stray:
+                    statuses = [s for s in statuses if s.entity_id not in stray]
+                    violations = [v for v in violations if v.entity_id not in stray]
+            except RateLimitExceeded:
+                raise
+            except Exception as exc:
+                refusal = _refusal_in(exc)
+                if refusal is not None:
+                    raise refusal
+                logger.warning(
+                    "A rejected pass's shards on resource %r could not be checked (%s)",
+                    resource,
+                    _failure_codes(exc),
+                )
             if _commits_when_rejected(entries):
                 self._commit_rejected_moves(entries, carriers)
             else:
                 self._fix_rejected_stamps(entries, now_ms)
             if moves_contended and all((v.entity_id, v.limit_name) in zeroed for v in violations):
-                raise _contention_rejection(entries, now_ms, consume)
+                raise _contention_rejection(
+                    [e for e in entries if e.entity_id not in stray], now_ms, consume
+                )
             raise RateLimitExceeded(statuses)
         return SyncLease(
             repository=self._repository,
@@ -3759,6 +3786,8 @@ class SyncRateLimiter:
 
         for entry in entries:
             if entry._is_new or entry._seed:
+                continue
+            if read_off_another_generation(self._repository, entry):
                 continue
             key = (entry.entity_id, entry.resource, entry._shard_id)
             bypass, soft = plans.get(key, (None, {}))

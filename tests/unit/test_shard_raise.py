@@ -1100,12 +1100,18 @@ class TestTheRaiseGivesUp:
     async def test_a_raise_from_a_count_a_collapse_lowered_is_refused_and_learns(
         self, limiter, clock
     ) -> None:
-        """ADR-157: shard 0 stores 1, this process believes 4: nothing is raised."""
+        """ADR-157: shard 0 stores 1, this process believes 4: nothing is raised.
+
+        The count it believes is an earlier generation's, as a collapse leaves
+        it.
+        """
         repo = limiter._repository
         await repo.set_limits("e1", [RPM], resource=RESOURCE)
         await _spend_on(limiter, "e1", 0, rpm=1)
-        repo._learn_shard_count("e1", RESOURCE, 4, meta=(False, None))
+        current = int((await _item(repo, "e1", 0))[schema.BUCKET_FIELD_SGEN]["N"])
+        repo._adopt_bucket_generation("e1", RESOURCE, 4, current - 1)
         assert await repo.raise_shards("e1", RESOURCE, 4) == 1
+        assert repo._bucket_generations[(repo._namespace_id, "e1", RESOURCE)] == current
         assert (await _item(repo, "e1", 0))["shard_count"]["N"] == "1"
         assert await _item(repo, "e1", 1) is None
         assert schema.BUCKET_FIELD_RAISE not in (await _item(repo, "e1", 0) or {})

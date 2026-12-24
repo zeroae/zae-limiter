@@ -68,6 +68,31 @@ class SpeculativeFailureReason(Enum):
     UNDECIDED = "undecided"
 
 
+class QuotaPlanLostError(Exception):
+    """A quota shard could not be planned on the bucket as it stands (internal, ADR-157).
+
+    Raised by ``plan_quota_shard`` before anything is debited. Not exported:
+    the limiter turns it into a rejection that only under-admits.
+
+    ``contended`` False: the plan was asked at a count above the one shard 0
+    stores, read strongly consistently (a collapse the caller had not seen).
+    Shard 0 owns the count, so the plan is never made and shard 0 is never
+    raised (#877); the cache holds shard 0's answer and the acquire plans
+    again from it, as for a lost shard guard.
+
+    ``contended`` True: the bucket's generation kept changing while its
+    shards were being read (#880). The caller answers the contended 429.
+    """
+
+    def __init__(self, *, contended: bool = False) -> None:
+        super().__init__(
+            "quota plan lost: the bucket kept changing"
+            if contended
+            else "quota plan lost: shard 0 stores a lower count"
+        )
+        self.contended = contended
+
+
 @dataclass(frozen=True)
 class FillInstantWrite:
     """One dripping limit's fill instant on the slow path's rf-locked write (#818).
@@ -1168,10 +1193,11 @@ class RepositoryProtocol(Protocol):
             current_count: Expected current shard_count
 
         Returns:
-            The new shard_count; the winner's count if another client already
-            doubled; or the count already known (current_count, or a larger
-            one the backend learned since) when nothing was doubled: the cap,
-            a write that stayed contended, or a throttle, which is not raised
+            The new shard_count; the count shard 0 stores if another writer
+            changed it first (larger after another client's doubling, smaller
+            after a collapse); or the count already known (current_count, or
+            the one the backend learned since) when nothing was doubled: the
+            cap, a write that stayed contended, or a throttle, which is not raised
             (the caller is inside ``acquire()``, where it would read as an
             outage, #885). Any other failure is raised; ``acquire()`` logs it
             and decides the request on the shard it has, except an IAM
