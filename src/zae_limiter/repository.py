@@ -284,11 +284,13 @@ def _tracebacks(traceback: TracebackType | None) -> Iterator[TracebackType]:
 
 
 def _raised_through(aside: _Aside) -> set[int]:
-    """The frames one of the caller's errors was raised through since the call began.
+    """The frames one of the caller's errors was last raised through since the call began.
 
     By ``id()``. Every frame an error is raised in, passes or is caught in
     puts an entry in front of its traceback, so these are the frames of the
     entries that were not there then. None means nothing raised it since.
+    Only the last raise is sure to be there: a failed task starts its
+    error's traceback again for each waiter it hands the error to.
     """
     known = {id(entry) for entry in _tracebacks(aside.traceback)}
     frames: set[int] = set()
@@ -307,9 +309,17 @@ def _hung_by_python(link: BaseException, context: BaseException | None, outside:
     the one it was handling as it called in or, in a task the request
     started, the one being handled behind the event loop. For the request to
     have been handling it instead, it must have been raised again since the
-    request began, through a frame ``link`` came out of too: the frame that
-    caught it. An error another waiter of the same failed task raised
-    meanwhile went through that waiter's frames, none of them ``link``'s.
+    request began.
+
+    Raised again is not always the request's doing: another waiter of the
+    same failed task raises the error too, through its own frames and none
+    of ``link``'s. So the error the caller was handling as it called in, the
+    one such a waiter shares with it, is the request's only when it was
+    raised through a frame ``link`` came out of too: the frame that caught
+    it. Any other of the caller's errors raised again is read as the
+    request's, whatever the frames: a helper called from the handler raises
+    in frames of its own, and a failed task starts the traceback again for
+    each waiter, so asking for a shared frame there dropped real denials.
     """
     aside = None if context is None else outside.get(id(context))
     if aside is None:
@@ -317,8 +327,8 @@ def _hung_by_python(link: BaseException, context: BaseException | None, outside:
     since = _raised_through(aside)
     if not since:
         return True
-    if link.__traceback__ is None:
-        # Nothing says where `link` came from: read as the request's own.
+    if not aside.handled or link.__traceback__ is None:
+        # Raised again, and nothing says it was not the request's doing.
         return False
     return not any(id(entry.tb_frame) in since for entry in _tracebacks(link.__traceback__))
 
