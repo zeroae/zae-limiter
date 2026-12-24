@@ -11,6 +11,7 @@ import logging
 import random
 import re
 import secrets
+import sys
 import time
 import warnings
 from binascii import crc32
@@ -18,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from types import TracebackType
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import boto3
@@ -33,6 +35,7 @@ from . import (
     shard_lower,
     shard_raise,
     shard_return,
+    write_errors,
 )
 from .bucket import (
     balance_milli_at,
@@ -178,36 +181,140 @@ def _is_item_transaction_conflict(exc: Exception) -> bool:
     return bool(exc.response.get("Error", {}).get("Code") == "TransactionConflictException")
 
 
-_LOST_RACE_REASONS = frozenset({"ConditionalCheckFailed", "TransactionConflict"})
-_THROTTLE_REASONS = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
-_THROTTLE_CODES = frozenset(
-    {"ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded"}
-)
-
-
-def _cancellation_reasons(error: ClientError) -> set[str]:
-    """Why a ``TransactWriteItems`` was cancelled: its distinct reason codes.
-
-    DynamoDB gives one reason per item, with the code ``"None"`` for an item
-    that had no error; those are left out. Empty for any other error, and for
-    a cancellation that names no reason.
-    """
-    if error.response.get("Error", {}).get("Code") != "TransactionCanceledException":
-        return set()
-    codes = [reason.get("Code") for reason in error.response.get("CancellationReasons") or []]
-    return {code for code in codes if code and code != "None"}
-
-
 _ACCESS_DENIED = "AccessDeniedException"
 
 
-def _error_chain(error: BaseException, *, context: bool = True) -> Iterator[BaseException]:
+class _Aside(NamedTuple):
+    """One of the caller's errors, as it stood when the caller called in (#891)."""
+
+    error: BaseException
+    context: BaseException | None
+    handled: bool
+    traceback: TracebackType | None
+
+
+_Handled = dict[int, _Aside]
+
+
+class _SetAside:
+    """The errors one call into the limiter set aside, until that call ends (#891).
+
+    Holds the errors themselves, so nothing else can take their ``id()`` while
+    the call runs, and drops them when it ends: a context copied meanwhile (a
+    connection opened during the call keeps one for as long as it lives, a
+    task started in it runs on) keeps this object, never the caller's error,
+    its traceback and every local of its frames.
+    """
+
+    __slots__ = ("errors",)
+
+    def __init__(self, errors: _Handled) -> None:
+        self.errors: _Handled | None = errors
+
+
+_OUTSIDE: ContextVar[_SetAside | None] = ContextVar("zae_outside_errors", default=None)
+
+
+def _set_aside() -> _Handled | None:
+    """What the call in progress set aside, or ``None`` when no call is."""
+    current = _OUTSIDE.get()
+    return None if current is None else current.errors
+
+
+def _handled_outside(error: BaseException | None, outside: _Handled) -> bool:
+    """True when ``error`` is the one a caller was handling as it called in."""
+    aside = None if error is None else outside.get(id(error))
+    return aside is not None and aside.handled
+
+
+def _tracebacks(traceback: TracebackType | None) -> Iterator[TracebackType]:
+    """Each entry of a traceback, outermost frame first."""
+    while traceback is not None:
+        yield traceback
+        traceback = traceback.tb_next
+
+
+def _raised_through(aside: _Aside) -> set[int]:
+    """The frames one of the caller's errors was last raised through since the call began.
+
+    By ``id()``. Every frame an error is raised in, passes or is caught in
+    puts an entry in front of its traceback, so these are the frames of the
+    entries that were not there then. None means nothing raised it since.
+    Only the last raise is sure to be there: a failed task starts its
+    error's traceback again for each waiter it hands the error to.
+    """
+    known = {id(entry) for entry in _tracebacks(aside.traceback)}
+    frames: set[int] = set()
+    for entry in _tracebacks(aside.error.__traceback__):
+        if id(entry) in known:
+            break
+        frames.add(id(entry.tb_frame))
+    return frames
+
+
+def _hung_by_python(link: BaseException, context: BaseException | None, outside: _Handled) -> bool:
+    """True when ``context`` is on ``link`` only because the caller was handling it.
+
+    Python hangs whatever is being handled on every error raised meanwhile.
+    Inside a request that handles nothing, that is an error of the caller's:
+    the one it was handling as it called in or, in a task the request
+    started, the one being handled behind the event loop. For the request to
+    have been handling it instead, it must have been raised again since the
+    request began.
+
+    Raised again is not always the request's doing: another waiter of the
+    same failed task raises the error too, through its own frames and none
+    of ``link``'s. So the error the caller was handling as it called in, the
+    one such a waiter shares with it, is the request's only when it was
+    raised through a frame ``link`` came out of too: the frame that caught
+    it. Any other of the caller's errors raised again is read as the
+    request's, whatever the frames: a helper called from the handler raises
+    in frames of its own, and a failed task starts the traceback again for
+    each waiter, so asking for a shared frame there dropped real denials.
+    """
+    aside = None if context is None else outside.get(id(context))
+    if aside is None:
+        return False
+    since = _raised_through(aside)
+    if not since:
+        return True
+    if not aside.handled or link.__traceback__ is None:
+        return False
+    return not any(id(entry.tb_frame) in since for entry in _tracebacks(link.__traceback__))
+
+
+def _own_context(link: BaseException, outside: _Handled) -> BaseException | None:
+    """The error ``link`` was raised while handling, when the request was handling it.
+
+    Not one Python hung on it only because the caller was handling it
+    (`_hung_by_python`). Python puts that in place of a context the error
+    already had, too: an error of the caller's that the request raised again
+    is read with the context it came in with.
+    """
+    context = link.__context__
+    if not _hung_by_python(link, context, outside):
+        return context
+    aside = outside.get(id(link))
+    if aside is None or _handled_outside(aside.context, outside):
+        return None
+    return aside.context
+
+
+def _links(error: BaseException, outside: _Handled) -> Iterator[BaseException]:
     """``error`` and every error behind it, each once.
 
     Walks ``__cause__`` and ``__context__`` both: an error raised ``from``
     another while a third was being handled keeps that third in
-    ``__context__`` only. Each link once, so a cycle ends. With
-    ``context=False`` only what each error was raised ``from`` is followed.
+    ``__context__`` only. What an error was raised ``from`` is read before
+    its context, and each link once, so a cycle ends.
+
+    Of ``outside``, only a ``__context__`` Python hung there because the
+    caller was handling it is not followed (`_own_context`). Every other link
+    is the request's own: a ``__cause__``, since only a ``raise ... from``
+    sets one, and a context that is an error of the caller's the request
+    raised again and was handling. So a backend that raises the denial it
+    kept, or the error it built around that denial, is refused again, even
+    when the caller is handling the first refusal, which holds them both.
     """
     seen: set[int] = set()
     pending: list[BaseException] = [error]
@@ -217,19 +324,81 @@ def _error_chain(error: BaseException, *, context: bool = True) -> Iterator[Base
             continue
         seen.add(id(link))
         yield link
-        behind = (link.__cause__, link.__context__) if context else (link.__cause__,)
-        pending.extend(e for e in behind if e is not None)
+        context = _own_context(link, outside)
+        if context is not None:
+            pending.append(context)
+        if link.__cause__ is not None:
+            pending.append(link.__cause__)
 
 
-def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientError | None:
+def _handled_errors() -> _Handled:
+    """The error being handled right now and every error behind it, as they stand."""
+    handled = sys.exc_info()[1]
+    if handled is None:
+        return {}
+    return {
+        id(link): _Aside(link, link.__context__, link is handled, link.__traceback__)
+        for link in _links(handled, {})
+    }
+
+
+@contextmanager
+def _callers_errors_set_aside(outside: _Handled | None = None) -> Iterator[None]:
+    """Keep the caller's own errors out of what this block's errors are read as (#891).
+
+    Inside the block `_error_chain` does not follow an error raised in it to
+    the one Python hung on it: what the caller of ``acquire()`` was handling
+    when it called (`_handled_errors`, read before the limiter's first
+    ``try``). An error raised in the block still has it as its
+    ``__context__``; it is simply not this call's, unless the block raises
+    that very error, raises ``from`` it, or raised it again and was handling
+    it (`_links`).
+
+    With no argument, for an entry point that can also be called on its own
+    (``raise_shards``): what is being handled right now, unless a call further
+    out has already set its own aside, which then stands. A thread of a pool
+    starts with nothing set and nothing being handled, which is right: no
+    error raised there can pick up the caller's.
+
+    Never left set across a ``yield``: a generator's caller would run with it.
+    Ended with the block in every copy of its context too (`_SetAside`).
+    """
+    current = _set_aside()
+    if outside is None:
+        if current is not None:
+            yield
+            return
+        outside = _handled_errors()
+    kept = {key: aside for key, aside in (current or {}).items() if aside.handled}
+    aside = _SetAside({**(current or {}), **outside, **kept})
+    token = _OUTSIDE.set(aside)
+    try:
+        yield
+    finally:
+        _OUTSIDE.reset(token)
+        aside.errors = None
+
+
+def _error_chain(error: BaseException) -> Iterator[BaseException]:
+    """``error`` and every error behind it that is this call's own, each once.
+
+    `_links`, past the error the caller was handling when it called in
+    (`_callers_errors_set_aside`, #891). ``error`` itself is always read.
+    """
+    return _links(error, _set_aside() or {})
+
+
+def _access_denied_in(exc: BaseException) -> ClientError | None:
     """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
 
     The denial may arrive wrapped: a ``RateLimiterUnavailable`` raised from
     it, or an error raised while handling it. DynamoDB reports a denied
     single-item write and a denied item inside ``TransactWriteItems`` the same
-    way, as this code, never as ``TransactionCanceledException``.
+    way, as this code, never as ``TransactionCanceledException``. One the
+    caller was handling when it called in is not this call's, unless the call
+    raised it again (`_links`, #891).
     """
-    for link in _error_chain(exc, context=context):
+    for link in _error_chain(exc):
         if (
             isinstance(link, ClientError)
             and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
@@ -239,76 +408,62 @@ def _access_denied_in(exc: BaseException, *, context: bool = True) -> ClientErro
 
 
 def _overflow_in(error: BaseException) -> fill_instant.FillInstantOverflowError | None:
-    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824)."""
+    """The fill-instant overflow anywhere in ``error``'s cause chain, if any (#824).
+
+    Not one the caller was handling when it called in, unless the call raised
+    it again (`_links`, #891).
+    """
     for link in _error_chain(error):
         if isinstance(link, fill_instant.FillInstantOverflowError):
             return link
     return None
 
 
+def _refusal_in(error: BaseException) -> Exception | None:
+    """The error in ``error``'s chain that ``acquire()`` refuses under every mode, if any.
+
+    An IAM denial (#751) or a fill-instant overflow (#824): neither heals, so
+    neither is ever a lost race, a throttle or an outage, whatever error it
+    sits behind (#887, #891).
+
+    A caller that finds one raises it, not the error holding it: raised again
+    while another error is handled, an error that holds the refusal only as
+    its context has that context replaced, and the refusal is lost.
+    """
+    return _access_denied_in(error) or _overflow_in(error)
+
+
 def _first_refused(errors: Sequence[Exception]) -> Exception:
     """Of the errors several writes of one request raised, the one to raise.
 
-    An IAM denial or a fill-instant overflow first: ``acquire()`` refuses both
-    under every mode (#751, #824) but finds them only in the chain of the one
+    A refusal first (`_refusal_in`), and the refusal itself rather than the
+    error holding it: ``acquire()`` finds it only in the chain of the one
     error it catches. Raised behind another write's lost reply, a denial
     reached ``on_unavailable=ALLOW`` as an outage and was admitted (#870).
     """
     for error in errors:
-        if _access_denied_in(error) is not None or _overflow_in(error) is not None:
-            return error
+        refused = _refusal_in(error)
+        if refused is not None:
+            return refused
     return errors[0]
 
 
-def _is_lost_race(error: ClientError) -> bool:
-    """Whether a failed write lost to another writer, and to nothing else.
-
-    True for a conflict reported on the call, and for a cancellation whose
-    every reason is a lost condition or a conflict. A cancellation that gives
-    no reason is unexplained, so it is not one.
-    """
-    if _is_item_transaction_conflict(error):
-        return True
-    reasons = _cancellation_reasons(error)
-    return bool(reasons) and reasons <= _LOST_RACE_REASONS
-
-
-def _is_throttled(error: ClientError) -> bool:
-    """Whether a failed write was throttled, and failed for nothing worse.
-
-    True for a throttle reported on the call (an ``UpdateItem`` as much as a
-    ``TransactWriteItems``), and for a cancellation with a throttle among its
-    reasons whose other reasons, if any, are a lost race.
-    """
-    if error.response.get("Error", {}).get("Code") in _THROTTLE_CODES:
-        return True
-    reasons = _cancellation_reasons(error)
-    return bool(reasons & _THROTTLE_REASONS) and reasons <= _THROTTLE_REASONS | _LOST_RACE_REASONS
-
-
-def _marker_denial(error: Exception) -> ClientError | None:
-    """The IAM denial behind a failed marker write, if any (#751, #887).
-
-    DynamoDB's own reply, or one behind another error: a client wrapper's own
-    error is searched whole, a reply only through what it was raised ``from``.
-    A reply's implicit context can be an error the caller of ``acquire()``
-    was handling (#891), and a throttled marker write there is no denial.
-    So a reply of another code that holds a denial only as its implicit
-    context is classified by its own code: telling that denial from the
-    caller's needs to know where it was raised (#891).
-    """
-    return _access_denied_in(error, context=not isinstance(error, ClientError))
+_cancellation_reasons = write_errors.cancellation_reasons
+_is_lost_race = write_errors.is_lost_race
+_is_throttled = write_errors.is_throttled
+_was_resent = write_errors.was_resent
 
 
 def _marker_failure_rank(error: Exception) -> int:
     """Which failed marker write stands for all of a raise's: the lowest rank.
 
-    An IAM denial first (`_marker_denial`), since ``acquire()`` refuses one
-    under every mode. Then a write that got no reply, then an error reply
-    that is not a throttle. A throttle stands only when every failed marker
-    write was one.
+    An IAM denial or an overflow first, since ``acquire()`` refuses both
+    under every mode (`_refusal_in`): the error itself, or one anywhere behind
+    another error, a reply of another code included (#887, #891). Then a write
+    that got no reply, then an error reply that is not a throttle. A throttle
+    stands only when every failed marker write was one.
     """
-    if _marker_denial(error) is not None:
+    if _refusal_in(error) is not None:
         return 0
     if not isinstance(error, ClientError):
         return 1
@@ -347,16 +502,6 @@ def _resendable() -> Iterator[None]:
         yield
     finally:
         _RESENDABLE.reset(token)
-
-
-def _was_resent(error: ClientError) -> bool:
-    """Whether the SDK sent the request more than once before this answer (#731).
-
-    A stamp keeps the SDK's retries, so a failed condition on a request that
-    was re-sent may be failing on what an earlier send of the same request
-    wrote, not on another writer's change.
-    """
-    return int(error.response.get("ResponseMetadata", {}).get("RetryAttempts", 0)) > 0
 
 
 def _outcome_unknown(error: Exception) -> bool:
@@ -2449,10 +2594,13 @@ class SyncRepository:
                     principal=principal,
                     details={"records_deleted": deleted, "complete": not left},
                 )
-            except Exception:
+            except Exception as exc:
                 if not left:
                     raise
-                logger.warning("Could not audit an incomplete entity delete", exc_info=True)
+                logger.warning(
+                    "Could not audit an incomplete entity delete (%s)",
+                    write_errors.failure_codes(exc),
+                )
         if left:
             raise RateLimiterUnavailable(
                 f"Could not delete the entity: DynamoDB left {left} delete(s) unprocessed after {_BATCH_WRITE_MAX_RETRIES} retries ({deleted} of {len(seen)} item(s) deleted); call delete_entity again to finish",
@@ -5103,9 +5251,12 @@ class SyncRepository:
                 image.pin if image is not None else None,
                 counter=False,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "bypass refund failed for resource=%s shard=%d", resource, shard_id, exc_info=True
+                "bypass refund failed for resource=%s shard=%d (%s)",
+                resource,
+                shard_id,
+                write_errors.failure_codes(exc),
             )
             return
         for state in result.buckets:
@@ -5995,9 +6146,12 @@ class SyncRepository:
                 attempts=_SOFT_DEBIT_ATTEMPTS,
                 generation=None,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "soft debit failed for resource=%s shard=%d", resource, shard_id, exc_info=True
+                "soft debit failed for resource=%s shard=%d (%s)",
+                resource,
+                shard_id,
+                write_errors.failure_codes(exc),
             )
             return None
         if landed is None:
@@ -7216,7 +7370,7 @@ class SyncRepository:
         meta = None if cache_key in self._entity_cache else (False, None)
         generation: int | None = None
         stamp_generation: int | None = None
-        denied: ClientError | None = None
+        denied: Exception | None = None
         held = self._cached_bucket(entity_id, resource)
         if current_count >= schema.MAX_SHARD_COUNT:
             if (entity_id, resource) not in self._shard_cap_warned:
@@ -7231,86 +7385,96 @@ class SyncRepository:
             return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
         new_count = current_count * 2
         client = self._get_client()
-        try:
-            response = self._update_item_retrying_conflict(
-                client,
-                stamp=True,
-                TableName=self.table_name,
-                Key={
-                    "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
-                    "SK": {"S": schema.sk_state()},
-                },
-                UpdateExpression="SET shard_count = :new",
-                ConditionExpression="shard_count = :old AND attribute_not_exists(#dc) AND (attribute_not_exists(#rx) OR #rx < :fence)",
-                ExpressionAttributeNames={
-                    "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
-                    "#rx": schema.BUCKET_FIELD_RAISE,
-                },
-                ExpressionAttributeValues={
-                    ":old": {"N": str(current_count)},
-                    ":new": {"N": str(new_count)},
-                    ":fence": {"N": str(schema.COLLAPSE_FENCE)},
-                },
-                ReturnValues="ALL_NEW",
-                ReturnValuesOnConditionCheckFailure="ALL_OLD",
-            )
-            effective_count = new_count
-            stamp_generation = generation = _stamped_sgen(response.get("Attributes") or {})
-        except ClientError as e:
-            lost = e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
-            landed = None if lost else self._doubling_landed(entity_id, resource, new_count, e)
-            if lost:
-                winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
-                winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
-                effective_count = winner_count
-                if _was_resent(e) and winner_count == new_count:
-                    stamp_generation = _stamped_sgen(winner)
-                if "shard_count" in winner:
-                    generation = _stamped_sgen(winner)
-                    cached = self._cached_bucket(entity_id, resource)
-                    self._settle_bucket_generation(
-                        entity_id,
+        with _callers_errors_set_aside():
+            try:
+                response = self._update_item_retrying_conflict(
+                    client,
+                    stamp=True,
+                    TableName=self.table_name,
+                    Key={
+                        "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, 0)},
+                        "SK": {"S": schema.sk_state()},
+                    },
+                    UpdateExpression="SET shard_count = :new",
+                    ConditionExpression="shard_count = :old AND attribute_not_exists(#dc) AND (attribute_not_exists(#rx) OR #rx < :fence)",
+                    ExpressionAttributeNames={
+                        "#dc": schema.BUCKET_FIELD_DRAIN_COUNT,
+                        "#rx": schema.BUCKET_FIELD_RAISE,
+                    },
+                    ExpressionAttributeValues={
+                        ":old": {"N": str(current_count)},
+                        ":new": {"N": str(new_count)},
+                        ":fence": {"N": str(schema.COLLAPSE_FENCE)},
+                    },
+                    ReturnValues="ALL_NEW",
+                    ReturnValuesOnConditionCheckFailure="ALL_OLD",
+                )
+                effective_count = new_count
+                stamp_generation = generation = _stamped_sgen(response.get("Attributes") or {})
+            except ClientError as e:
+                refusal = _refusal_in(e)
+                code = e.response.get("Error", {}).get("Code")
+                lost = refusal is None and code == "ConditionalCheckFailedException"
+                landed = None if lost else self._doubling_landed(entity_id, resource, new_count, e)
+                if lost:
+                    winner = cast(dict[str, Any] | None, e.response.get("Item")) or {}
+                    winner_count = int(winner.get("shard_count", {}).get("N", str(current_count)))
+                    effective_count = winner_count
+                    if _was_resent(e) and winner_count == new_count:
+                        stamp_generation = _stamped_sgen(winner)
+                    if "shard_count" in winner:
+                        generation = _stamped_sgen(winner)
+                        cached = self._cached_bucket(entity_id, resource)
+                        self._settle_bucket_generation(
+                            entity_id,
+                            resource,
+                            cached if cached[0] is None else held,
+                            (winner_count, generation),
+                        )
+                elif landed is not None:
+                    effective_count = new_count
+                    stamp_generation = generation = landed
+                    denied = refusal
+                elif refusal is not None:
+                    raise refusal
+                elif _is_item_transaction_conflict(e):
+                    effective_count = current_count
+                elif _is_throttled(e):
+                    logger.warning(
+                        "shard doubling for resource=%s throttled; left at %d",
                         resource,
-                        cached if cached[0] is None else held,
-                        (winner_count, generation),
+                        current_count,
                     )
-            elif landed is not None:
+                    effective_count = current_count
+                else:
+                    raise
+            except Exception as e:
+                refusal = _refusal_in(e)
+                landed = self._doubling_landed(entity_id, resource, new_count, e)
+                if landed is None:
+                    if refusal is not None:
+                        raise refusal
+                    raise
                 effective_count = new_count
                 stamp_generation = generation = landed
-                denied = _marker_denial(e)
-            elif _is_item_transaction_conflict(e):
-                effective_count = current_count
-            elif _is_throttled(e):
-                logger.warning(
-                    "shard doubling for resource=%s throttled; left at %d", resource, current_count
-                )
-                effective_count = current_count
-            else:
-                raise
-        except Exception as e:
-            landed = self._doubling_landed(entity_id, resource, new_count, e)
-            if landed is None:
-                raise
-            effective_count = new_count
-            stamp_generation = generation = landed
-            denied = _marker_denial(e)
-        if stamp_generation is not None:
-            try:
-                self._propagate_shard_count(
-                    entity_id, resource, current_count, new_count, stamp_generation
-                )
-            except Exception as exc:
-                if _marker_denial(exc) is not None:
-                    self._learn_shard_count(
-                        entity_id, resource, effective_count, meta=meta, sgen=generation
+                denied = refusal
+            if stamp_generation is not None:
+                try:
+                    self._propagate_shard_count(
+                        entity_id, resource, current_count, new_count, stamp_generation
                     )
-                    raise
-                logger.warning(
-                    "shard_count propagation to %d for resource=%s incomplete (%s)",
-                    new_count,
-                    resource,
-                    type(exc).__name__,
-                )
+                except Exception as exc:
+                    if _refusal_in(exc) is not None:
+                        self._learn_shard_count(
+                            entity_id, resource, effective_count, meta=meta, sgen=generation
+                        )
+                        raise
+                    logger.warning(
+                        "shard_count propagation to %d for resource=%s incomplete (%s)",
+                        new_count,
+                        resource,
+                        write_errors.failure_codes(exc),
+                    )
         if generation is None and self._cached_bucket(entity_id, resource)[0] is not None:
             return self._cached_shard_count(entity_id, resource)
         count = self._learn_shard_count(
@@ -7336,8 +7500,9 @@ class SyncRepository:
         try:
             stamp = self._read_shard_0_stamp(entity_id, resource)
         except Exception as exc:
-            if _marker_denial(exc) is not None:
-                raise
+            refusal = _refusal_in(exc)
+            if refusal is not None:
+                raise refusal
             return None
         if stamp is None or stamp[0] != new_count:
             return None
@@ -7383,9 +7548,11 @@ class SyncRepository:
                 no reason. An IAM denial of a marker write on any shard is
                 the one raised, whatever the others failed with (#887): the
                 denial itself, also when it was behind a client wrapper's
-                own error or a reply raised ``from`` it. A reply of another
-                code holding a denial only as implicit context is classified
-                by its own code (#891).
+                own error or a reply of another code, a throttle, a failed
+                condition or a conflict included, on a marker write or the
+                transaction (#891). A denial the caller of this method was
+                handling when it called is not this raise's: an error that
+                only has it as implicit context is classified by what it is.
             Exception: A marker write got no reply at all (a connection
                 failure, not a ``ClientError``) and none was denied: raised
                 as it is once the markers the other shards took were
@@ -7394,125 +7561,140 @@ class SyncRepository:
                 out of the planner, propagates with the markers still set
                 (#889).
         """
-        cache_key = (self._namespace_id, entity_id)
-        meta = None if cache_key in self._entity_cache else (False, None)
-        if current_count >= schema.MAX_SHARD_COUNT:
-            if (entity_id, resource) not in self._shard_cap_warned:
-                self._shard_cap_warned.add((entity_id, resource))
-                logger.warning(
-                    "shard_count for resource=%s is at MAX_SHARD_COUNT=%d; refusing to raise further",
-                    resource,
-                    schema.MAX_SHARD_COUNT,
-                )
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
-        client = self._get_client()
-        now_ms = self._now_ms()
-        deadline_ms = now_ms + schema.RAISE_MARKER_MS
-        marker = shard_raise.marker_write(deadline_ms, now_ms)
+        with _callers_errors_set_aside():
+            cache_key = (self._namespace_id, entity_id)
+            meta = None if cache_key in self._entity_cache else (False, None)
+            if current_count >= schema.MAX_SHARD_COUNT:
+                if (entity_id, resource) not in self._shard_cap_warned:
+                    self._shard_cap_warned.add((entity_id, resource))
+                    logger.warning(
+                        "shard_count for resource=%s is at MAX_SHARD_COUNT=%d; refusing to raise further",
+                        resource,
+                        schema.MAX_SHARD_COUNT,
+                    )
+                return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            client = self._get_client()
+            now_ms = self._now_ms()
+            deadline_ms = now_ms + schema.RAISE_MARKER_MS
+            marker = shard_raise.marker_write(deadline_ms, now_ms)
 
-        def key(shard: int) -> dict[str, Any]:
-            return {
-                "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, shard)},
-                "SK": {"S": schema.sk_state()},
-            }
+            def key(shard: int) -> dict[str, Any]:
+                return {
+                    "PK": {"S": schema.pk_bucket(self._namespace_id, entity_id, resource, shard)},
+                    "SK": {"S": schema.sk_state()},
+                }
 
-        failed: list[Exception] = []
+            failed: list[Exception] = []
 
-        def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
-            """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
+            def stamp(shard: int) -> tuple[int, dict[str, Any] | None, int]:
+                """``(shard, image, count)``: count is -1 for a shard this raise could not mark."""
+                try:
+                    response = self._update_item_retrying_conflict(
+                        client,
+                        stamp=True,
+                        TableName=self.table_name,
+                        Key=key(shard),
+                        ReturnValues="ALL_NEW",
+                        ReturnValuesOnConditionCheckFailure="ALL_OLD",
+                        **marker,
+                    )
+                except ClientError as e:
+                    if _refusal_in(e) is not None:
+                        failed.append(e)
+                        return (shard, None, -1)
+                    if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                        held = cast(dict[str, Any] | None, e.response.get("Item"))
+                        if not held:
+                            return (shard, None, 0)
+                        ours = held.get(schema.BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
+                        if ours and _was_resent(e):
+                            return (shard, held, shard_raise.stored_count(held))
+                        return (shard, None, -1)
+                    if _is_item_transaction_conflict(e):
+                        return (shard, None, -1)
+                    failed.append(e)
+                    return (shard, None, -1)
+                except Exception as e:
+                    failed.append(e)
+                    return (shard, None, -1)
+                image = cast(dict[str, Any], response.get("Attributes") or {})
+                return (shard, image, shard_raise.stored_count(image))
+
+            def release(stamped: list[int]) -> None:
+                undo = shard_raise.release_write(deadline_ms)
+
+                def one(shard: int) -> None:
+                    try:
+                        self._update_stamp(
+                            client, TableName=self.table_name, Key=key(shard), **undo
+                        )
+                    except Exception:
+                        pass
+
+                self._run_in_executor(*[lambda shard=shard: one(shard) for shard in stamped])
+
+            results = self._run_in_executor(
+                *[lambda shard=shard: stamp(shard) for shard in range(current_count)]
+            )
+            images = {shard: image for shard, image, _count in results}
+            stamped = [shard for shard, image, _count in results if image is not None]
+            seen = max([count for _shard, _image, count in results] + [current_count])
+
+            def give_up(error: ClientError) -> int:
+                """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
+                release(stamped)
+                refusal = _refusal_in(error)
+                if refusal is not None:
+                    raise refusal
+                if _is_throttled(error):
+                    logger.warning(
+                        "shard raise for resource=%s throttled; left at %d", resource, seen
+                    )
+                elif _is_lost_race(error):
+                    logger.debug(
+                        "shard raise for resource=%s cancelled; left at %d", resource, seen
+                    )
+                else:
+                    raise error
+                return self._learn_shard_count(entity_id, resource, seen, meta=meta)
+
+            if failed:
+                standing = min(failed, key=_marker_failure_rank)
+                if isinstance(standing, ClientError):
+                    return give_up(standing)
+                release(stamped)
+                raise _refusal_in(standing) or standing
+            if any((count < 0 for _shard, _image, count in results)) or seen > current_count:
+                release(stamped)
+                return self._learn_shard_count(entity_id, resource, seen, meta=meta)
+            plan = shard_raise.plan_raise(
+                self.table_name,
+                self._namespace_id,
+                entity_id,
+                resource,
+                images,
+                current_count,
+                now_ms,
+                deadline_ms,
+            )
+            if plan is None:
+                release(stamped)
+                first = images.get(0)
+                if first is not None and shard_raise.stored_count(first) < current_count:
+                    return self.refresh_bucket_generation(entity_id, resource)
+                return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
+            refused: ClientError | None = None
             try:
-                response = self._update_item_retrying_conflict(
-                    client,
-                    stamp=True,
-                    TableName=self.table_name,
-                    Key=key(shard),
-                    ReturnValues="ALL_NEW",
-                    ReturnValuesOnConditionCheckFailure="ALL_OLD",
-                    **marker,
+                client.transact_write_items(
+                    TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
                 )
             except ClientError as e:
-                if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                    held = cast(dict[str, Any] | None, e.response.get("Item"))
-                    if not held:
-                        return (shard, None, 0)
-                    ours = held.get(schema.BUCKET_FIELD_RAISE, {}).get("N") == str(deadline_ms)
-                    if ours and _was_resent(e):
-                        return (shard, held, shard_raise.stored_count(held))
-                    return (shard, None, -1)
-                if _is_item_transaction_conflict(e):
-                    return (shard, None, -1)
-                failed.append(e)
-                return (shard, None, -1)
-            except Exception as e:
-                failed.append(e)
-                return (shard, None, -1)
-            image = cast(dict[str, Any], response.get("Attributes") or {})
-            return (shard, image, shard_raise.stored_count(image))
-
-        def release(stamped: list[int]) -> None:
-            undo = shard_raise.release_write(deadline_ms)
-
-            def one(shard: int) -> None:
-                try:
-                    self._update_stamp(client, TableName=self.table_name, Key=key(shard), **undo)
-                except Exception:
-                    pass
-
-            self._run_in_executor(*[lambda shard=shard: one(shard) for shard in stamped])
-
-        results = self._run_in_executor(
-            *[lambda shard=shard: stamp(shard) for shard in range(current_count)]
-        )
-        images = {shard: image for shard, image, _count in results}
-        stamped = [shard for shard, image, _count in results if image is not None]
-        seen = max([count for _shard, _image, count in results] + [current_count])
-
-        def give_up(error: ClientError) -> int:
-            """Remove this raise's markers, then keep the count or raise ``error`` (#860)."""
-            release(stamped)
-            if _is_throttled(error):
-                logger.warning("shard raise for resource=%s throttled; left at %d", resource, seen)
-            elif _is_lost_race(error):
-                logger.debug("shard raise for resource=%s cancelled; left at %d", resource, seen)
-            else:
-                raise error
-            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
-
-        if failed:
-            standing = min(failed, key=_marker_failure_rank)
-            standing = _marker_denial(standing) or standing
-            if isinstance(standing, ClientError):
-                return give_up(standing)
-            release(stamped)
-            raise standing
-        if any((count < 0 for _shard, _image, count in results)) or seen > current_count:
-            release(stamped)
-            return self._learn_shard_count(entity_id, resource, seen, meta=meta)
-        plan = shard_raise.plan_raise(
-            self.table_name,
-            self._namespace_id,
-            entity_id,
-            resource,
-            images,
-            current_count,
-            now_ms,
-            deadline_ms,
-        )
-        if plan is None:
-            release(stamped)
-            first = images.get(0)
-            if first is not None and shard_raise.stored_count(first) < current_count:
-                return self.refresh_bucket_generation(entity_id, resource)
-            return self._learn_shard_count(entity_id, resource, current_count, meta=meta)
-        try:
-            client.transact_write_items(
-                TransactItems=plan.transact_items, ClientRequestToken=secrets.token_hex(16)
-            )
-        except ClientError as e:
-            return give_up(e)
-        for shard in range(current_count):
-            self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
-        return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
+                refused = e
+            if refused is not None:
+                return give_up(refused)
+            for shard in range(current_count):
+                self._fill_images.forget((self._namespace_id, entity_id, resource, shard))
+            return self._learn_shard_count(entity_id, resource, plan.new_count, meta=meta)
 
     def _propagate_shard_count(
         self, entity_id: str, resource: str, old_count: int, new_count: int, generation: int
@@ -7573,6 +7755,8 @@ class SyncRepository:
                 )
                 return 1
             except ClientError as e:
+                if _refusal_in(e) is not None:
+                    return e
                 code = e.response.get("Error", {}).get("Code")
                 if code == "ConditionalCheckFailedException":
                     return 0
@@ -7586,7 +7770,7 @@ class SyncRepository:
         results = self._run_in_executor(*[lambda n=n: stamp(n) for n in range(1, old_count)])
         failures = [result for result in results if isinstance(result, Exception)]
         if failures:
-            raise next((f for f in failures if _marker_denial(f) is not None), failures[0])
+            raise _first_refused(failures)
         return sum(result for result in results if isinstance(result, int))
 
     def _propagate_window_start(
@@ -7740,10 +7924,10 @@ class SyncRepository:
                 )
                 if code != "ConditionalCheckFailedException":
                     logger.warning(
-                        "duration-window fan-out write failed for resource=%s shard=%d",
+                        "duration-window fan-out write failed for resource=%s shard=%d (%s)",
                         resource,
                         target_shard,
-                        exc_info=True,
+                        write_errors.failure_codes(e),
                     )
                 return 0
 
@@ -13638,14 +13822,14 @@ class SyncRepository:
     def _resolve_parallel_mode(mode: str) -> Any:
         if mode == "auto":
             try:
-                from gevent import joinall, monkey, spawn
+                from gevent import monkey, spawn
+
+                from ._parallel import greenlet_results
 
                 if monkey.is_module_patched("socket"):
 
                     def _executor(funcs: Any) -> Any:
-                        greenlets = [spawn(fn) for fn in funcs]
-                        joinall(greenlets, raise_error=True)
-                        return tuple(g.value for g in greenlets)
+                        return greenlet_results([spawn(fn) for fn in funcs])
 
                     return _executor
             except ImportError:
@@ -13656,7 +13840,9 @@ class SyncRepository:
                 return lambda funcs: tuple(fn() for fn in funcs)
             return None
         elif mode == "gevent":
-            from gevent import joinall, monkey, spawn
+            from gevent import monkey, spawn
+
+            from ._parallel import greenlet_results
 
             if not monkey.is_module_patched("socket"):
                 import warnings
@@ -13667,9 +13853,7 @@ class SyncRepository:
                 )
 
             def _executor(funcs: Any) -> Any:
-                greenlets = [spawn(fn) for fn in funcs]
-                joinall(greenlets, raise_error=True)
-                return tuple(g.value for g in greenlets)
+                return greenlet_results([spawn(fn) for fn in funcs])
 
             return _executor
         elif mode == "threadpool":
@@ -13698,8 +13882,9 @@ class SyncRepository:
             from concurrent.futures import ThreadPoolExecutor
 
             self._thread_pool = ThreadPoolExecutor(max_workers=2)
-        futures = [self._thread_pool.submit(fn) for fn in funcs]
-        return tuple(f.result() for f in futures)
+        from ._parallel import pooled_results
+
+        return pooled_results([self._thread_pool.submit(fn) for fn in funcs])
 
     def _cleanup_thread_pool(self) -> None:
         pool = getattr(self, "_thread_pool", None)

@@ -88,6 +88,11 @@ entity's bucket: no bucket ever exists, so `ALLOW` would admit every request fro
 no limit at all, and nothing would report it. DynamoDB reports a denied write the same way
 whether it is a single `UpdateItem` or one item inside a `TransactWriteItems`.
 
+Only a denial raised inside `acquire()` (or `lease.consume()`) counts. Calling `acquire()` from
+an `except` block that is handling a permission error of your own, such as a denied S3 call, does
+not turn a later DynamoDB outage into `PermissionDenied`: under `ALLOW` that request proceeds
+unlimited, as for any outage.
+
 `PermissionDenied` is a subclass of `RateLimiterUnavailable`, so a handler written for `BLOCK`
 already catches it. Its message carries AWS's own text, which names the missing action, and a
 link to the [policies `acquire()` needs](../infra/deployment.md#application-iam-policies).

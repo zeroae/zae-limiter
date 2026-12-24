@@ -2399,24 +2399,6 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
                 pass
 
-    async def test_a_throttled_reply_is_no_denial_for_its_implicit_context(
-        self, two_shards, monkeypatch, caplog
-    ) -> None:
-        """A reply's ``__context__`` can be an error its caller was handling (#891).
-
-        Read as the write's own denial, a throttled marker write there would
-        refuse a request the bucket can still decide.
-        """
-        repo = two_shards
-        throttle = _call_error("ThrottlingException", "UpdateItem")
-        throttle.__context__ = _denied("GetItem")  # the caller's, not this write's
-        await _fail_the_marker_write(repo, monkeypatch, 1, throttle)
-
-        with caplog.at_level("WARNING", logger="zae_limiter.repository"):
-            assert await repo.raise_shards("e1", RESOURCE, 2) == 2
-        _assert_one_throttle_warning(caplog)
-        await _assert_left_at_two_shards(repo)
-
     async def test_a_marker_write_with_no_reply_removes_the_markers_taken(
         self, two_shards, monkeypatch
     ) -> None:
@@ -2459,6 +2441,441 @@ class TestAFailedRaiseNeverHidesWhatAcquireAlwaysRefuses:
             async with limiter.acquire("e1", RESOURCE, consume={"rpm": 40}, on_unavailable=mode):
                 pass
         assert len(removals) == 1  # shard 0's marker, which lapses at its deadline
+
+
+def _unrelated_denial():
+    """A denial of a call that has nothing to do with the limiter."""
+    from botocore.exceptions import ClientError
+
+    return ClientError(
+        {
+            "Error": {
+                "Code": "AccessDeniedException",
+                "Message": "not authorized to perform: s3:GetObject",
+            }
+        },
+        "GetObject",
+    )
+
+
+class TestOnlyARaisesOwnErrorsDecideIt:
+    """What the caller was handling when it called is not the raise's error (#891).
+
+    Python hangs whatever is being handled on every error raised meanwhile, as
+    its ``__context__``. A raise called from an ``except`` block handling an
+    unrelated ``AccessDeniedException`` read each of its own failures as that
+    denial, so ``acquire()`` refused a request a failed raise never decides
+    (#868). Telling the caller's error from the raise's also closes what the
+    narrower rule before it left open: a reply of another code that holds a
+    denial of its own is a denial, on a marker write and on the transaction.
+    """
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("step", ["marker", "transaction"])
+    async def test_a_failed_raise_inside_an_except_block_is_left_to_the_slow_path(
+        self, limiter, clock, monkeypatch, caplog, mode, step
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        if step == "marker":
+            broken = _call_error("InternalServerError", "UpdateItem")
+            refused = await _fail_the_marker_write(repo, monkeypatch, 0, broken)
+            names = ("InternalServerError",)
+        else:
+            refused = await _fail_the_transaction(
+                repo, monkeypatch, _cancelled("ValidationError", "None", "None")
+            )
+            names = ("TransactionCanceledException", "ValidationError")
+
+        try:
+            raise _unrelated_denial()
+        except Exception:
+            async with limiter.acquire(
+                "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
+            ) as lease:
+                assert not lease.degraded
+
+        assert len(refused) == 1
+        _assert_failures_logged(caplog, *names)
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [599_000]
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_throttled_raise_inside_an_except_block_keeps_the_count(
+        self, limiter, clock, monkeypatch, caplog, mode
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        throttle = _cancelled("ThrottlingError", "None", "None")
+        refused = await _fail_the_transaction(repo, monkeypatch, throttle)
+
+        try:
+            raise _unrelated_denial()
+        except Exception as handled:
+            with caplog.at_level("WARNING", logger="zae_limiter.repository"):
+                async with limiter.acquire(
+                    "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
+                ) as lease:
+                    assert not lease.degraded
+            assert throttle.__context__ is handled  # it did pick the caller's error up
+
+        assert len(refused) == 1
+        _assert_one_throttle_warning(caplog)
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [599_000]
+
+    @pytest.mark.parametrize("failure", ["a throttled reply", "no reply"])
+    async def test_the_callers_denial_behind_a_marker_write_is_not_the_raises(
+        self, two_shards, monkeypatch, caplog, failure
+    ) -> None:
+        """A marker write on the caller's stack (sync, serial) fails with it as context."""
+        from botocore.exceptions import EndpointConnectionError
+
+        repo = two_shards
+        error: Exception = _call_error("ThrottlingException", "UpdateItem")
+        if failure == "no reply":
+            error = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+        await _fail_the_marker_write(repo, monkeypatch, 1, error)
+
+        try:
+            raise _unrelated_denial()
+        except Exception as handled:
+            error.__context__ = handled  # as raised while the caller handles it
+            if failure == "no reply":
+                with pytest.raises(EndpointConnectionError):  # itself, not the caller's denial
+                    await repo.raise_shards("e1", RESOURCE, 2)
+            else:
+                with caplog.at_level("WARNING", logger="zae_limiter.repository"):
+                    assert await repo.raise_shards("e1", RESOURCE, 2) == 2
+                _assert_one_throttle_warning(caplog)
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize(
+        "reply", ["ThrottlingException", "ConditionalCheckFailedException", "InternalServerError"]
+    )
+    @pytest.mark.parametrize("link", ["__cause__", "__context__"])
+    async def test_a_marker_reply_holding_a_denial_of_its_own_is_a_denial(
+        self, two_shards, monkeypatch, reply, link
+    ) -> None:
+        """Whatever the reply's code, and also when the caller handles an error of its own."""
+        from botocore.exceptions import ClientError
+
+        repo = two_shards
+        error = _call_error(reply, "UpdateItem")
+        denial = _denied("UpdateItem")
+        setattr(error, link, denial)
+        await _fail_the_marker_write(repo, monkeypatch, 1, error)
+
+        try:
+            raise _unrelated_denial()
+        except Exception:
+            with pytest.raises(ClientError) as raised:
+                await repo.raise_shards("e1", RESOURCE, 2)
+        assert raised.value is denial
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            _call_error("ThrottlingException"),
+            _cancelled("ThrottlingError", "None", "None"),
+            _cancelled("ConditionalCheckFailed", "None", "None"),
+            _call_error("TransactionConflictException"),
+        ],
+        ids=["a throttle", "a throttled item", "a lost condition", "a conflict"],
+    )
+    @pytest.mark.parametrize("link", ["__cause__", "__context__"])
+    async def test_a_transaction_reply_holding_a_denial_of_its_own_is_a_denial(
+        self, two_shards, monkeypatch, reply, link
+    ) -> None:
+        """Read as a throttle or a lost race, the denial was a kept count (#891)."""
+        from botocore.exceptions import ClientError
+
+        repo = two_shards
+        denial = _denied()
+        setattr(reply, link, denial)
+        try:
+            await _fail_the_transaction(repo, monkeypatch, reply)
+
+            with pytest.raises(ClientError) as raised:
+                await repo.raise_shards("e1", RESOURCE, 2)
+            assert raised.value is denial
+            await _assert_left_at_two_shards(repo)
+        finally:
+            setattr(reply, link, None)  # the parameter is shared between cases
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    async def test_a_throttled_transaction_raised_from_a_denial_is_never_admitted(
+        self, limiter, clock, monkeypatch, mode
+    ) -> None:
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        throttle = _call_error("ThrottlingException")
+        throttle.__cause__ = _denied()
+        await _fail_the_transaction(repo, monkeypatch, throttle)
+
+        with pytest.raises(PermissionDenied, match="dynamodb:ConditionCheckItem"):
+            try:
+                raise _unrelated_denial()
+            except Exception:
+                async with limiter.acquire(
+                    "e1", RESOURCE, consume={"rpm": 400}, on_unavailable=mode
+                ):
+                    pass
+
+        assert await _balances(repo, "e1", "rpm", 1, clock.now) == [999_000]
+
+    @pytest.mark.parametrize("mode", [OnUnavailable.ALLOW, OnUnavailable.BLOCK])
+    @pytest.mark.parametrize("reply", ["ThrottlingException", "ConditionalCheckFailedException"])
+    @pytest.mark.parametrize("link", ["__cause__", "__context__"])
+    async def test_a_doubling_reply_holding_a_denial_is_never_admitted(
+        self, limiter, clock, monkeypatch, mode, reply, link
+    ) -> None:
+        """``bump_shard_count`` read a throttle or a lost race off the reply's own code."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpd=1)
+        await _drain_wcu(repo, "e1", clock.now)
+        error = _call_error(reply, "UpdateItem")
+        setattr(error, link, _denied("UpdateItem"))
+        client = await repo._get_client()
+        real = client.update_item
+
+        async def fail(**kwargs):
+            if kwargs.get("UpdateExpression") != "SET shard_count = :new":
+                return await real(**kwargs)
+            raise error
+
+        monkeypatch.setattr(client, "update_item", fail)
+
+        with pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+            async with limiter.acquire("e1", RESOURCE, consume={"rpd": 400}, on_unavailable=mode):
+                pass
+
+        item = await _item(repo, "e1", 0)
+        assert item[bucket_attr("rpd", schema.BUCKET_FIELD_TK)] == {"N": "499000"}
+
+    @pytest.mark.parametrize("reply", ["ThrottlingException", "ConditionalCheckFailedException"])
+    async def test_a_doubling_called_on_its_own_sets_its_callers_error_aside(
+        self, limiter, clock, monkeypatch, reply
+    ) -> None:
+        """A backend or a tool may call ``bump_shard_count`` outside ``acquire()``."""
+        repo = limiter._repository
+        await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpd=1)
+        client = await repo._get_client()
+        real = client.update_item
+
+        async def fail(**kwargs):
+            if kwargs.get("UpdateExpression") != "SET shard_count = :new":
+                return await real(**kwargs)
+            raise _call_error(reply, "UpdateItem")
+
+        monkeypatch.setattr(client, "update_item", fail)
+
+        try:
+            raise _unrelated_denial()
+        except Exception:
+            assert await repo.bump_shard_count("e1", RESOURCE, 1) == 1
+
+    async def test_a_doubling_raises_the_denial_itself(self, limiter, clock, monkeypatch) -> None:
+        """Not the reply holding it, which loses a context when it is raised again."""
+        from botocore.exceptions import ClientError
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [QUOTA], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpd=1)
+        denial = _denied("UpdateItem")
+        client = await repo._get_client()
+        real = client.update_item
+
+        async def fail(**kwargs):
+            if kwargs.get("UpdateExpression") != "SET shard_count = :new":
+                return await real(**kwargs)
+            try:
+                raise denial
+            except ClientError:
+                raise _call_error("ThrottlingException", "UpdateItem")  # no `from`
+
+        monkeypatch.setattr(client, "update_item", fail)
+
+        with pytest.raises(ClientError) as failure:
+            await repo.bump_shard_count("e1", RESOURCE, 1)
+        assert failure.value is denial
+
+    @pytest.mark.parametrize("step", ["marker", "transaction"])
+    async def test_a_reply_holding_an_overflow_is_an_overflow(
+        self, two_shards, monkeypatch, step
+    ) -> None:
+        """``acquire()`` refuses an overflow as it refuses a denial (#824): never a throttle."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        repo = two_shards
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        if step == "marker":
+            error = _call_error("ThrottlingException", "UpdateItem")
+            error.__context__ = overflow
+            await _fail_the_marker_write(repo, monkeypatch, 1, error)
+        else:
+            error = _call_error("ThrottlingException", "TransactWriteItems")
+            error.__context__ = overflow
+            await _fail_the_transaction(repo, monkeypatch, error)
+
+        with pytest.raises(FillInstantOverflowError) as failure:
+            await repo.raise_shards("e1", RESOURCE, 2)
+        assert failure.value is overflow
+        await _assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize("gathered", [False, True])
+    def test_what_the_loop_itself_runs_inside_is_not_the_requests(self, gathered) -> None:
+        """An event loop started in an ``except`` block hands that error to every task.
+
+        A write the request gathers runs in a task of its own, where what is
+        being handled is the error behind the loop, not the one the caller of
+        ``acquire()`` is handling. Neither was raised since the request began.
+        """
+        from zae_limiter.repository import (
+            _access_denied_in,
+            _callers_errors_set_aside,
+            _handled_errors,
+        )
+
+        async def write() -> None:
+            raise _call_error("ThrottlingException", "UpdateItem")
+
+        async def request() -> Exception | None:
+            with _callers_errors_set_aside(_handled_errors()):
+                try:
+                    if gathered:
+                        await asyncio.gather(write())
+                    else:
+                        await write()
+                except Exception as failed:
+                    return _access_denied_in(failed)
+            return None
+
+        async def caller() -> Exception | None:
+            try:
+                raise KeyError("the caller's own")
+            except KeyError:
+                return await request()
+
+        try:
+            raise _call_error("AccessDeniedException", "GetObject")
+        except Exception:
+            assert asyncio.run(caller()) is None
+
+
+class TestTheSyncTwinSetsTheCallersErrorsAside:
+    """In serial mode a marker write runs on the caller's own stack (#891).
+
+    That is where a write's error really does pick up what the caller is
+    handling: an async marker write runs in a task of its own, and a pooled
+    one on another thread, and neither sees it.
+    """
+
+    @pytest.fixture
+    def serial(self, sync_limiter):
+        """The serial-mode ``SyncRepository``, ``e1`` at two shards."""
+        repo = sync_limiter._repository
+        assert repo._parallel_mode == "serial"
+        repo._now_ms = lambda: T0
+        repo.set_limits("e1", [RPM], resource=RESOURCE)
+        with pinned_shard(0), sync_limiter.acquire("e1", RESOURCE, consume={"rpm": 1}):
+            pass
+        assert repo.raise_shards("e1", RESOURCE, 1) == 2
+        return repo
+
+    @staticmethod
+    def _fail_shard_ones_marker(repo, monkeypatch, make_error) -> list[Exception]:
+        """Shard 1's marker write raises a new error, kept in the list returned."""
+        client = repo._get_client()
+        real = client.update_item
+        marker = shard_raise.marker_write(0, 0)["UpdateExpression"]
+        raised: list[Exception] = []
+
+        def fail(**kwargs):
+            if kwargs["Key"] == _key(repo, "e1", 1) and kwargs.get("UpdateExpression") == marker:
+                raised.append(make_error())
+                raise raised[-1]
+            return real(**kwargs)
+
+        monkeypatch.setattr(client, "update_item", fail)
+        return raised
+
+    def _assert_left_at_two_shards(self, repo) -> None:
+        for shard in range(2):
+            item = repo._read_bucket_item("e1", RESOURCE, shard)
+            assert item is not None and schema.BUCKET_FIELD_RAISE not in item
+            assert item["shard_count"] == {"N": "2"}
+
+    def test_a_throttled_marker_write_keeps_the_count(self, serial, monkeypatch, caplog) -> None:
+        repo = serial
+        raised = self._fail_shard_ones_marker(
+            repo, monkeypatch, lambda: _call_error("ThrottlingException", "UpdateItem")
+        )
+
+        try:
+            raise _unrelated_denial()
+        except Exception as handled:
+            with caplog.at_level("WARNING", logger="zae_limiter.sync_repository"):
+                assert repo.raise_shards("e1", RESOURCE, 2) == 2
+            assert raised[0].__context__ is handled  # raised on the caller's stack
+
+        _assert_one_throttle_warning(caplog)
+        self._assert_left_at_two_shards(repo)
+
+    def test_a_marker_write_with_no_reply_raises_its_own_error(self, serial, monkeypatch) -> None:
+        """Not the caller's denial, which its error holds as context."""
+        repo = serial
+        raised = self._fail_shard_ones_marker(
+            repo, monkeypatch, lambda: RuntimeError("an instrumented client's own error")
+        )
+
+        try:
+            raise _unrelated_denial()
+        except Exception as handled:
+            with pytest.raises(RuntimeError, match="instrumented client") as failure:
+                repo.raise_shards("e1", RESOURCE, 2)
+            assert failure.value is raised[0]
+            assert raised[0].__context__ is handled
+
+        self._assert_left_at_two_shards(repo)
+
+    @pytest.mark.parametrize("reply", ["ThrottlingException", "InternalServerError"])
+    def test_a_reply_raised_while_handling_a_denial_of_the_write_is_a_denial(
+        self, serial, monkeypatch, reply
+    ) -> None:
+        """A client wrapper that turns a denial into another reply, without ``from``."""
+        from botocore.exceptions import ClientError
+
+        repo = serial
+        client = repo._get_client()
+        real = client.update_item
+        marker = shard_raise.marker_write(0, 0)["UpdateExpression"]
+        denial = _denied("UpdateItem")
+
+        def fail(**kwargs):
+            if kwargs["Key"] == _key(repo, "e1", 1) and kwargs.get("UpdateExpression") == marker:
+                try:
+                    raise denial
+                except ClientError:
+                    raise _call_error(reply, "UpdateItem")  # no `from`
+            return real(**kwargs)
+
+        monkeypatch.setattr(client, "update_item", fail)
+
+        try:
+            raise _unrelated_denial()
+        except Exception:
+            with pytest.raises(ClientError) as failure:
+                repo.raise_shards("e1", RESOURCE, 2)
+        assert failure.value is denial
+        self._assert_left_at_two_shards(repo)
 
 
 class TestADoublingThatFailsForGoodStillLimits:
@@ -2893,6 +3310,360 @@ class TestTheAggregatorRaise:
         args = (repo.table_name, repo._namespace_id, "e1", RESOURCE)
         assert raise_bucket_shards(client, *args, 1, clock.now) == 1
         client.transact_write_items.assert_not_called()
+
+
+def _aggregator_logs(capsys) -> list[dict[str, Any]]:
+    """Every record the aggregator's structured logger printed since the last read."""
+    import json
+
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
+
+
+def _names_the_entity(record: dict[str, Any], entity_id: str = "e1") -> bool:
+    """Whether a log record carries the entity id anywhere: it is routinely an API key."""
+    import json
+
+    return entity_id in json.dumps(record)
+
+
+class TestTheAggregatorRaiseSaysWhyItFailed:
+    """A raise that can never succeed was logged like a lost race, at debug (#866).
+
+    The aggregator's half of #860: a lost race is nothing to report, a throttle
+    clears, and anything else fails the same way on every batch. None of them
+    fails the batch, each removes its markers, and none logs the entity id.
+    """
+
+    @staticmethod
+    def _wrapping(real, *, transaction=None, marker=None):
+        """A wire-format client whose raise transaction or marker write fails."""
+        from unittest.mock import MagicMock
+
+        client = MagicMock(wraps=real)
+        if transaction is not None:
+            client.transact_write_items.side_effect = transaction
+        if marker is not None:
+            mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+
+            def update_item(**kwargs):
+                if kwargs.get("UpdateExpression") == mark:
+                    raise marker
+                return real.update_item(**kwargs)
+
+            client.update_item.side_effect = update_item
+        return client
+
+    async def _raise(self, limiter, clock, capsys, **faults) -> list[dict[str, Any]]:
+        """One failed raise of ``e1``; its log records, once the count and markers are checked."""
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        client = self._wrapping(TestTheAggregatorRaise._client(), **faults)
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 1, clock.now
+        )
+        assert raised == 1  # the count is left, and nothing is raised out of the batch
+        assert schema.BUCKET_FIELD_RAISE not in (await _item(repo, "e1", 0) or {})
+        records = _aggregator_logs(capsys)
+        assert not any(_names_the_entity(record) for record in records)
+        assert not any("exception" in record for record in records)  # no traceback either
+        return records
+
+    @pytest.mark.parametrize(
+        "lost",
+        [("ConditionalCheckFailed",), ("None", "TransactionConflict", "ConditionalCheckFailed")],
+    )
+    async def test_a_lost_race_is_still_a_debug_line(self, limiter, clock, capsys, lost) -> None:
+        records = await self._raise(limiter, clock, capsys, transaction=_cancelled(*lost))
+        assert [record["level"] for record in records] == ["DEBUG"]
+
+    @pytest.mark.parametrize(
+        "throttle",
+        [
+            _cancelled("None", "ThrottlingError"),
+            _cancelled("ProvisionedThroughputExceeded", "ConditionalCheckFailed"),
+            _call_error("ThrottlingException"),
+            _call_error("ProvisionedThroughputExceededException"),
+            _call_error("RequestLimitExceeded"),
+        ],
+    )
+    async def test_a_throttled_raise_is_a_warning(self, limiter, clock, capsys, throttle) -> None:
+        records = await self._raise(limiter, clock, capsys, transaction=throttle)
+        assert [record["level"] for record in records] == ["WARNING"]
+        assert records[0]["resource"] == RESOURCE
+
+    @pytest.mark.parametrize(
+        ("failure", "names"),
+        [
+            (_cancelled("None", "ValidationError"), "ValidationError"),
+            (_cancelled("ItemCollectionSizeLimitExceeded"), "ItemCollectionSizeLimitExceeded"),
+            (_cancelled("ThrottlingError", "ValidationError"), "ValidationError"),
+            (_cancelled(), "TransactionCanceledException"),  # it gives no reason
+            (_denied(), "AccessDeniedException"),
+            (_call_error("InternalServerError"), "InternalServerError"),
+        ],
+    )
+    async def test_any_other_failure_is_an_error(
+        self, limiter, clock, capsys, failure, names
+    ) -> None:
+        records = await self._raise(limiter, clock, capsys, transaction=failure)
+        assert [record["level"] for record in records] == ["ERROR"]
+        assert records[0]["resource"] == RESOURCE
+        assert names in records[0]["error"]
+
+    async def test_an_error_names_no_item_dynamodb_quoted(self, limiter, clock, capsys) -> None:
+        """DynamoDB's own text can quote the item, whose key holds the entity id."""
+        from botocore.exceptions import ClientError
+
+        quoting = ClientError(
+            {
+                "Error": {
+                    "Code": "TransactionCanceledException",
+                    "Message": "Transaction cancelled for ns/BUCKET#e1#gpt-4#0 [ValidationError]",
+                },
+                "CancellationReasons": [
+                    {"Code": "ValidationError", "Message": "item e1 is too large"}
+                ],
+            },
+            "TransactWriteItems",
+        )
+        records = await self._raise(limiter, clock, capsys, transaction=quoting)
+        assert records[0]["error"] == "ClientError TransactionCanceledException [ValidationError]"
+
+    async def test_a_transaction_that_gets_no_reply_is_an_error(
+        self, limiter, clock, capsys
+    ) -> None:
+        """A connection failure is no ``ClientError``: it left the markers set and raised."""
+        from botocore.exceptions import EndpointConnectionError
+
+        down = EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+        records = await self._raise(limiter, clock, capsys, transaction=down)
+        assert [record["level"] for record in records] == ["ERROR"]
+        assert records[0]["error"] == "EndpointConnectionError"
+
+    async def test_a_plan_that_cannot_be_computed_is_an_error(
+        self, limiter, clock, capsys, monkeypatch
+    ) -> None:
+        def overflow(*args, **kwargs):
+            raise fi.FillInstantOverflowError("fill instant of e1 is outside the range")
+
+        monkeypatch.setattr(shard_raise, "plan_raise", overflow)
+        records = await self._raise(limiter, clock, capsys)
+        assert [record["level"] for record in records] == ["ERROR"]
+        assert records[0]["error"] == "FillInstantOverflowError"
+
+    @pytest.mark.parametrize(
+        ("failure", "level"),
+        [
+            (_call_error("TransactionConflictException", "UpdateItem"), "DEBUG"),
+            (_call_error("ThrottlingException", "UpdateItem"), "WARNING"),
+            (_denied("UpdateItem"), "ERROR"),
+            (_call_error("ValidationException", "UpdateItem"), "ERROR"),
+        ],
+    )
+    async def test_a_failed_marker_write_is_classified_the_same_way(
+        self, limiter, clock, capsys, failure, level
+    ) -> None:
+        """A marker write that failed for good logged nothing at all."""
+        records = await self._raise(limiter, clock, capsys, marker=failure)
+        assert [record["level"] for record in records] == [level]
+
+    async def test_a_marker_write_that_gets_no_reply_removes_the_markers_taken(
+        self, two_shards, clock, capsys
+    ) -> None:
+        """Raised from the loop it left shard 0 marked until its deadline."""
+        from botocore.exceptions import EndpointConnectionError
+
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = two_shards
+        real = TestTheAggregatorRaise._client()
+        mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+        down = EndpointConnectionError(endpoint_url="https://dynamodb.us-east-1.amazonaws.com")
+
+        def update_item(**kwargs):
+            if kwargs.get("UpdateExpression") == mark and kwargs["Key"]["PK"]["S"].endswith("#1"):
+                raise down
+            return real.update_item(**kwargs)
+
+        from unittest.mock import MagicMock
+
+        client = MagicMock(wraps=real)
+        client.update_item.side_effect = update_item
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 2, clock.now
+        )
+        assert raised == 2
+        await _assert_left_at_two_shards(repo)
+        records = _aggregator_logs(capsys)
+        assert [record["level"] for record in records] == ["ERROR"]
+        assert not any(_names_the_entity(record) for record in records)
+
+    async def test_a_marker_that_landed_before_its_reply_was_lost_is_removed(
+        self, two_shards, clock, capsys
+    ) -> None:
+        """The shard whose write failed was never released: it answered 429s for 2 s."""
+        from unittest.mock import MagicMock
+
+        from botocore.exceptions import EndpointConnectionError
+
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = two_shards
+        real = TestTheAggregatorRaise._client()
+        mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+
+        def update_item(**kwargs):
+            reply = real.update_item(**kwargs)
+            if kwargs.get("UpdateExpression") == mark and kwargs["Key"]["PK"]["S"].endswith("#1"):
+                raise EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+            return reply
+
+        client = MagicMock(wraps=real)
+        client.update_item.side_effect = update_item
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 2, clock.now
+        )
+        assert raised == 2
+        await _assert_left_at_two_shards(repo)
+        assert [record["level"] for record in _aggregator_logs(capsys)] == ["ERROR"]
+
+    async def test_the_marker_its_own_resent_write_left_is_this_raises(
+        self, two_shards, clock, capsys
+    ) -> None:
+        """The SDK re-sends a write whose reply was lost: the second send fails on the first's.
+
+        Read as another raise's marker, the raise gave up and left its own
+        marker on that shard until the deadline.
+        """
+        from unittest.mock import MagicMock
+
+        from botocore.exceptions import ClientError
+
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = two_shards
+        real = TestTheAggregatorRaise._client()
+        mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+
+        def update_item(**kwargs):
+            reply = real.update_item(**kwargs)
+            if kwargs.get("UpdateExpression") == mark and kwargs["Key"]["PK"]["S"].endswith("#1"):
+                try:
+                    real.update_item(**kwargs)  # the SDK's second send
+                except ClientError as refused:
+                    refused.response["ResponseMetadata"]["RetryAttempts"] = 1
+                    raise
+            return reply
+
+        client = MagicMock(wraps=real)
+        client.update_item.side_effect = update_item
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 2, clock.now
+        )
+        assert raised == 4
+        for shard in range(4):
+            item = await _item(repo, "e1", shard)
+            assert schema.BUCKET_FIELD_RAISE not in item
+            assert item["shard_count"] == {"N": "4"}
+        assert [r["level"] for r in _aggregator_logs(capsys) if r["level"] != "DEBUG"] == []
+
+    async def test_an_unreadable_count_on_its_own_resent_marker_is_kept_in(
+        self, two_shards, clock, capsys
+    ) -> None:
+        """A re-sent marker write whose image holds a count that cannot be read.
+
+        Raised from the handler of the failed condition, it escaped the raise
+        with both markers set and put an error on the batch.
+        """
+        from unittest.mock import MagicMock
+
+        from botocore.exceptions import ClientError
+
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = two_shards
+        real = TestTheAggregatorRaise._client()
+        mark = shard_raise.marker_write(0, 0)["UpdateExpression"]
+
+        def update_item(**kwargs):
+            reply = real.update_item(**kwargs)
+            if kwargs.get("UpdateExpression") == mark and kwargs["Key"]["PK"]["S"].endswith("#1"):
+                try:
+                    real.update_item(**kwargs)  # the SDK's second send
+                except ClientError as refused:
+                    refused.response["ResponseMetadata"]["RetryAttempts"] = 1
+                    refused.response["Item"]["shard_count"] = {"N": "1.5"}
+                    raise
+            return reply
+
+        client = MagicMock(wraps=real)
+        client.update_item.side_effect = update_item
+        capsys.readouterr()
+        raised = raise_bucket_shards(
+            client, repo.table_name, repo._namespace_id, "e1", RESOURCE, 2, clock.now
+        )
+        assert raised == 2
+        await _assert_left_at_two_shards(repo)
+        assert [record["level"] for record in _aggregator_logs(capsys)] == ["ERROR"]
+
+    async def test_another_raises_live_marker_is_no_failure(self, limiter, clock, capsys) -> None:
+        """A shard another raise holds is a lost race with nothing to report."""
+        from zae_limiter_aggregator.processor import raise_bucket_shards
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        await _hold(repo, "e1", 0, clock.now + 500, clock.now)
+        capsys.readouterr()
+        args = (repo.table_name, repo._namespace_id, "e1", RESOURCE)
+        assert raise_bucket_shards(TestTheAggregatorRaise._client(), *args, 1, clock.now) == 1
+        assert [r["level"] for r in _aggregator_logs(capsys) if r["level"] != "DEBUG"] == []
+
+    async def test_a_failed_raise_does_not_fail_proactive_sharding(
+        self, limiter, clock, capsys, monkeypatch
+    ) -> None:
+        """One bucket's failed raise must not put an error on the batch."""
+        import boto3
+
+        from zae_limiter_aggregator import processor
+
+        repo = limiter._repository
+        await repo.set_limits("e1", [RPM], resource=RESOURCE)
+        await _spend_on(limiter, "e1", 0, rpm=1)
+        failing = self._wrapping(TestTheAggregatorRaise._client(), transaction=_denied())
+        monkeypatch.setattr(processor.boto3, "client", lambda *args, **kwargs: failing)
+        table = boto3.resource("dynamodb", region_name="us-east-1").Table(repo.table_name)
+        state = processor.BucketRefillState(
+            namespace_id=repo._namespace_id,
+            entity_id="e1",
+            resource=RESOURCE,
+            rf_ms=clock.now,
+            limits={
+                "rpm": processor.LimitRefillInfo(
+                    tc_delta=0, tk_milli=0, cp_milli=1_000_000, ra_milli=1_000_000, rp_ms=60_000
+                )
+            },
+        )
+        assert state.holds_dripping
+        capsys.readouterr()
+        raised = processor.try_proactive_shard(
+            table,
+            state,
+            wcu_tk_milli=0,
+            wcu_capacity_milli=1_000_000,
+            wcu_refill_amount_milli=0,
+            wcu_refill_period_ms=1000,
+            now_ms=clock.now,
+        )
+        assert raised is False
+        assert [record["level"] for record in _aggregator_logs(capsys)] == ["ERROR"]
 
 
 class TestTheProvisionerSyncWaits:

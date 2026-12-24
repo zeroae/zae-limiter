@@ -4,8 +4,8 @@ Uses aws-lambda-builders to install the ``[lambda]`` extra pip dependencies
 (aws-lambda-powertools) for the Lambda target platform (Linux x86_64), then
 copies the ``zae_limiter_aggregator`` package and a minimal ``zae_limiter``
 stub (``schema.py``, ``bucket.py``, ``models.py``, ``exceptions.py``,
-``schedule.py``, ``fill_instant.py``, ``fill_sync.py``, ``shard_raise.py``)
-into the artifact.  This ensures:
+``schedule.py``, ``fill_instant.py``, ``fill_sync.py``, ``shard_raise.py``,
+``write_errors.py``) into the artifact.  This ensures:
 
 1. Cross-platform builds work (macOS/Windows host → Linux Lambda)
 2. The deployed code matches what's installed locally (dev versions work)
@@ -91,6 +91,8 @@ def build_lambda_package() -> bytes:
     - ``zae_limiter/fill_sync.py`` and ``zae_limiter/shard_raise.py`` (the
       dripping-bucket raise, ADR-156, #821; ``shard_raise`` imports
       ``fill_sync``)
+    - ``zae_limiter/write_errors.py`` (how a failed write is classified and
+      logged, shared with the client's raise, #866)
 
     The full ``zae_limiter`` package is *not* included (it depends on
     aiobotocore which is not needed by the aggregator).
@@ -207,6 +209,12 @@ def build_lambda_package() -> bytes:
         # fill_instant are vendored above.
         for module in ("fill_sync.py", "shard_raise.py"):
             shutil.copy2(zae_limiter_path / module, dest_zae_limiter / module)
+
+        # write_errors.py — what a failed write was (a lost race, a throttle,
+        # something else), so the aggregator's raise reports a failure as the
+        # client's does (#866). Pure: it imports only botocore, which the
+        # Lambda runtime provides.
+        shutil.copy2(zae_limiter_path / "write_errors.py", dest_zae_limiter / "write_errors.py")
 
         # Create zip from artifacts
         zip_buffer = io.BytesIO()

@@ -154,12 +154,11 @@ _EXECUTOR_METHODS = """\
 def _resolve_parallel_mode(mode: str) -> Any:
     if mode == "auto":
         try:
-            from gevent import monkey, spawn, joinall
+            from gevent import monkey, spawn
+            from ._parallel import greenlet_results
             if monkey.is_module_patched("socket"):
                 def _executor(funcs: Any) -> Any:
-                    greenlets = [spawn(fn) for fn in funcs]
-                    joinall(greenlets, raise_error=True)
-                    return tuple(g.value for g in greenlets)
+                    return greenlet_results([spawn(fn) for fn in funcs])
                 return _executor
         except ImportError:
             logger.debug("gevent not available; falling back to non-gevent strategy")
@@ -168,7 +167,8 @@ def _resolve_parallel_mode(mode: str) -> Any:
             return lambda funcs: tuple(fn() for fn in funcs)  # serial on single-CPU
         return None  # threadpool
     elif mode == "gevent":
-        from gevent import monkey, spawn, joinall
+        from gevent import monkey, spawn
+        from ._parallel import greenlet_results
         if not monkey.is_module_patched("socket"):
             import warnings
             warnings.warn(
@@ -178,9 +178,7 @@ def _resolve_parallel_mode(mode: str) -> Any:
                 stacklevel=3,
             )
         def _executor(funcs: Any) -> Any:
-            greenlets = [spawn(fn) for fn in funcs]
-            joinall(greenlets, raise_error=True)
-            return tuple(g.value for g in greenlets)
+            return greenlet_results([spawn(fn) for fn in funcs])
         return _executor
     elif mode == "threadpool":
         import os
@@ -208,8 +206,8 @@ def _run_in_executor(self, *funcs: Any) -> Any:
     if self._thread_pool is None:
         from concurrent.futures import ThreadPoolExecutor
         self._thread_pool = ThreadPoolExecutor(max_workers=2)
-    futures = [self._thread_pool.submit(fn) for fn in funcs]
-    return tuple(f.result() for f in futures)
+    from ._parallel import pooled_results
+    return pooled_results([self._thread_pool.submit(fn) for fn in funcs])
 
 def _cleanup_thread_pool(self) -> None:
     pool = getattr(self, "_thread_pool", None)

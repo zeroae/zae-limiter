@@ -17,8 +17,6 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from botocore.exceptions import ClientError
-
 from .limiter import OnUnavailable as OnUnavailable
 
 if TYPE_CHECKING:
@@ -96,11 +94,15 @@ from .sync_lease import (
 from .sync_repository import (
     SyncRepository,
     _access_denied_in,
+    _callers_errors_set_aside,
     _first_refused,
+    _handled_errors,
     _overflow_in,
+    _refusal_in,
     landed_debits,
 )
 from .sync_repository_protocol import QuotaPlanLostError, SpeculativeFailureReason
+from .write_errors import failure_codes as _failure_codes
 
 _UNSET: Any = object()
 logger = logging.getLogger(__name__)
@@ -133,23 +135,6 @@ def _is_custom_config(config_source: str | None) -> bool:
     out. Kept in one place so the call sites cannot drift apart again (#489).
     """
     return config_source in _ENTITY_CONFIG_SOURCES
-
-
-def _failure_codes(error: BaseException) -> str:
-    """What failed, for a log line: the error's type and DynamoDB's codes.
-
-    Never its message or a traceback: the text is DynamoDB's own, and a
-    cancellation reason can carry the item, whose key holds the entity id.
-    """
-    if not isinstance(error, ClientError):
-        return type(error).__name__
-    code = error.response.get("Error", {}).get("Code") or "Unknown"
-    reasons = {
-        str(reason["Code"])
-        for reason in error.response.get("CancellationReasons") or []
-        if reason.get("Code") and reason["Code"] != "None"
-    }
-    return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
 
 
 def _speculative_entries(
@@ -912,6 +897,8 @@ class SyncRateLimiter:
                 and the stack's Lambdas predate it (#638). Never subject to
                 ``on_unavailable``.
         """
+        outside = _handled_errors()
+        degraded = False
         parts = self._acquire_parts(resource, consume, limits, also)
         self._ensure_initialized()
         if use_stored_limits:
@@ -922,15 +909,16 @@ class SyncRateLimiter:
             )
         mode = self._resolve_on_unavailable(on_unavailable)
         try:
-            if limits is not None and any(
-                getattr(limit, "reset_after", None) is not None for limit in limits
-            ):
-                self._repository.require_reset_after_readers(limits)
-            if len(parts) > 1:
-                lease = self._acquire_resources(entity_id, parts)
-            else:
-                lease = self._admit_one(entity_id, resource, consume, limits)
-            lease._commit_initial()
+            with _callers_errors_set_aside(outside):
+                if limits is not None and any(
+                    getattr(limit, "reset_after", None) is not None for limit in limits
+                ):
+                    self._repository.require_reset_after_readers(limits)
+                if len(parts) > 1:
+                    lease = self._acquire_resources(entity_id, parts)
+                else:
+                    lease = self._admit_one(entity_id, resource, consume, limits)
+                lease._commit_initial()
         except (
             RateLimitExceeded,
             ValidationError,
@@ -940,7 +928,11 @@ class SyncRateLimiter:
         ):
             raise
         except Exception as e:
-            self._raise_unless_allowed(e, mode, entity_id, resource)
+            with _callers_errors_set_aside(outside):
+                self._raise_unless_allowed(e, mode, entity_id, resource)
+            degraded = True
+        outside.clear()
+        if degraded:
             yield SyncLease(repository=self._repository, degraded=True)
             return
         lease._bind_resources(tuple((name for name, _amounts in parts)))
@@ -948,21 +940,22 @@ class SyncRateLimiter:
         def admit(target: str, amounts: dict[str, int]) -> SyncLease | None:
             """A `consume()` call (ADR-153, #822): admitted as `acquire()` admits."""
             override = limits if target == resource else None
-            try:
-                inner = self._admit_one(entity_id, target, amounts, override)
-                inner._commit_initial()
-                return inner
-            except (
-                RateLimitExceeded,
-                ValidationError,
-                ResourceDisabled,
-                VersionMismatchError,
-                Warning,
-            ):
-                raise
-            except Exception as e:
-                self._raise_unless_allowed(e, mode, entity_id, target)
-                return None
+            with _callers_errors_set_aside(_handled_errors()):
+                try:
+                    inner = self._admit_one(entity_id, target, amounts, override)
+                    inner._commit_initial()
+                    return inner
+                except (
+                    RateLimitExceeded,
+                    ValidationError,
+                    ResourceDisabled,
+                    VersionMismatchError,
+                    Warning,
+                ):
+                    raise
+                except Exception as e:
+                    self._raise_unless_allowed(e, mode, entity_id, target)
+                    return None
 
         lease._admit = admit
         try:
@@ -1435,7 +1428,7 @@ class SyncRateLimiter:
                     entity_id, resource, result.shard_count
                 )
         except Exception as error:
-            if _overflow_in(error) is not None or _access_denied_in(error) is not None:
+            if _refusal_in(error) is not None:
                 raise
             logger.error(
                 "shard split for resource=%s failed (%s); the request is decided on the shard it has",
@@ -3076,7 +3069,9 @@ class SyncRateLimiter:
         other error, whichever of the two comes first (review M4, #887):
         returned behind, say, a throttle on another resource, it would reach
         ``on_unavailable=ALLOW`` as an outage and admit the call unlimited,
-        where ``acquire()`` refuses both under every mode (#751, #824).
+        where ``acquire()`` refuses both under every mode (#751, #824). The
+        denial or overflow is returned itself, not the error it was found
+        behind (#891).
         """
         for error in errors:
             if isinstance(error, ResourceDisabled):
@@ -3586,12 +3581,13 @@ class SyncRateLimiter:
             except RateLimitExceeded:
                 raise
             except Exception as exc:
-                if _access_denied_in(exc) is not None:
-                    raise
+                refusal = _refusal_in(exc)
+                if refusal is not None:
+                    raise refusal
                 logger.warning(
-                    "A rejected pass's shards on resource %r could not be checked: %r",
+                    "A rejected pass's shards on resource %r could not be checked (%s)",
                     resource,
-                    exc,
+                    _failure_codes(exc),
                 )
             if _commits_when_rejected(entries):
                 self._commit_rejected_moves(entries, carriers)
@@ -3752,9 +3748,9 @@ class SyncRateLimiter:
             raise
         except Exception as exc:
             logger.warning(
-                "A rejected pass's quota move on resource %r was not written: %r",
+                "A rejected pass's quota move on resource %r was not written (%s)",
                 entries[0].resource,
-                exc,
+                _failure_codes(exc),
             )
 
     def _fix_rejected_stamps(self, entries: list[LeaseEntry], now_ms: int) -> None:
@@ -3815,9 +3811,9 @@ class SyncRateLimiter:
                     logger.debug("A stamp correction on resource %r lost its pin", resource)
             except Exception as exc:
                 logger.warning(
-                    "A rejected pass's stamp correction on resource %r was not written: %r",
+                    "A rejected pass's stamp correction on resource %r was not written (%s)",
                     resource,
-                    exc,
+                    _failure_codes(exc),
                 )
 
     @staticmethod

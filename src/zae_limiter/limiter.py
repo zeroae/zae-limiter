@@ -12,8 +12,6 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from botocore.exceptions import ClientError
-
 if TYPE_CHECKING:
     from .repository_protocol import RepositoryProtocol, SpeculativeResult
 
@@ -88,8 +86,11 @@ from .models import (
 from .repository import (
     Repository,
     _access_denied_in,
+    _callers_errors_set_aside,
     _first_refused,
+    _handled_errors,
     _overflow_in,
+    _refusal_in,
     landed_debits,
 )
 from .repository_protocol import QuotaPlanLostError, SpeculativeFailureReason
@@ -100,6 +101,7 @@ from .schedule import (
     retry_after_with_schedule,
 )
 from .schema import DEFAULT_RESOURCE, WCU_LIMIT_NAME
+from .write_errors import failure_codes as _failure_codes
 
 _UNSET: Any = object()  # sentinel for detecting explicitly-passed deprecated params
 
@@ -157,23 +159,6 @@ def _is_custom_config(config_source: str | None) -> bool:
     out. Kept in one place so the call sites cannot drift apart again (#489).
     """
     return config_source in _ENTITY_CONFIG_SOURCES
-
-
-def _failure_codes(error: BaseException) -> str:
-    """What failed, for a log line: the error's type and DynamoDB's codes.
-
-    Never its message or a traceback: the text is DynamoDB's own, and a
-    cancellation reason can carry the item, whose key holds the entity id.
-    """
-    if not isinstance(error, ClientError):
-        return type(error).__name__
-    code = error.response.get("Error", {}).get("Code") or "Unknown"
-    reasons = {
-        str(reason["Code"])
-        for reason in error.response.get("CancellationReasons") or []
-        if reason.get("Code") and reason["Code"] != "None"
-    }
-    return f"ClientError {code}" + (f" [{', '.join(sorted(reasons))}]" if reasons else "")
 
 
 def _speculative_entries(
@@ -1020,6 +1005,12 @@ class RateLimiter:
                 and the stack's Lambdas predate it (#638). Never subject to
                 ``on_unavailable``.
         """
+        # What the caller is handling as it calls (an `except` block around
+        # this acquire) is not the limiter's own error (#891). Read before
+        # anything is raised or handled here.
+        outside = _handled_errors()
+        degraded = False
+
         # Before any I/O: a bad `also` is the caller's error (ADR-148).
         parts = self._acquire_parts(resource, consume, limits, also)
 
@@ -1040,41 +1031,44 @@ class RateLimiter:
 
         # Acquire the lease (this may fail due to rate limit or infrastructure)
         try:
-            # #638: an override carrying `reset_after` is written onto the
-            # bucket by the slow path, where a pre-v0.15 aggregator over-admits
-            # it. The pre-check is here, not in the backend, so a backend is
-            # only asked when an override actually carries one — getattr,
-            # because the override is caller input not yet validated. Inside
-            # the `try` so a failed version read is a backend error like any
-            # other (RateLimiterUnavailable, or a degraded lease that writes
-            # nothing under ALLOW); a refusal itself is re-raised below.
-            if limits is not None and any(
-                getattr(limit, "reset_after", None) is not None for limit in limits
-            ):
-                await self._repository.require_reset_after_readers(limits)
+            # The caller's own errors are set aside for the admission only,
+            # never across the `yield` below (#891).
+            with _callers_errors_set_aside(outside):
+                # #638: an override carrying `reset_after` is written onto the
+                # bucket by the slow path, where a pre-v0.15 aggregator over-admits
+                # it. The pre-check is here, not in the backend, so a backend is
+                # only asked when an override actually carries one — getattr,
+                # because the override is caller input not yet validated. Inside
+                # the `try` so a failed version read is a backend error like any
+                # other (RateLimiterUnavailable, or a degraded lease that writes
+                # nothing under ALLOW); a refusal itself is re-raised below.
+                if limits is not None and any(
+                    getattr(limit, "reset_after", None) is not None for limit in limits
+                ):
+                    await self._repository.require_reset_after_readers(limits)
 
-            # Several resources, all or none (ADR-148): arrives committed, and
-            # refunded whole if anything failed.
-            if len(parts) > 1:
-                lease = await self._acquire_resources(entity_id, parts)
-            else:
-                lease = await self._admit_one(entity_id, resource, consume, limits)
+                # Several resources, all or none (ADR-148): arrives committed, and
+                # refunded whole if anything failed.
+                if len(parts) > 1:
+                    lease = await self._acquire_resources(entity_id, parts)
+                else:
+                    lease = await self._admit_one(entity_id, resource, consume, limits)
 
-            # Write initial consumption to DynamoDB before yielding (Issue
-            # #309). No-op for speculative leases (already committed by
-            # UpdateItem). Inside this `try` so a backend error from the
-            # slow path's commit surfaces exactly as one from the fast path
-            # does -- `RateLimiterUnavailable`, or a degraded lease under
-            # ALLOW -- rather than as a raw `ClientError` that bypasses
-            # `on_unavailable` (#634). The commit is a single write, so a
-            # failure that DynamoDB answered wrote nothing. One it did not
-            # answer may have landed (#731): the lease is dropped without a
-            # refund either way, since refunding a debit that did not land
-            # would mint tokens. Its consumption-only retry still raises
-            # `RateLimitExceeded`, which the clause below passes through.
-            # A slow-path lease arrives committed already (`_slow_acquire`);
-            # this is then a no-op.
-            await lease._commit_initial()
+                # Write initial consumption to DynamoDB before yielding (Issue
+                # #309). No-op for speculative leases (already committed by
+                # UpdateItem). Inside this `try` so a backend error from the
+                # slow path's commit surfaces exactly as one from the fast path
+                # does -- `RateLimiterUnavailable`, or a degraded lease under
+                # ALLOW -- rather than as a raw `ClientError` that bypasses
+                # `on_unavailable` (#634). The commit is a single write, so a
+                # failure that DynamoDB answered wrote nothing. One it did not
+                # answer may have landed (#731): the lease is dropped without a
+                # refund either way, since refunding a debit that did not land
+                # would mint tokens. Its consumption-only retry still raises
+                # `RateLimitExceeded`, which the clause below passes through.
+                # A slow-path lease arrives committed already (`_slow_acquire`);
+                # this is then a no-op.
+                await lease._commit_initial()
         except (
             RateLimitExceeded,
             ValidationError,
@@ -1089,9 +1083,19 @@ class RateLimiter:
             # RateLimiterUnavailable or swallowed by a degraded lease.
             raise
         except Exception as e:
-            self._raise_unless_allowed(e, mode, entity_id, resource)
-            # Return a no-op lease. `degraded` exempts it from declared-
-            # scope validation (Issue #455): it has no entries by design.
+            with _callers_errors_set_aside(outside):
+                self._raise_unless_allowed(e, mode, entity_id, resource)
+            degraded = True
+
+        # Not kept for the life of the lease, which can outlive the caller's
+        # `except` block: the caller's error holds its traceback and frames.
+        # The no-op lease is yielded out here for the same reason: inside the
+        # handler above, the backend's error would stay alive with it, and
+        # the caller's error behind that.
+        outside.clear()
+        if degraded:
+            # `degraded` exempts it from declared-scope validation (Issue
+            # #455): it has no entries by design.
             yield Lease(repository=self._repository, degraded=True)
             return
 
@@ -1102,21 +1106,24 @@ class RateLimiter:
         async def admit(target: str, amounts: dict[str, int]) -> Lease | None:
             """A `consume()` call (ADR-153, #822): admitted as `acquire()` admits."""
             override = limits if target == resource else None
-            try:
-                inner = await self._admit_one(entity_id, target, amounts, override)
-                await inner._commit_initial()
-                return inner
-            except (
-                RateLimitExceeded,
-                ValidationError,
-                ResourceDisabled,
-                VersionMismatchError,
-                Warning,
-            ):
-                raise
-            except Exception as e:
-                self._raise_unless_allowed(e, mode, entity_id, target)
-                return None
+            # As in `acquire()`: what the caller of `consume()` is handling
+            # is not this call's error (#891).
+            with _callers_errors_set_aside(_handled_errors()):
+                try:
+                    inner = await self._admit_one(entity_id, target, amounts, override)
+                    await inner._commit_initial()
+                    return inner
+                except (
+                    RateLimitExceeded,
+                    ValidationError,
+                    ResourceDisabled,
+                    VersionMismatchError,
+                    Warning,
+                ):
+                    raise
+                except Exception as e:
+                    self._raise_unless_allowed(e, mode, entity_id, target)
+                    return None
 
         lease._admit = admit
         try:
@@ -1852,7 +1859,7 @@ class RateLimiter:
                     entity_id, resource, result.shard_count
                 )
         except Exception as error:
-            if _overflow_in(error) is not None or _access_denied_in(error) is not None:
+            if _refusal_in(error) is not None:
                 raise
             # Never the entity id: it is routinely an API key.
             logger.error(
@@ -3798,7 +3805,9 @@ class RateLimiter:
         other error, whichever of the two comes first (review M4, #887):
         returned behind, say, a throttle on another resource, it would reach
         ``on_unavailable=ALLOW`` as an outage and admit the call unlimited,
-        where ``acquire()`` refuses both under every mode (#751, #824).
+        where ``acquire()`` refuses both under every mode (#751, #824). The
+        denial or overflow is returned itself, not the error it was found
+        behind (#891).
         """
         for error in errors:
             if isinstance(error, ResourceDisabled):
@@ -4633,17 +4642,19 @@ class RateLimiter:
             except RateLimitExceeded:
                 raise
             except Exception as exc:
-                if _access_denied_in(exc) is not None:
+                refusal = _refusal_in(exc)
+                if refusal is not None:
                     # A missing permission does not heal: acquire() refuses
                     # it under every mode (#751).
-                    raise
+                    raise refusal
                 # The rejection stands: a backend error here would let
                 # on_unavailable=ALLOW admit a request that was rejected.
-                # Never the entity id: it is routinely an API key.
+                # Never the entity id: it is routinely an API key. Nor the
+                # error itself, whose text can quote the item (#893).
                 logger.warning(
-                    "A rejected pass's shards on resource %r could not be checked: %r",
+                    "A rejected pass's shards on resource %r could not be checked (%s)",
                     resource,
-                    exc,
+                    _failure_codes(exc),
                 )
             if _commits_when_rejected(entries):
                 # The move's rf-locked write carries this pass's stamps too.
@@ -4824,11 +4835,12 @@ class RateLimiter:
             raise
         except Exception as exc:
             # Never the entity id: it is routinely an API key
-            # (py/clear-text-logging-sensitive-data).
+            # (py/clear-text-logging-sensitive-data). Nor the error itself,
+            # whose text can quote the item (#893): its type and codes.
             logger.warning(
-                "A rejected pass's quota move on resource %r was not written: %r",
+                "A rejected pass's quota move on resource %r was not written (%s)",
                 entries[0].resource,
-                exc,
+                _failure_codes(exc),
             )
 
     async def _fix_rejected_stamps(self, entries: list[LeaseEntry], now_ms: int) -> None:
@@ -4892,11 +4904,12 @@ class RateLimiter:
                     logger.debug("A stamp correction on resource %r lost its pin", resource)
             except Exception as exc:
                 # Never the entity id: it is routinely an API key
-                # (py/clear-text-logging-sensitive-data).
+                # (py/clear-text-logging-sensitive-data). Nor the error
+                # itself, whose text can quote the item (#893).
                 logger.warning(
-                    "A rejected pass's stamp correction on resource %r was not written: %r",
+                    "A rejected pass's stamp correction on resource %r was not written (%s)",
                     resource,
-                    exc,
+                    _failure_codes(exc),
                 )
 
     @staticmethod
