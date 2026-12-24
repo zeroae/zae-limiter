@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from aiobotocore.session import AioSession, get_session
-from botocore.exceptions import BotoCoreError, ChecksumError, ClientError
+from botocore.exceptions import ChecksumError, ClientError
 from ulid import ULID
 
 from . import (
@@ -8555,8 +8555,9 @@ class Repository:
                 effective_count = current_count
             else:
                 raise
-        except BotoCoreError as e:
-            # No reply at all: shard 0 says whether the write landed (#888).
+        except Exception as e:
+            # No answer of DynamoDB's, or one behind a client wrapper's own error
+            # of any class: shard 0 says whether the write landed (#888).
             landed = await self._doubling_landed(entity_id, resource, new_count, e)
             if landed is None:
                 raise

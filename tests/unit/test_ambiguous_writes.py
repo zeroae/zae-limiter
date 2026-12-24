@@ -406,6 +406,20 @@ def no_backoff(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", soon)
 
 
+async def _wrap_updates(repo, monkeypatch, wrapper) -> None:
+    """A client wrapper that raises ``wrapper`` from each ``UpdateItem`` error."""
+    client = await repo._get_client()
+    update = client.update_item
+
+    async def wrapping(**kwargs):
+        try:
+            return await update(**kwargs)
+        except ClientError as exc:
+            raise wrapper() from exc
+
+    monkeypatch.setattr(client, "update_item", wrapping)
+
+
 @pytest.mark.usefixtures("no_backoff")
 class TestADoublingWhoseOutcomeStaysUnknown:
     """Shard 0's doubling landed and every send answered an error (#888).
@@ -500,8 +514,24 @@ class TestADoublingWhoseOutcomeStaysUnknown:
         assert await _counts(limiter, shards) == [2 * shards] * shards
         assert repo._entity_cache[(repo._namespace_id, "e")][2]["r"] == 2 * shards
 
+    @pytest.mark.parametrize("wrapper", [BotoCoreError, RuntimeError])
+    async def test_a_wrapper_s_own_error_is_settled_too(
+        self, limiter, faults, monkeypatch, wrapper
+    ):
+        """A client wrapper may raise any class of its own; none of them is
+        DynamoDB's answer, so shard 0 is asked. A plain ``RuntimeError`` skipped
+        that, and the sibling kept the old count (``[4, 2]``)."""
+        repo = await _shards(limiter, 2)
+        faults.lose("UpdateItem", match=_doubles_shard_0, status=500, times=EVERY_SEND)
+        await _wrap_updates(repo, monkeypatch, wrapper)
+
+        assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        assert await _counts(limiter, 2) == [4, 4]
+
+    @pytest.mark.parametrize("wrapper", [BotoCoreError, RuntimeError])
     async def test_a_denied_re_send_behind_a_wrapper_is_raised_too(
-        self, limiter, faults, monkeypatch
+        self, limiter, faults, monkeypatch, wrapper
     ):
         """The same denial, raised from a client wrapper's own error (#887): the
         doubling settled it as a lost reply and returned as if nothing had been
@@ -516,16 +546,7 @@ class TestADoublingWhoseOutcomeStaysUnknown:
             code="AccessDeniedException",
             times=EVERY_SEND,
         )
-        client = await repo._get_client()
-        update = client.update_item
-
-        async def wrapping(**kwargs):
-            try:
-                return await update(**kwargs)
-            except ClientError as exc:
-                raise BotoCoreError() from exc
-
-        monkeypatch.setattr(client, "update_item", wrapping)
+        await _wrap_updates(repo, monkeypatch, wrapper)
 
         with pytest.raises(ClientError) as failure:
             await repo.bump_shard_count("e", "r", 1)

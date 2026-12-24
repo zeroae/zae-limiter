@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import boto3
-from botocore.exceptions import BotoCoreError, ChecksumError, ClientError
+from botocore.exceptions import ChecksumError, ClientError
 from ulid import ULID
 
 from . import (
@@ -7287,7 +7287,7 @@ class SyncRepository:
                 effective_count = current_count
             else:
                 raise
-        except BotoCoreError as e:
+        except Exception as e:
             landed = self._doubling_landed(entity_id, resource, new_count, e)
             if landed is None:
                 raise
