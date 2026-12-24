@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798136967306,
+  "lastUpdate": 1798144119565,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -75545,6 +75545,240 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.011157515971178122",
             "extra": "mean: 314.84891079999215 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "psodre@gmail.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3bb6cacfb7abe12f8130255c7e01cd0f9273e96e",
+          "message": "🐛 fix(limiter): grant no quota twice after a collapse or lost split (#942)\n\nCloses #876\nCloses #877\nCloses #878\nCloses #880\nCloses #881\nCloses #882\nCloses #863\nCloses #888\nCloses #932\n\n## Summary\n\nA daily or monthly quota split over several shards could hand out part\nof its allowance twice, or end up with shards that disagree on how many\nthere are, after a collapse, a re-creation or a shard split that got an\nerror reply. A new quota shard is now planned only on the bucket shard 0\ndescribes, and every shard count is written only to the bucket it was\ncomputed for.\n\n```diff\n new quota shard\n   plan\n-    trust the index's view of the siblings\n+    move:        planned from the index, once shard 0 has named the generation\n+    fresh share: every slot read by key, strongly consistent             (#878)\n+    count above shard 0's: plan again, never raise shard 0               (#877)\n+    cache moved during the read: plan again, at most 3 times             (#880)\n   commit\n+    compare every plan's generation again after the last read            (#881)\n\n split of a quota-only bucket (shard 0, then its siblings)\n-    error reply -> siblings never told\n+    outcome unknown -> read shard 0 once; if it landed, tell them        (#888)\n+    sibling write pinned on the generation, aggregator included          (#876)\n\n shard 0's consistent answer replaces the cached count and generation,\n unless the cache moved while it was being read                           (#882)\n a rejection is no longer quoted from a shard of another bucket           (#863)\n the bucket a top-up creates opens a generation                           (#932)\n```\n\n## Evidence\n\n- **Before:** a quota of 1000 over four shards held 622 tokens where 497\nwere owed, after a re-creation during the plan's read (#880). A split\nwhose reply was lost left the shards on different counts: 1250 admitted\nagainst 1000 the next day (#888).\n  **After:** 497 held; every shard stores the new count at once.\n- Unit suite: 9305 passed; gevent: 46 passed; patch coverage 100%.\n- `tests/benchmark/test_capacity.py`: 58 passed. The warm fast path is\nstill 0 RCU + 1 WCU.\n- Not run: LocalStack and AWS e2e. CI runs the LocalStack ones.\n\n## Merge Danger\n\n**Door:** two-way\n\n**Blast Radius:** quotas on sharded buckets\n\n- A fresh quota share now costs one strongly consistent read per shard\nslot (at most 32 RCU), once per shard created or seeded.\n- An IAM denial while updating a sibling's shard count was a logged\nwarning. `acquire()` now raises `PermissionDenied`, whatever\n`on_unavailable` says.\n- Residual: a shard 0 storing a lower count than siblings of its own\ngeneration is no longer repaired by a quota plan. Requests for the\nmissing shards get a \"retry shortly\" 429 until `collapse_shards`, a\nreset or a top-up. No writer in this build leaves a bucket that way.\n\n## Tracking\n\n- Milestone: v0.19.0\n- Spec: none\n- Ticket: #876, #877, #878, #880, #881, #882, #863, #888, #932\n\n<details>\n<summary>Ticket checklist, review rounds and notes for the\nreviewer</summary>\n\n### Acceptance criteria\n\n- [x] #877: a plan never raises shard 0's count; it plans again, and the\ncollapsed bucket stays at one shard\n- [x] #878: a live donor the index missed still funds the slot; read\ncost in `CLAUDE.md`; regression tests. The fuzz test passes but injects\nno index omissions, the regression tests do\n- [x] #876: client and aggregator stamps pinned on the generation, still\none write and no read per sibling\n- [x] #863: a short sibling of another generation answers the contended\n429 and is not written; every count writer, the aggregator's included,\nleaves it alone\n- [x] #888: siblings stamped at once after a lost or error reply; a\ndenied sibling stamp is raised\n- [x] #880, #881, #882, #932: each reproduction is a test that failed\nbefore its fix\n- [x] Changed writes declared in `test_bucket_writer_registry.py` and\n`test_expression_tokens.py`; `design-validator` run on the grant logic\n\n### Council review\n\nScores out of 10; from round 2 on, each round read only the lines fixed\nsince the one before.\n\n| Round | Opus | GPT | Gemini |\n|---|---|---|---|\n| 1 | 8 | 7 | 7.5 |\n| 2 | 8 | 7 | 8 |\n| 3 | 9 | 8 | 8 |\n| 4 (round-3 fixes, merge `7a604b4f`) | 8 | did not run | did not run |\n| 5 (`249f6fa7`, `823ffacb`, merge `82446550`, `84f367ad`) | 9 | did not\nrun | did not run |\n| 6 (`550d783d`) | 9 | not asked | not asked |\n\nGPT was started twice for round 4 and never left the queue; Gemini's\nprovider quota was used up. So rounds 4 to 6 had one reviewer each, and\nno commit is unreviewed.\n\nRound 4's Opus findings, all settled:\n\n- A split that landed behind a client wrapper's own error class was not\nrepaired: fixed in `249f6fa7`.\n- A split, or a sibling's update, that only lost its reply was read as a\npermission denial when the caller of `acquire()` was itself handling\none. #940 fixed that class of error on `main`; the merge `82446550` puts\nboth writes under it, and `84f367ad` tests both, directly and through\n`acquire()` (all four cases fail without it).\n\nRound 5 found the merge right, and nothing that blocks. Both of its\npoints are settled in `550d783d`:\n\n- The same unrepaired split, when the client wrapper raises a\n`ClientError` of its own: fixed (its three cases failed before).\n- One test passed even with the code it names broken: a second test now\nfails without that code.\n\nRound 6 found no new bug in that commit. It ran two older leftovers of\nthe same kind, where a client wrapper drops DynamoDB's reply metadata\n(nothing in the library does): #941.\n\n### Also fixed\n\n- A split kept or put back a count from before a collapse on three more\nexits (no answer, a throttle, a lost condition).\n\n### New issues\n\n#928, #929, #939, #941 (open), #932 (closed here).\n\n### Seen, not changed\n\n- A successful split's own reply only raises the cached count; it does\nnot replace it.\n- `bump_shard_count` and `raise_shards` keep a cascade/parent snapshot\ntaken before their write.\n- An acquire cancelled between shard 0's split and its siblings' leaves\nthem on the old count (by reading only).\n- `raise_shards`' give-up exits learn a count with no generation.\n- Best-effort writes that only log a denial: a rejected pass's moves and\nstamp fixes, a created shard's repair.\n- A sibling closed by a running collapse still answers the ordinary 429\non the slow path until this process learns the flip.\n- Some commit messages name `ba3dc39c` and `b4f51129`: earlier copies of\n`7beed8fb` and `7bc84eaf`.\n\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-24T15:21:51-05:00",
+          "tree_id": "33e255049486095c61e820256c6c10c2d6c14dec",
+          "url": "https://github.com/zeroae/zae-limiter/commit/3bb6cacfb7abe12f8130255c7e01cd0f9273e96e"
+        },
+        "date": 1798144118273,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_single_limit_latency",
+            "value": 155.7103922397188,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00023804193309760873",
+            "extra": "mean: 6.422178928561705 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_two_limits_latency",
+            "value": 123.74488237557706,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000337850010572348",
+            "extra": "mean: 8.08114227273584 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_cascade_latency",
+            "value": 86.42142432741262,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007174467348300247",
+            "extra": "mean: 11.571204799997759 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_available_check_latency",
+            "value": 262.8663705027572,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010578038414790592",
+            "extra": "mean: 3.8042142784845536 msec\nrounds: 237"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_stored_limits_latency",
+            "value": 145.91024809680175,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001712566694485199",
+            "extra": "mean: 6.853528199997072 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_baseline_no_cascade",
+            "value": 160.05058988791984,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008388909511631697",
+            "extra": "mean: 6.248024457143704 msec\nrounds: 105"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_with_cascade",
+            "value": 89.51710584231546,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006293461667128124",
+            "extra": "mean: 11.171049271426423 msec\nrounds: 70"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_one_limit",
+            "value": 139.191642310248,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00020387861192405134",
+            "extra": "mean: 7.184339399998407 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_two_limits",
+            "value": 131.87517371245963,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00041792634488147494",
+            "extra": "mean: 7.5829284000064945 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_five_limits",
+            "value": 88.11396843938115,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005412961618719143",
+            "extra": "mean: 11.34893840002178 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_single_limit",
+            "value": 163.6309899947052,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011401969356210871",
+            "extra": "mean: 6.11131179999802 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_multiple_limits",
+            "value": 135.4899219036687,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011046613808822619",
+            "extra": "mean: 7.380622750015202 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_available_check",
+            "value": 271.515298646296,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000071160953268404",
+            "extra": "mean: 3.6830337184892987 msec\nrounds: 238"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_transactional_acquire",
+            "value": 148.07527756193804,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001748062309042307",
+            "extra": "mean: 6.753321799999412 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_without_cascade",
+            "value": 163.53547206226054,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00011181981199280163",
+            "extra": "mean: 6.114881299998842 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_with_cascade",
+            "value": 86.61396726454774,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001834892995473788",
+            "extra": "mean: 11.545481999983545 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_cascade_with_stored_limits",
+            "value": 91.51652909776656,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004443670488737031",
+            "extra": "mean: 10.926987833331243 msec\nrounds: 60"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_with_cached_config",
+            "value": 163.82101088463318,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006104618353715328",
+            "extra": "mean: 6.104223106669906 msec\nrounds: 75"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cold_config",
+            "value": 12.117283555327766,
+            "unit": "iter/sec",
+            "range": "stddev: 0.055107527756036064",
+            "extra": "mean: 82.52674747058443 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cascade_with_cached_config",
+            "value": 48.80957105298336,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011754514371969094",
+            "extra": "mean: 20.487785047618804 msec\nrounds: 42"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_sequential_acquisitions",
+            "value": 15.462170252715675,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0032978600712545133",
+            "extra": "mean: 64.67397419999088 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_same_entity_sequential",
+            "value": 12.818250152855452,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06288897809146017",
+            "extra": "mean: 78.01376850000352 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_disabled",
+            "value": 84.74089318825207,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00020692207947387535",
+            "extra": "mean: 11.800678071430022 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_enabled",
+            "value": 49.441754154450294,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012474446862287731",
+            "extra": "mean: 20.225819595237585 msec\nrounds: 42"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_sequential",
+            "value": 31.434449319156965,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002528055955545011",
+            "extra": "mean: 31.81223217390909 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_batched",
+            "value": 26.20390225892224,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0027703187424201617",
+            "extra": "mean: 38.16225499999746 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_cold",
+            "value": 82.66924278529606,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010605888449446681",
+            "extra": "mean: 12.096397236843503 msec\nrounds: 38"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_warm",
+            "value": 50.0077202034853,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015785041183543488",
+            "extra": "mean: 19.996912395344605 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_disabled",
+            "value": 11.758245812595597,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0964337084180369",
+            "extra": "mean: 85.04669964704992 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_enabled",
+            "value": 3.104832795321414,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005707224324253426",
+            "extra": "mean: 322.07853560000785 msec\nrounds: 5"
           }
         ]
       }
