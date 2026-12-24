@@ -615,6 +615,89 @@ class TestADoublingWhoseOutcomeStaysUnknown:
         assert admitted <= QUOTA.capacity
 
 
+#: What the caller was handling when it called in: a denial, but not the limiter's.
+_CALLERS_OWN = ClientError(
+    {"Error": {"Code": "AccessDeniedException", "Message": "the caller's own"}}, "GetObject"
+)
+
+
+@pytest.mark.usefixtures("no_backoff")
+class TestADoublingInsideTheCallersHandler:
+    """A caller handling a denial of its own is not refused for it (#891, #888).
+
+    Python hangs what is being handled on every error raised meanwhile, so a
+    doubling or a sibling's stamp that only lost its reply carried the
+    caller's denial, and was raised as one: ``acquire()`` refused a request it
+    had to admit.
+    """
+
+    @pytest.fixture(params=["bump", "acquire"])
+    async def double(self, request, limiter):
+        """Double ``e`` from two shards to four, directly or through ``acquire()``."""
+        from tests.fixtures.sharding import drain_wcu, pinned_shard
+
+        repo = await _shards(limiter, 2)
+
+        async def bump():
+            assert await repo.bump_shard_count("e", "r", 2) == 4
+
+        async def acquire():
+            with pinned_shard(0):
+                async with limiter.acquire("e", "r", {"rpd": 1}):
+                    pass
+
+        if request.param == "acquire":
+            await acquire()  # learns the shard count, so the next one doubles it
+            await drain_wcu(repo, "e", 0, resource="r")
+        return bump if request.param == "bump" else acquire
+
+    async def test_a_doubling_whose_reply_is_lost(self, limiter, faults, double):
+        faults.lose("UpdateItem", match=_doubles_shard_0, times=EVERY_SEND)
+
+        try:
+            raise _CALLERS_OWN
+        except ClientError:
+            await double()
+
+        assert await _counts(limiter, 2) == [4, 4]
+
+    async def test_a_sibling_stamp_whose_reply_is_lost(self, limiter, faults, double, caplog):
+        faults.lose("UpdateItem", match=_stamps_a_sibling, land=False, times=EVERY_SEND)
+
+        try:
+            raise _CALLERS_OWN
+        except ClientError:
+            await double()
+
+        assert await _counts(limiter, 2) == [4, 2]
+        assert "shard_count propagation to 4" in caplog.text
+
+
+@pytest.mark.usefixtures("no_backoff")
+class TestADenialBehindAnotherReply:
+    """A denial behind an error of any class or code is raised as itself (#891)."""
+
+    @staticmethod
+    def _lost_condition() -> ClientError:
+        return ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+
+    @pytest.mark.parametrize("wrapper", [_lost_condition, RuntimeError])
+    @pytest.mark.parametrize("denied", [_doubles_shard_0, _stamps_a_sibling])
+    async def test_it_is_raised(self, limiter, faults, monkeypatch, wrapper, denied):
+        repo = await _shards(limiter, 2)
+        faults.lose(
+            "UpdateItem", match=denied, land=False, status=400, code="AccessDeniedException"
+        )
+        await _wrap_updates(repo, monkeypatch, wrapper)
+
+        with pytest.raises(ClientError) as denial:
+            await repo.bump_shard_count("e", "r", 2)
+
+        assert denial.value.response["Error"]["Code"] == "AccessDeniedException"
+        doubled = denied is _stamps_a_sibling
+        assert await _counts(limiter, 2) == [4 if doubled else 2, 2]
+
+
 @pytest.mark.usefixtures("no_backoff")
 class TestADeniedSiblingStamp:
     """A sibling's stamp that IAM refuses is raised, not logged (#888).
