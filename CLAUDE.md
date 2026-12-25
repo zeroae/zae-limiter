@@ -10,8 +10,6 @@ zae-limiter is a rate limiting library backed by DynamoDB using the token bucket
 - Hierarchical limits exist (API key → project, tenant → user)
 - Cost matters (~$0.75/1M requests)
 
-**Project scopes:** `limiter`, `bucket`, `cli`, `infra`, `ci`, `aggregator`, `provisioner`, `models`, `schema`, `repository`, `lease`, `exceptions`, `cache`, `test`, `benchmark`, `local`, `loadtest`. See `release-planning.md` for area labels.
-
 ## Agent skills
 
 Plan, build and review with the skills of the `zae` plugin, which `.claude/settings.json` turns on. Follow [zae's conventions](https://github.com/zeroae/skills/blob/main/plugins/zae/references/conventions.md), except where this repo differs:

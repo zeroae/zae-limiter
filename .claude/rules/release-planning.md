@@ -44,7 +44,7 @@ AWS_PROFILE=zeroae-code/AWSPowerUserAccess uv run pytest -m aws --run-aws -v
 
 ## Project Scopes
 
-Used for commit scopes and `area:` labels. A new label goes in `docs/agents/labels.json` too, where zae's labels script reads it:
+The `area` of a title is one of these scopes. Those in the table have an `area:` label. A new label goes in `docs/agents/labels.json` too, where zae's labels script reads it:
 
 | Scope | Area Label | Description |
 |-------|------------|-------------|
@@ -57,4 +57,4 @@ Used for commit scopes and `area:` labels. A new label goes in `docs/agents/labe
 | `local` | `area:local` | LocalStack local development commands |
 | `loadtest` | `area:loadtest` | Load testing infrastructure and tooling |
 
-**Additional commit-only scopes:** `bucket`, `models`, `schema`, `repository`, `lease`, `exceptions`, `cache`, `test`, `benchmark`
+**Scopes with no label:** `bucket`, `models`, `schema`, `repository`, `lease`, `exceptions`, `cache`, `provisioner`, `test`, `benchmark`, `adr` (`docs/adr/`), `plans` (`docs/plans/`), `claude` (`CLAUDE.md`, `.claude/`, `docs/agents/`)

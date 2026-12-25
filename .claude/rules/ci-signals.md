@@ -89,9 +89,10 @@ PR that is genuinely fine.
 
 `strict: false` cuts the other way too: **GitHub will let you merge a branch whose green CI
 predates changes on `main` that affect it.** Before merging, check whether `main` gained commits
-touching the same files since the PR's CI ran; if so, merge `origin/main` into the branch (merge,
-never rebase — see `commits.md`) and re-run CI rather than merging on a stale green. A local
-trial merge plus a targeted test run, then `git merge --abort`, is cheap insurance.
+touching the same files since the PR's CI ran; if so, merge `origin/main` into the branch, never
+rebase it, and re-run CI rather than merging on a stale green. A rebase rewrites commits that are
+already pushed and reviewed. A local trial merge plus a targeted test run, then
+`git merge --abort`, is cheap insurance.
 
 ## Path filters mean some checks never report
 
