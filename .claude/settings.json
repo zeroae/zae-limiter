@@ -84,7 +84,17 @@
       }
     ]
   },
+  "extraKnownMarketplaces": {
+    "zeroae": {
+      "source": {
+        "source": "github",
+        "repo": "zeroae/skills"
+      }
+    }
+  },
   "enabledPlugins": {
-    "dynamodb@zeroae": true
+    "dynamodb@zeroae": true,
+    "foresight@foresight-vendored": false,
+    "zae@zeroae": true
   }
 }
