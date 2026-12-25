@@ -1,0 +1,68 @@
+{
+  "labels": [
+    {
+      "name": "area:limiter",
+      "color": "1d76db",
+      "description": "Core rate limiting logic",
+      "was": [
+        "area/limiter"
+      ]
+    },
+    {
+      "name": "area:cli",
+      "color": "5319e7",
+      "description": "Command line interface",
+      "was": [
+        "area/cli"
+      ]
+    },
+    {
+      "name": "area:infra",
+      "color": "ededed",
+      "description": "CloudFormation, IAM, infrastructure",
+      "was": [
+        "area/infra"
+      ]
+    },
+    {
+      "name": "area:aggregator",
+      "color": "fbca04",
+      "description": "Lambda aggregator function",
+      "was": [
+        "area/aggregator"
+      ]
+    },
+    {
+      "name": "area:ci",
+      "color": "006b75",
+      "description": "CI/CD workflows",
+      "was": [
+        "area/ci"
+      ]
+    },
+    {
+      "name": "area:examples",
+      "color": "c5def5",
+      "description": "Example code and demos",
+      "was": [
+        "area/examples"
+      ]
+    },
+    {
+      "name": "area:local",
+      "color": "0e8a16",
+      "description": "Local development commands (LocalStack)",
+      "was": [
+        "area/local"
+      ]
+    },
+    {
+      "name": "area:loadtest",
+      "color": "d4c5f9",
+      "description": "Load testing infrastructure and tooling",
+      "was": [
+        "area/loadtest"
+      ]
+    }
+  ]
+}

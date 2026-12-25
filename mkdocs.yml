@@ -48,8 +48,11 @@ extra_javascript:
 # they are working documents, not user documentation. MkDocs builds every markdown
 # file under docs_dir whether or not it appears in `nav`, so without this they are
 # published and search-indexed on the public site.
+# docs/agents/ is left out for the same reason: it holds what an agent skill needs
+# to know about this repo (how it releases), not user documentation.
 exclude_docs: |
   plans/
+  agents/
 
 plugins:
   - search

@@ -1,8 +1,6 @@
 name: Task
 description: A specific piece of work (documentation, testing, etc.)
-title: "📋 "
 type: Task
-labels: []
 body:
   - type: textarea
     id: description
@@ -29,11 +27,14 @@ body:
       label: Area
       description: Which component does this relate to?
       options:
-        - area/limiter
-        - area/cli
-        - area/infra
-        - area/aggregator
-        - area/ci
+        - area:limiter
+        - area:cli
+        - area:infra
+        - area:aggregator
+        - area:ci
+        - area:examples
+        - area:local
+        - area:loadtest
         - Documentation
         - Testing
         - Unknown
