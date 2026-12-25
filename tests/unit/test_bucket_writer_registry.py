@@ -64,18 +64,29 @@ REPOSITORY = {
     "build_fill_write": (True, False),
     # ADR-155 (#820): the debit pair (positive adjustments, soft limits) and
     # the pinned re-expression a boundary since `xi` needs first.
-    "debit_fill_instants": (False, False),
+    "_debit_fill_pair": (False, False),
     "_reexpress_item": (False, False),
     "build_fill_return": (False, False),  # the exact return of a fill instant (ADR-155)
     "return_fill_instants": (False, False),
+    # #857: a return whose shard was split since its debit, spread over that
+    # shard and the shards split from it as exact returns in one transaction.
+    "_return_after_raise": (False, False),
     # (bypass shape: tc only, #311)
     # ADR-156 (#821): marker, then one transaction re-expressing every shard
     # and creating the new ones with no quota; freezes a legacy quota's gc.
     "raise_shards": (False, True),
-    # ADR-157 (#747): the flip resets every quota on shard 0 (tk, gc), the drain
-    # deletes the other shards, and the fold is `return_fill_instants`.
-    "collapse_shards": (True, True),
-    "_drain_shard": (True, False),
+    # ADR-157 (#747, #859): the walk closes shard 0 and fences the other shards
+    # (a marker, no balance; `_fence` sends each batch); the flip resets every
+    # quota on shard 0 (tk, gc) and takes in the closed shards' dripping
+    # balances; the drain deletes the shards, quotas included, charging shard 0
+    # what a shard the flip did not count owes; the last write removes shard
+    # 0's drain bookkeeping. Closed shards with no shard 0 are deleted.
+    "_close_and_flip": (False, False),
+    "_fence": (False, False),
+    "_flip_closed": (True, True),
+    "_drain_shards": (True, False),
+    "_drop_closed_shards": (True, False),
+    "_finish_drain": (False, False),
     "bump_shard_count": (False, False),  # shard_count on shard 0
     "_propagate_shard_count": (False, False),  # shard_count on siblings (R6 residual)
     "_freeze_and_raise_shard_counts": (False, True),  # the planner's raise, with the freeze
@@ -95,6 +106,8 @@ REPOSITORY = {
     "_update_item_retrying_conflict": NOT_BUCKET,
     # Its PutItem twin, for an entity's META create (review P2).
     "_put_item_retrying_conflict": NOT_BUCKET,
+    # Sends a stamp its caller built, leaving it to the SDK's retries (#731).
+    "_update_stamp": NOT_BUCKET,
     # Config, registry, audit and version items.
     "_cleanup_entity_config_registry": NOT_BUCKET,
     "_initialize_version_record": NOT_BUCKET,
@@ -146,6 +159,7 @@ PROVISIONER = {
 
 _WRITE = re.compile(
     r"update_item\(|_update_item_retrying_conflict\(|_put_item_retrying_conflict\(|put_item\("
+    r"|_update_stamp\("
     r"|delete_item\("
     r"|transact_write_items\("
     r'|"Update"\s*:|"Put"\s*:|"Delete"\s*:|"UpdateExpression"|UpdateExpression='
@@ -240,7 +254,7 @@ def test_only_grant_writers_write_gc():
         "_freeze_and_raise_shard_counts",
         "repair_created_quota_shard",
         "raise_shards",
-        "collapse_shards",
+        "_flip_closed",
         "get_or_create_bucket",
         "purge_namespace",
         "try_refill_bucket",
@@ -279,13 +293,18 @@ RAISE_MARKER = {
     "_speculative_consume_once": True,
     "_speculative_consume_fill": "build_fill_write",
     "build_fill_write": True,
-    "debit_fill_instants": "build_fill_write",
+    "_debit_fill_pair": "build_fill_write",
     "_reexpress_item": True,
     "build_fill_return": True,
     "return_fill_instants": "build_fill_return",
+    "_return_after_raise": "build_fill_return",
     "raise_shards": "the raise itself: its marker refuses another's",
-    "collapse_shards": "the flip and the drain delete carry schema.raise_guard (shard_lower)",
-    "_drain_shard": "the delete carries schema.raise_guard (shard_lower.drain_delete)",
+    "_close_and_flip": "the close refuses a live marker (close_root)",
+    "_fence": "each fence refuses a live marker (fence_batch)",
+    "_flip_closed": "the flip is pinned on the collapse's own fence (plan_flip)",
+    "_drain_shards": "each delete is pinned on the fence, or on no live marker (drain_delete)",
+    "_drop_closed_shards": "each delete is pinned on the fence it read (drain_delete)",
+    "_finish_drain": "removes only drain_count, which no raise reads while it is set",
     "bump_shard_count": _NEVER_DRIPPING,
     "_propagate_shard_count": _NEVER_DRIPPING,
     "_propagate_window_start": _QUOTA_ONLY + " (a session window's ws, and vu)",
@@ -487,8 +506,8 @@ def test_the_gc_detector_sees_a_gc_write():
         grant_counts={"cal": 4},
         pin_shard_count=4,
     )["Update"]
-    freeze = repo._build_quota_count_freeze("e", "r", 1, 4, [("cal", 2)])
-    aggregator_freeze = processor._quota_count_freeze({"PK": "p", "SK": "s"}, 4, [("cal", 2)])
+    freeze = repo._build_quota_count_freeze("e", "r", 1, 4, [("cal", 2)], 0)
+    aggregator_freeze = processor._quota_count_freeze({"PK": "p", "SK": "s"}, 4, [("cal", 2)], 0)
     assert _writes_gc(normal) and _writes_gc(freeze) and _writes_gc(aggregator_freeze)
 
 

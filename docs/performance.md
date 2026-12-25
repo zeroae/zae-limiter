@@ -21,7 +21,7 @@ Each zae-limiter operation has specific DynamoDB capacity costs. Use this table 
 | `acquire()` speculative cascade fallback (parent refill helps) | 1 | 3 | Child stays consumed; parent-only read of the parent's bucket and META (1 RCU, #684) + single-item write (1 WCU) |
 | `acquire()` retry (contention) | 0 | 1 | ADD-based writes don't require re-read |
 | `acquire()` with adjustments | 0 | +1 per entity | Independent writes via `write_each()` (1 WCU each) |
-| `acquire()` rollback (on exception) | 0 | +1 per entity | Independent compensating writes (1 WCU each) |
+| `acquire()` rollback (on exception) | 0 | +1 per entity | Independent compensating writes (1 WCU each). More when the bucket was split while the lease was open, see [below](#write-sharding-automatic-pre-shard-buckets) |
 | Aggregator bucket refill (per active bucket) | 0 | 1 | Proactive refill via Lambda; 1 WCU even if the lock is lost |
 | `acquire(limits=None)` with config cache miss | +3 | 0 | +3 GetItem operations for config hierarchy |
 | `acquire()` slow-path disabled walk (per entity) | +1.5 | 0 | ADR-125 gate: uncached 3-key BatchGetItem (entity, entity `_default_`, resource config). Cascade pays it per entity; the speculative fast path pays 0 |
@@ -278,6 +278,18 @@ refill across any window ([ADR-153](adr/153-admission-contract-for-dripping-limi
 raise splits each shard's balance at the new share in the same transaction that creates the
 new shards, so there is no transient above the configured capacity.
 
+**When a split fails:** a hot shard is split by a raise (a bucket holding a dripping limit) or
+by a doubling (a quota-only bucket). One that loses a race or is throttled is tried again at the
+next `wcu` exhaustion; a throttle is logged as a warning. One that fails for any other reason is
+logged at `ERROR` by the client, as `shard split for resource=<resource> failed (<error codes>);
+the request is decided on the shard it has`, and the slow path decides the request on that shard
+(#868): the bucket keeps limiting, but its hot shard is not split while the failure lasts, so
+alert on that message. After a connection failure the raise's markers can stay until they lapse
+(2 s), and a request that meets one gets the short contended 429. The entity id is never logged.
+A split that IAM denies raises `PermissionDenied` instead, and one whose arithmetic overflows
+raises `RateLimiterUnavailable`, each under both `on_unavailable` modes
+([ALLOW never covers permission errors](guide/unavailability.md#allow-never-covers-permission-errors)).
+
 A **quota** (`Limit.quota()`) never refills, so it is handled differently: a new shard is funded
 by an atomic move off the shard whose grant covers it — or, when no shard covers it, by a fresh
 share — and each shard's ceiling is the share it was granted, not the current share. A doubling
@@ -285,12 +297,21 @@ therefore neither creates nor destroys quota allowance
 ([ADR-145](adr/145-sharded-quota-conserves-allowance.md)). A shard creation that moves tokens
 reads the entity's other shards once and writes one transaction carrying the new shard, the donor's debit and the owner check (6 WCU), once per shard,
 then reads shard 0's count once (1 RCU) to catch a doubling that landed while it was being
-created.
+created. A shard that gets a fresh share is planned from a strongly consistent read of every
+shard slot below the count (1 RCU a slot, at most 32), so a shard the index has not listed yet
+still covers its slots.
 
 **Works without the aggregator:** Deployments using `--no-aggregator` get the same
 write-sharding behaviour. A raise costs `5S + 2` WCU from `S` to `2S` shards (82 WCU at the last
 step, 16 to 32); a quota-only bucket's new shard costs one slow-path acquire to create, once,
 instead of being pre-created from the stream.
+
+**Refunds across a split:** when a bucket is raised while a lease is open, a rollback,
+`release()` or negative `adjust()` of a dripping limit follows the tokens to the shards split
+from the one it was debited on (#857). It costs 2 WCU instead of 1 when the refund fits on its
+own shard. Otherwise it reads the shards split from it (1 RCU each) and writes one transaction:
+1 RCU + 5 WCU at two shards, 7 RCU + 17 WCU at eight when the refund reaches all of them. Each
+such refund pays this once; a refund with no split in between still costs 1 WCU.
 
 **Known limitation — a single request cannot exceed `capacity // shard_count`.** No shard ever
 holds more than its share, so once a bucket has sharded, a request larger than one share is
@@ -453,8 +474,9 @@ speculative acquire() latency breakdown (in-region, success):
 !!! note "Single-item vs Transaction writes"
     Non-cascade `acquire()` writes a single composite bucket item, so `transact_write()`
     dispatches it as a plain UpdateItem (1 WCU). Cascade mode with 2 items uses
-    TransactWriteItems (2 WCU per item). Adjustments and rollbacks always use
-    independent single-item writes via `write_each()` (1 WCU each).
+    TransactWriteItems (2 WCU per item). Adjustments and rollbacks use
+    independent single-item writes (1 WCU each), except a refund that a shard split spread
+    over several shards, which is one transaction (#857).
 
 ### Environment Selection
 
@@ -828,6 +850,7 @@ acquire(entity_id, resource, consume)   [cache hit: cascade=True, parent_id know
    |  +- No ALL_OLD (missing) -> Compensate child, SLOW PATH
    |  +- Missing limit -> Compensate child, SLOW PATH
    |  +- Refill won't help -> Compensate child, RateLimitExceeded
+   |  +- Refill would help, limits= override -> Compensate child, SLOW PATH
    |  +- Refill would help -> Parent-only slow path (keep child)
    |     +- Parent acquire succeeds -> DONE (2 RT, 0.5 RCU, 3 WCU)
    |     +- Parent acquire fails -> Compensate child, SLOW PATH
@@ -836,7 +859,7 @@ acquire(entity_id, resource, consume)   [cache hit: cascade=True, parent_id know
 
 The `ReturnValuesOnConditionCheckFailure=ALL_OLD` response provides the current bucket state on failure, allowing the limiter to determine whether refill would help without an additional read.
 
-**Deferred cascade compensation:** When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails.
+**Deferred cascade compensation:** When the child speculative write succeeds but the parent fails with "refill would help", the child's consumption is kept in place while a parent-only slow path is attempted. This avoids compensating the child (1 WCU), re-reading it (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). Instead, only the parent is read (0.5 RCU) and written via a single-item UpdateItem (1 WCU). Compensation only happens when the parent-only path also fails. A request carrying `acquire(limits=...)` is the exception (#886): the parent-only path plans the parent from its stored config, so such a request compensates the child and takes the full slow path, about 4 WCU more plus the child's read.
 
 **Entity metadata cache (issue #318):** `Repository._entity_cache` stores `{entity_id: (cascade, parent_id)}` as immutable metadata with no TTL. After the first acquire populates the cache (from `ALL_NEW` on speculative success or from the entity META record on slow path), subsequent cascade acquires fire child and parent speculative writes concurrently via `asyncio.gather` inside `speculative_consume()`. This reduces cascade latency from 2 sequential round trips to 1 parallel round trip while maintaining the same WCU cost. In sync mode, `asyncio.gather` is transformed to `self._run_in_executor(lambda: a, lambda: b)` using a lazy `ThreadPoolExecutor(max_workers=2)` for true parallel execution.
 

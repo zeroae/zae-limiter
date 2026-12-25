@@ -39,6 +39,39 @@ Infrastructure errors that trigger on_unavailable:
     with one unreadable limit supplies none of its limits rather than silently dropping the
     one.
 
+## A lost reply is not retried
+
+Most infrastructure errors are retried by the AWS SDK before the limiter sees them. One kind
+of request is not: a write to a single bucket item that moves a balance (a debit, a refund or
+an adjustment) and whose outcome is unknown, because no reply arrived, the reply was a 408 or
+a 5xx, or its body failed the checksum. Sending it again after it landed would apply it twice,
+and a refund applied twice admits more than the limit.
+
+The limiter sends that write once and reports the error:
+
+| Write whose reply is lost | `BLOCK` | `ALLOW` |
+|---------------------------|---------|---------|
+| The debit of `acquire()` | `RateLimiterUnavailable`. If the debit landed it is not refunded | The request is admitted on a degraded lease |
+| The debit of `lease.consume()` | `RateLimiterUnavailable` from the call. The lease stays open | The call returns without recording its amount on the lease, which stays open and enforced |
+| The refund after your block raised | Logged at WARNING and not sent again; your exception propagates as usual | Same |
+| An `adjust()` or `release()`, written on exit | The SDK's error is raised from the `async with` block | Same |
+
+What this costs depends on whether the write landed, which the limiter cannot know:
+
+- **It landed.** A debit is counted against the entity. Under `BLOCK` the request was refused,
+  so those tokens served nothing (under-admission by that request's tokens); under `ALLOW` the
+  request ran and is counted. For a cascading entity the child and the parent are written
+  together, and the one that landed is not refunded when the other's reply is lost. A refund
+  or an adjustment that landed is simply done.
+- **It did not land.** A debit was not counted: under `ALLOW` the request is admitted
+  uncounted. A refund was not made, so that request's tokens stay counted (under-admission).
+  A positive `adjust()` is not recorded.
+
+Either way no tokens are handed back twice. Throttling is a refusal, so a throttled write is
+still retried, and so are reads, multi-item transactions (DynamoDB deduplicates them by request
+token) and writes that only stamp a bucket (a limit change, a disable, a shard count): sent a
+second time, a stamp writes the same values or is refused.
+
 ## ALLOW never covers permission errors
 
 An `AccessDeniedException` from DynamoDB — a principal missing an IAM action that `acquire()`
@@ -54,6 +87,11 @@ missing permission does not heal, and the write it blocks is the one that would 
 entity's bucket: no bucket ever exists, so `ALLOW` would admit every request from then on with
 no limit at all, and nothing would report it. DynamoDB reports a denied write the same way
 whether it is a single `UpdateItem` or one item inside a `TransactWriteItems`.
+
+Only a denial raised inside `acquire()` (or `lease.consume()`) counts. Calling `acquire()` from
+an `except` block that is handling a permission error of your own, such as a denied S3 call, does
+not turn a later DynamoDB outage into `PermissionDenied`: under `ALLOW` that request proceeds
+unlimited, as for any outage.
 
 `PermissionDenied` is a subclass of `RateLimiterUnavailable`, so a handler written for `BLOCK`
 already catches it. Its message carries AWS's own text, which names the missing action, and a

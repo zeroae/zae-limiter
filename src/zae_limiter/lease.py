@@ -6,7 +6,7 @@ import random
 import warnings
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import InitVar, dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import fill_instant
 from .bucket import (
@@ -51,15 +51,19 @@ from .schema import (
     BUCKET_FIELD_WA,
     BUCKET_FIELD_WS,
     BUCKET_FIELD_XI,
+    COLLAPSE_FENCE,
     WCU_LIMIT_NAME,
     bucket_attr,
     calculate_bucket_ttl_seconds,
     calculate_ttl,
     decode_stamp,
     explicit_schedule_overrides,
+    generation_pin,
     parse_bucket_pk,
     raise_deadline,
 )
+from .shard_lower import stored_generation
+from .write_errors import failure_codes
 
 # TransactionConflict retry constants (Issue #332)
 _CONFLICT_MAX_RETRIES = 3
@@ -194,6 +198,11 @@ class LeaseEntry:
     # limit). `_commit_initial` appends it to the same transaction, after
     # every bucket item, so the move is atomic (I5).
     _donor_debit: QuotaDonorDebit | None = None
+    # ADR-157, #858: the bucket generation this pass's quota plan was made on
+    # (the siblings it read were kept or left out by it), or None: no plan, or
+    # none known then. `_commit_initial` plans again when it is no longer the
+    # one this process knows, or not the one shard 0 was read at.
+    _plan_generation: int | None = None
     # A dripping limit on a shard this pass creates empty, because others of
     # its bucket exist (ADR-156). A rejected pass still writes the create, with
     # nothing consumed, or the shard would never exist to refill: every later
@@ -215,6 +224,11 @@ class LeaseEntry:
     # (a fast-path lease reads it off its `ALL_NEW` state): what an exact
     # return of a fill instant is pinned on.
     _fill_xi: int | None = None
+    # A soft fill instant's debit not known to have landed (#819: it is sent
+    # after admission and may be given up). A refund of it must not follow a
+    # raise to another shard (#857): there it would find room the raise moved,
+    # and return tokens this lease never took.
+    _debit_lost: bool = False
     # #311: admitted under bypass. Fixed for the life of the lease: the initial
     # write, adjustments, release and rollback touch `tc` only, so tokens a
     # bypassed request never debited are never owed, even if the bypass is
@@ -283,8 +297,10 @@ def credit_ceilings(
                 period_image.limit(name) if period_image is not None else None,
                 image.item_sched if image is not None else None,
             )
-        except Exception:
-            logger.warning("Could not check a credit against its ceiling", exc_info=True)
+        except Exception as exc:
+            # Its type only: an error's text or a traceback can quote the
+            # item, whose key holds the entity id (#893).
+            logger.warning("Could not check a credit against its ceiling (%s)", failure_codes(exc))
     return ceilings
 
 
@@ -319,6 +335,9 @@ def credit_ceiling(
     credit is dropped too. An operator reset (ADR-149) crosses no edge, so it
     also pins the reset count ``b_{name}_rn`` from the newest view.
 
+    Every credit also carries the bucket generation its state was read at
+    (ADR-157, #858), so it never lands on an item that replaced the debit's.
+
     The one place the ceiling and its pins are decided, with
     ``Repository._credit_limit_terms`` the one place they become condition
     terms: a new input to the ceiling extends both, as a quota's top-up
@@ -350,6 +369,7 @@ def credit_ceiling(
             sched_raw=None,
             quota=quota,
             quota_period=period,
+            generation=state.stored_generation,
         )
     return CreditCeiling(
         ceiling_milli=int(state.ceiling_milli(now_ms)),
@@ -359,6 +379,7 @@ def credit_ceiling(
         topped_up_milli=limit_image.topped_up_milli,
         quota=quota,
         quota_period=period,
+        generation=state.stored_generation,
     )
 
 
@@ -411,16 +432,26 @@ async def write_credit(
 
     ``tokens=False`` is a bypassed item's adjustment (#311): it writes ``tc``
     only, so there is no balance to bound and no ceiling or period applies —
-    a counter credit can admit nothing (review D6). ``counter=False`` is the
+    a counter credit can admit nothing (review D6). It is still pinned on the
+    bucket generation its ceilings carry (#858), like every credit here: a
+    failed pin reads as "the bucket is gone". ``counter=False`` is the
     opposite, ``tk`` only: the bypass refund (#311), whose consumption stays
     counted; its credit trims itself like any other.
     """
     if not tokens:
         item = repository.build_composite_adjust(
-            entity_id=entity_id, resource=resource, deltas=deltas, shard_id=shard_id, tokens=False
+            entity_id=entity_id,
+            resource=resource,
+            deltas=deltas,
+            shard_id=shard_id,
+            # Only for the generation each credit is pinned on (#858).
+            ceilings=ceilings,
+            tokens=False,
         )
-        if item:
-            await _write_unless_gone(repository, item, resource)
+        if item and not await _write_unless_gone(repository, item, resource):
+            await _write_debits_alone(
+                repository, entity_id, resource, deltas, shard_id, {"tokens": False}
+            )
         return
     unknown = {
         name
@@ -491,7 +522,8 @@ async def _write_trimmed(
         if ceiling.quota_period is not None and deltas.get(name, 0) < 0
     }
     if not guarded:
-        await _write_unless_gone(repository, trimmed, resource)
+        if not await _write_unless_gone(repository, trimmed, resource):
+            await _write_debits_alone(repository, entity_id, resource, deltas, shard_id, shape)
         return
     try:
         await repository.write_each([trimmed])
@@ -503,11 +535,13 @@ async def _write_trimmed(
             resource=resource,
             deltas={name: delta for name, delta in deltas.items() if name not in guarded},
             shard_id=shard_id,
+            # Still pinned on the bucket generation (#858).
+            ceilings={name: c for name, c in ceilings.items() if name not in guarded},
             trim=True,
             **shape,
         )
-        if rest:
-            await _write_unless_gone(repository, rest, resource)
+        if rest and not await _write_unless_gone(repository, rest, resource):
+            await _write_debits_alone(repository, entity_id, resource, deltas, shard_id, shape)
         for name in sorted(guarded):
             single = repository.build_composite_adjust(
                 entity_id=entity_id,
@@ -532,12 +566,16 @@ async def _write_trimmed(
 
 async def _write_unless_gone(
     repository: "RepositoryProtocol", item: dict[str, Any], resource: str
-) -> None:
-    """Write an adjust item whose only condition is that the item exists.
+) -> bool:
+    """Write an adjust item whose only condition is that its bucket is still there.
 
-    A failed condition means the bucket was swept or deleted since the lease
-    saw it: nothing to adjust, and a stub must not be created (#721). The
-    entity id is never logged (`py/clear-text-logging-sensitive-data`).
+    A failed condition means the bucket was swept, deleted or replaced by one
+    of another generation since the lease saw it: nothing to adjust, and a
+    stub must not be created (#721). The entity id is never logged
+    (`py/clear-text-logging-sensitive-data`).
+
+    Returns:
+        Whether the write landed.
     """
     try:
         await repository.write_each([item])
@@ -545,6 +583,34 @@ async def _write_unless_gone(
         if not _is_condition_check_failure(exc):
             raise
         logger.debug("adjustment skipped: the bucket for resource=%s is gone", resource)
+        return False
+    return True
+
+
+async def _write_debits_alone(
+    repository: "RepositoryProtocol",
+    entity_id: str,
+    resource: str,
+    deltas: dict[str, int],
+    shard_id: int,
+    shape: dict[str, Any],
+) -> None:
+    """Send an adjustment's debits again after its credits found no bucket to land on (#858).
+
+    A credit is pinned on its debit's bucket generation, and the pin is one
+    condition on the whole write, so the debits of a mixed adjustment fail
+    with it. A debit is owed by whatever bucket is at the key: it is sent
+    alone, conditioned only on the item existing. Nothing is sent for an
+    adjustment with no debit, or with nothing but debits (never pinned).
+    """
+    debits = {name: delta for name, delta in deltas.items() if delta > 0}
+    if not debits or len(debits) == len(deltas):
+        return
+    item = repository.build_composite_adjust(
+        entity_id=entity_id, resource=resource, deltas=debits, shard_id=shard_id, **shape
+    )
+    if item:
+        await _write_unless_gone(repository, item, resource)
 
 
 _CreditWrite = tuple[
@@ -553,6 +619,22 @@ _CreditWrite = tuple[
 """(entity_id, resource, shard_id, deltas, ceilings, pin, shape) for one adjust write (#721).
 
 ``shape`` is ``_bypass_shape``'s keywords for ``write_credit`` (#311)."""
+
+
+class _FillReturn(NamedTuple):
+    """One exact return of fill-instant debits to one bucket item (#819)."""
+
+    entity_id: str
+    resource: str
+    shard_id: int
+    returns: dict[str, tuple[int, BucketState]]
+    """Per limit, the millitokens returned and the state its debit was computed against."""
+    expressed_ms: int
+    """The item's ``xi`` once the lease's commit landed: what the return is pinned on."""
+    shard_count: int
+    """The bucket's shard count when the debit was made."""
+    reserved: dict[str, int]
+    """Per limit, what the lease itself debited on the item, in millitokens (:func:`_split_as`)."""
 
 
 class PeriodNotAppliedError(RateLimitExceeded):
@@ -581,6 +663,9 @@ class SeedNotAppliedError(RateLimitExceeded):
     request was not short of anything, it lost two writes in a row to other
     writers, so a second loss stands as "retry shortly" — never a rejection on
     a soft limit's own balance (ADR-151 decision 1).
+
+    Also raised for a create that lost its race twice (#858): no debit failed,
+    so the item that won is planned against from a fresh read.
     """
 
     def __init__(self, statuses: list[LimitStatus]) -> None:
@@ -1000,8 +1085,9 @@ class Lease:
         can raise inside the caller's block.
 
         A rejected call debits nothing and leaves the lease open. A call that
-        landed is rolled back with the lease when the block raises, and
-        committed with it otherwise; ``lease.consumed`` includes it, and it is
+        landed is rolled back with the lease when the block raises an
+        ``Exception``, and kept with it otherwise (a normal exit, or a
+        cancellation, #869); ``lease.consumed`` includes it, and it is
         never written again at exit. Under ``on_unavailable=ALLOW`` a backend
         error lets the call through unwritten, as it lets ``acquire()``
         through. The amounts may land on another shard of the bucket than
@@ -1202,6 +1288,9 @@ class Lease:
 
         now_ms = self.repository._now_ms()
         repo = self.repository
+        # A shard a collapse closed (ADR-157, #859): re-plan on shard 0 when
+        # the collapse has flipped, else the contention below.
+        await _check_fenced_siblings(repo, (*self.entries, *self._carriers), self.entries, now_ms)
         if any(
             entry.state.raise_until_ms is not None and entry.state.raise_until_ms > now_ms
             for entry in (*self.entries, *self._carriers)
@@ -1218,6 +1307,10 @@ class Lease:
         for entry in (*self.entries, *self._carriers):
             key = (entry.entity_id, entry.resource, entry._shard_id)
             groups.setdefault(key, []).append(entry)
+        # #858: a sibling whose generation is not the one this process knows is
+        # settled against shard 0 here, before any item is built: a create's
+        # `Put` and its shard-0 guard must be built from one view of the cache.
+        await _check_sibling_generations(repo, list(groups.items()), self.entries, now_ms)
 
         # Build transaction items
         items: list[dict[str, Any]] = []
@@ -1584,9 +1677,14 @@ class Lease:
                     soft_stamps[e.limit.name] = wanted
                     soft_reads[e.limit.name] = e.state.soft_until_ms
                 # What a return is pinned on (ADR-155): the `xi` this write
-                # stamps, which it stamps only with a fill instant to write.
+                # stamps, which it stamps only with a fill instant to write,
+                # a seed's included (#862: a lease that seeded every limit
+                # recorded none, and its refunds were never sent).
                 # Otherwise the item keeps the `xi` it was read with.
-                if fill_writes and stamped is not None:
+                stamps_xi = bool(fill_writes) or any(
+                    e._seed and e.state.fill_instant is not None for e in group_entries
+                )
+                if stamps_xi and stamped is not None:
                     fill_xis[(entity_id, resource, shard_id)] = stamped
                 items.append(
                     repo.build_composite_normal(
@@ -1666,14 +1764,7 @@ class Lease:
                         # seed's included: a seed is expressed at `stamped`,
                         # and under an older `xi` it would be read from there,
                         # across a boundary it was never expressed across.
-                        expressed=(
-                            _expressed(group_entries)
-                            if fill_writes
-                            or any(
-                                e._seed and e.state.fill_instant is not None for e in group_entries
-                            )
-                            else None
-                        ),
+                        expressed=_expressed(group_entries) if stamps_xi else None,
                         pin_shard_count_equal=next(
                             (
                                 e.state.shard_count
@@ -1710,6 +1801,9 @@ class Lease:
                 by_bucket.setdefault((entry.entity_id, entry.resource), []).append(
                     entry._donor_debit
                 )
+        # #858: every write of an existing item is pinned on the bucket
+        # generation it was planned at, so it cannot land on a replacement.
+        _pin_admission_generations(repo, list(groups.items()), items, self.entries, now_ms)
         donor_items: list[dict[str, Any]] = []
         for (entity_id, resource), debits in by_bucket.items():
             donor_items += repo.build_quota_donor_debits(entity_id, resource, debits)
@@ -1807,6 +1901,13 @@ class Lease:
                 creates_lose_races=True,
             )
         if lost_bypass:
+            if condition_exc is not None and _generation_moved(
+                condition_exc, list(groups.items()), items[: len(groups)]
+            ):
+                # Not a cleared bypass: the bucket was replaced since the read
+                # (#858). Nothing was written, and the replacement is planned
+                # from its own item, not enforced on this pass's say-so.
+                raise _contention_rejection(self.entries, now_ms) from condition_exc
             # The bypass was cleared since this pass read config (#311). The
             # whole transaction rolled back; the acquire is planned again,
             # enforced, rather than retried bypass-shaped or debited here.
@@ -1937,6 +2038,9 @@ class Lease:
                     now_ms=now_ms,
                 )
 
+            # The item each lost create's debit lands on, when it is the item
+            # the create planned (#862).
+            winner_images: dict[tuple[str, str, int], CreditImage | None] = {}
             retry_items: list[dict[str, Any]] = []
             # Group behind each retry item, so a re-issued Put that loses its
             # own create race on the retry can be downgraded in place.
@@ -1951,6 +2055,10 @@ class Lease:
                     retry_items.append(items[idx])
                     retry_groups.append((key, group_entries))
                     continue
+                if group_entries[0]._is_new and condition_exc is not None:
+                    winner_images[key] = _adopt_winner(
+                        condition_exc, list(groups), key, group_entries, items[idx]
+                    )
                 retry_item = _consumption_only(*key, group_entries)
                 if retry_item is not None:
                     retry_items.append(retry_item)
@@ -1986,6 +2094,7 @@ class Lease:
                     now_ms,
                     retry_items,
                 )
+                _pin_admission_generations(repo, retry_groups, retry_items, self.entries, now_ms)
                 try:
                     retry_attrs = await _transact_retrying_conflict(
                         repo, retry_items + retry_checks + retry_shard_guards
@@ -2021,6 +2130,9 @@ class Lease:
                         )
                         if isinstance(item, dict) and "Put" in item and failed_here:
                             key, group_entries = retry_groups[i]
+                            winner_images[key] = _adopt_winner(
+                                retry_exc, [k for k, _g in retry_groups], key, group_entries, item
+                            )
                             fallback = _consumption_only(*key, group_entries)
                             if fallback is not None:
                                 downgraded.append(fallback)
@@ -2036,6 +2148,8 @@ class Lease:
                         [group for _key, group in retry_groups], codes
                     )
                     if lost_bypass:
+                        if _generation_moved(retry_exc, retry_groups, retry_items):
+                            raise _contention_rejection(self.entries, now_ms) from retry_exc
                         raise BypassLostError(lost_bypass) from retry_exc
                     if not lost_put or retry_attempt == 1:
                         # Index-aligned with the items that were sent, so each
@@ -2049,9 +2163,21 @@ class Lease:
                             # A raise took the item between the read and the
                             # retry (ADR-156): refused, nothing debited.
                             raise _contention_rejection(self.entries, now_ms) from retry_exc
-                        if _still_unseeded(
-                            retry_unseeded, images, bool(retry_maybe_missing)
-                        ) and not _genuinely_short(retry_groups, images, now_ms):
+                        if _generation_moved(retry_exc, retry_groups, retry_items):
+                            # The bucket was replaced between the read and the
+                            # retry (#858): its balance is another bucket's,
+                            # and nothing was debited.
+                            raise _contention_rejection(self.entries, now_ms) from retry_exc
+                        # A create that lost its race again failed no debit,
+                        # and its winner's image is the only one there is: a
+                        # rejection built from it would report every other
+                        # item from memory, as exceeded. The acquire re-plans
+                        # like one whose seed did not land; a real shortfall
+                        # is then rejected from a fresh read.
+                        if lost_put or (
+                            _still_unseeded(retry_unseeded, images, bool(retry_maybe_missing))
+                            and not _genuinely_short(retry_groups, images, now_ms)
+                        ):
                             raise SeedNotAppliedError(
                                 _contention_rejection(self.entries, now_ms).statuses
                             ) from retry_exc
@@ -2101,6 +2227,13 @@ class Lease:
             # or past the first edge after the read's `rf`, and a roll moves
             # `ws`, so the guard can only drop the credit, never land it in
             # the wrong period.
+            #
+            # A create that lost its race read nothing: its view of the item
+            # is the winner's, as the lost `Put` returned it (#862). That is
+            # the item before the retry's debit, so the same argument holds.
+            for key, winner in winner_images.items():
+                if winner is not None and key not in credit_images:
+                    credit_images[key] = winner
 
         # Record initial consumed amounts after successful write
         self._initial_committed = True
@@ -2111,8 +2244,17 @@ class Lease:
             entry._fill_xi = fill_xis.get(key)
             if key in credit_images:
                 entry._image = entry._period_image = credit_images[key]
-            elif key in period_images:
+            if key in period_images:
                 entry._period_image = period_images[key]
+            if entry.state.stored_generation is None:
+                # A state not read off an item takes the generation of the
+                # item its write landed on, which every refund is pinned on
+                # (#858): the one the rest of its item was read at (a limit
+                # seeded there) or its create lost to, else the one the write
+                # left (a create).
+                entry.state.stored_generation = _group_generation(groups[key])
+            if entry.state.stored_generation is None and entry._period_image is not None:
+                entry.state.stored_generation = entry._period_image.generation
 
         # The lease is committed before the repair and the fan-out run:
         # nothing either does (both swallow their own failures) can leave it
@@ -2124,13 +2266,20 @@ class Lease:
         self._record_written_states(
             groups, [] if condition_failed else written_images, condition_failed
         )
-        if not condition_failed:
-            await self._repair_created_quota_shards(quota_creates)
-            await self._fan_out_windows(window_fanouts)
-        elif reissued_creates:
-            await self._repair_created_quota_shards(
-                [c for c in quota_creates if (c[0], c[1], c[2]) in reissued_creates]
-            )
+        try:
+            if not condition_failed:
+                await self._repair_created_quota_shards(quota_creates)
+                await self._fan_out_windows(window_fanouts)
+            elif reissued_creates:
+                await self._repair_created_quota_shards(
+                    [c for c in quota_creates if (c[0], c[1], c[2]) in reissued_creates]
+                )
+        except BaseException:
+            # Both steps swallow their own failures, so this is a cancellation
+            # (#869): the commit landed, the caller will never hold the lease,
+            # and nothing else would refund it.
+            await self._rollback()
+            raise
 
     async def _send_commit(
         self, items: list[dict[str, Any]], carries_moves: bool, now_ms: int
@@ -2144,6 +2293,13 @@ class Lease:
         them can let a conflict escape raw: under ``on_unavailable=ALLOW`` a
         raw error is an unlimited degraded lease.
 
+        Only an answer from DynamoDB is acted on (#731). A commit whose reply
+        is lost may have landed: a transaction is re-sent by the SDK under its
+        ``ClientRequestToken`` and answered without being applied twice, and a
+        one-item commit (a plain ``UpdateItem`` / ``PutItem``) is not re-sent
+        at all. Either way an error that is not an answer propagates
+        unchanged, and nothing here reads it as a lost condition.
+
         Returns:
             None when the transaction landed, or the exception when it failed
             a condition (checked first: a lost lock routes to the
@@ -2155,7 +2311,8 @@ class Lease:
                 ADR-145 move; nothing was written and the caller re-plans.
             RateLimitExceeded: Sustained contention otherwise — the contended
                 429 (#724); nothing was debited.
-            Exception: Any other error, unchanged.
+            Exception: Any other error, unchanged; one with no answer from
+                DynamoDB leaves it unknown whether the commit landed.
         """
         attempt = 0
         while True:
@@ -2273,13 +2430,13 @@ class Lease:
                 await self.repository.repair_created_quota_shard(
                     entity_id, resource, shard_id, created_count, names
                 )
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "quota shard count repair failed for resource=%s shard=%d; the "
+                    "quota shard count repair failed for resource=%s shard=%d (%s); the "
                     "shard keeps its created count until a doubling reaches it",
                     resource,
                     shard_id,
-                    exc_info=True,
+                    failure_codes(exc),
                 )
 
     async def _claim_owner_stamps(
@@ -2310,6 +2467,8 @@ class Lease:
         for key, group_entries in groups.items():
             owner = next((e for e in group_entries if e._stamp_owner), None)
             image = images.get(key)
+            if group_entries[0]._is_new:
+                continue  # a create that lost its race stamped no owner
             if owner is None or owner._parent_incarnation is None or image is None:
                 continue
             stored = image.get(BUCKET_FIELD_PINC, {}).get("S")
@@ -2320,12 +2479,12 @@ class Lease:
                     await self.repository.restamp_owner_if_current(*key, owner._parent_incarnation)
                     or claimed
                 )
-            except Exception:
+            except Exception as error:
                 logger.warning(
-                    "could not claim a predecessor's bucket for resource=%s shard=%d",
+                    "could not claim a predecessor's bucket for resource=%s shard=%d (%s)",
                     key[1],
                     key[2],
-                    exc_info=True,
+                    failure_codes(error),
                 )
         return claimed
 
@@ -2361,12 +2520,12 @@ class Lease:
                 written = await self.repository._propagate_window_start(
                     entity_id, resource, shard_id, shard_count, windows
                 )
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "duration-window fan-out failed for resource=%s; siblings will "
+                    "duration-window fan-out failed for resource=%s (%s); siblings will "
                     "anchor their own windows until one converges them",
                     resource,
-                    exc_info=True,
+                    failure_codes(exc),
                 )
                 continue
             expected = (shard_count - 1) * len(windows)
@@ -2377,6 +2536,19 @@ class Lease:
                     expected,
                     resource,
                 )
+
+    def _close_keeping_consumption(self) -> None:
+        """Close a lease whose block ended on something that is not an ``Exception`` (#869).
+
+        A cancellation inside the block keeps what the lease consumed and
+        writes nothing at the exit, neither a rollback nor the block's
+        adjustments. The lease is over all the same: left open, a reference
+        kept past the block still admitted ``consume()`` calls and queued
+        adjustments nothing would ever write.
+        """
+        for inner in self._consumes:
+            inner._committed = True
+        self._committed = True
 
     async def _commit_adjustments(self) -> None:
         """Write post-enter adjustment deltas to DynamoDB on context exit (Issue #309).
@@ -2449,8 +2621,12 @@ class Lease:
 
         self._rolled_back = True
 
-        # Each `consume()` call landed on its own and is refunded on its own.
-        for inner in self._consumes:
+        # Each `consume()` call landed on its own and is refunded on its own,
+        # the one that landed at the highest shard count first (the newest
+        # on a tie): a call made after a raise made its room on its own
+        # shard, and the refund of a call from before it, spread after that
+        # raise, would fill it (#857).
+        for inner in _refund_order(self._consumes):
             await inner._rollback()
 
         # Nothing was written to DynamoDB, no compensation needed
@@ -2460,7 +2636,7 @@ class Lease:
         # Negate only what was written on enter
         writes = self._adjust_writes(lambda entry: -entry._initial_consumed * 1000)
         for exc in await self._send_fill_returns(
-            self._fill_returns(lambda entry: -entry._initial_consumed * 1000)
+            self._fill_returns(lambda entry: -entry._initial_consumed * 1000, consumes=False)
         ):
             logger.warning("Failed to return a fill instant on rollback (%s)", type(exc).__name__)
         for (
@@ -2527,14 +2703,24 @@ class Lease:
         return writes
 
     def _fill_returns(
-        self, delta_of: Callable[[LeaseEntry], int]
-    ) -> list[tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int]]:
+        self, delta_of: Callable[[LeaseEntry], int], *, consumes: bool = True
+    ) -> list[_FillReturn]:
         """The exact returns of this lease's fill-instant credits, per bucket item (#819).
 
-        ``(entity, resource, shard, returns, xi, shard_count)``: every entry
-        stored as a fill instant whose delta is negative, on an item written in
-        the enforce shape (a bypassed one never had its fill instant debited).
-        Pinned on the ``xi`` the item held once this lease's commit landed.
+        Every entry stored as a fill instant whose delta is negative, on an item
+        written in the enforce shape (a bypassed one never had its fill instant
+        debited). A soft debit not known to have landed is never returned
+        (#871): returned when it was never made, it would mint its tokens. So
+        when the lease holds one of a limit, on any shard, the return of that
+        limit is at most the debits of it that did land.
+        Pinned on the ``xi`` the item held once this lease's commit
+        landed. ``reserved`` is what this lease itself debited on the item per
+        limit, in millitokens: the most of a return that may follow a raise to
+        the shards split from its own (#857). Its ``consume()`` calls count
+        too (each a lease of its own, ADR-153), unless ``consumes`` is false:
+        a rollback refunds each call on its own, with its own debit. A debit
+        the raises since the return's own did not all split is left out
+        (:func:`_split_as`), and so is a soft debit not known to have landed.
         """
         groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
         for entry in self.entries:
@@ -2543,31 +2729,75 @@ class Lease:
         for (entity_id, resource, shard_id), group_entries in groups.items():
             if _bypass_shape(group_entries):
                 continue
-            credits = {
-                e.limit.name: (-delta_of(e), e.state)
-                for e in group_entries
-                if e.state.fill_instant is not None and delta_of(e) < 0
-            }
+            leases = (self, *self._consumes) if consumes else (self,)
+            credits = {}
+            for e in group_entries:
+                if e.state.fill_instant is None or delta_of(e) >= 0:
+                    continue
+                amount = -delta_of(e)
+                debits = [
+                    d
+                    for lease in leases
+                    for d in lease.entries
+                    if (d.entity_id, d.resource, d.limit.name)
+                    == (entity_id, resource, e.limit.name)
+                ]
+                if any(d._debit_lost for d in debits):
+                    landed = sum(
+                        d._initial_consumed for d in debits if not (d._debit_lost or d._bypass)
+                    )
+                    amount = min(amount, landed * 1000)
+                if amount > 0:
+                    credits[e.limit.name] = (amount, e.state)
             if not credits:
                 continue
-            first = group_entries[0]
-            xi = first._fill_xi if first._fill_xi is not None else first.state.stored_expressed_ms
+            # The item's `xi`, off any entry that knows it: a limit seeded on
+            # the item was not read from it, and listed first it hid the `xi`
+            # the others were read with (#862).
+            xi = next(
+                (e._fill_xi for e in group_entries if e._fill_xi is not None),
+                next(
+                    (
+                        e.state.stored_expressed_ms
+                        for e in group_entries
+                        if e.state.stored_expressed_ms is not None
+                    ),
+                    None,
+                ),
+            )
             if xi is None:
                 continue
             count = next(
                 (e.state.shard_count for e in group_entries if e.limit.name != WCU_LIMIT_NAME),
                 1,
             )
-            returns.append((entity_id, resource, shard_id, credits, xi, count))
+            generation = _group_generation(group_entries)
+            reserved = dict.fromkeys(credits, 0)
+            for lease in leases:
+                for e in lease.entries:
+                    if (
+                        e.limit.name in reserved
+                        and (e.entity_id, e.resource, e._shard_id)
+                        == (entity_id, resource, shard_id)
+                        and not e._bypass
+                        and not e._debit_lost
+                        and e.state.fill_instant is not None
+                        and _split_as(e.state, generation, count)
+                    ):
+                        reserved[e.limit.name] += e._initial_consumed * 1000
+            returns.append(_FillReturn(entity_id, resource, shard_id, credits, xi, count, reserved))
         return returns
 
     def _fill_debits(
         self, delta_of: Callable[[LeaseEntry], int]
-    ) -> list[tuple[str, str, int, dict[str, int]]]:
+    ) -> list[tuple[str, str, int, dict[str, int], int | None]]:
         """This lease's positive fill-instant adjustments, per bucket item (ADR-155).
 
-        ``(entity, resource, shard, debits)`` in millitokens: each written by
-        ADR-154's debit pair, never dropped. A bypassed item never debits.
+        ``(entity, resource, shard, debits, generation)`` in millitokens: each
+        written by ADR-154's debit pair, never dropped. A bypassed item never
+        debits. ``generation`` is the bucket generation the lease's states were
+        read at, so a debit for a shard a collapse retired follows its balance
+        to shard 0 (ADR-157, #859).
         """
         groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
         for entry in self.entries:
@@ -2582,19 +2812,25 @@ class Lease:
                 if e.state.fill_instant is not None and delta_of(e) > 0
             }
             if owed:
-                debits.append((entity_id, resource, shard_id, owed))
+                debits.append(
+                    (entity_id, resource, shard_id, owed, _group_generation(group_entries))
+                )
         return debits
 
     async def _send_fill_debits(
-        self, debits: list[tuple[str, str, int, dict[str, int]]]
+        self, debits: list[tuple[str, str, int, dict[str, int], int | None]]
     ) -> list[Exception]:
         """Send each debit on its own; the errors of those that could not land (ADR-155)."""
         repo = self.repository
 
-        async def _send(debit: tuple[str, str, int, dict[str, int]]) -> Exception | None:
-            entity_id, resource, shard_id, owed = debit
+        async def _send(
+            debit: tuple[str, str, int, dict[str, int], int | None],
+        ) -> Exception | None:
+            entity_id, resource, shard_id, owed, generation = debit
             try:
-                await repo.debit_fill_instants(entity_id, resource, shard_id, owed)
+                await repo.debit_fill_instants(
+                    entity_id, resource, shard_id, owed, generation=generation
+                )
             except Exception as exc:
                 return exc
             return None
@@ -2604,19 +2840,20 @@ class Lease:
         outcomes = await asyncio.gather(*[_send(debit) for debit in debits])
         return [exc for exc in outcomes if exc is not None]
 
-    async def _send_fill_returns(
-        self, returns: list[tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int]]
-    ) -> list[Exception]:
+    async def _send_fill_returns(self, returns: list[_FillReturn]) -> list[Exception]:
         """Send each exact return on its own; the errors of those that failed (#819)."""
         repo = self.repository
 
-        async def _send(
-            ret: tuple[str, str, int, dict[str, tuple[int, BucketState]], int, int],
-        ) -> Exception | None:
-            entity_id, resource, shard_id, credits, xi, count = ret
+        async def _send(ret: _FillReturn) -> Exception | None:
             try:
                 await repo.return_fill_instants(
-                    entity_id, resource, shard_id, credits, expressed_ms=xi, shard_count=count
+                    ret.entity_id,
+                    ret.resource,
+                    ret.shard_id,
+                    ret.returns,
+                    expressed_ms=ret.expressed_ms,
+                    shard_count=ret.shard_count,
+                    reserved=ret.reserved,
                 )
             except Exception as exc:
                 return exc
@@ -2700,6 +2937,7 @@ def credit_image(states: Iterable[BucketState], rf: int | None = None) -> Credit
         return None
     return CreditImage(
         shard_count=first.shard_count,
+        generation=first.stored_generation or 0,
         vu=first.stored_vu_ms,
         item_sched=item_sched,
         rf=rf if rf is not None else first.last_refill_ms,
@@ -2751,6 +2989,7 @@ def credit_image_from_item(item: Any) -> CreditImage | None:
         )
     return CreditImage(
         shard_count=num("shard_count") or 1,
+        generation=stored_generation(item),
         vu=num(BUCKET_FIELD_VU),
         item_sched=(
             text(BUCKET_FIELD_SCHED),
@@ -2778,7 +3017,8 @@ def _written_image(
     its explicit schedule overrides and, from the first that has one, the
     item's ``sched_tz`` (exactly as ``build_composite_normal`` writes them).
     """
-    base = credit_image([e.state for e in group if not e._seed])
+    read = [e.state for e in group if not e._seed]
+    base = credit_image(read) or _carrier_image(group, read)
     if base is None:
         return None
     sched, rsched, tz = base.item_sched
@@ -2806,10 +3046,39 @@ def _written_image(
         )
     return CreditImage(
         shard_count=base.shard_count,
+        generation=base.generation,
         vu=vu,
         item_sched=(sched, rsched, seeded_tz or tz),
         rf=rf,
         limits=tuple(limits),
+    )
+
+
+def _carrier_image(group: list[LeaseEntry], read: list[BucketState]) -> CreditImage | None:
+    """The item's own facts, when the write seeded every user limit on it (#862).
+
+    Only the reserved ``wcu`` was read off such an item, and
+    :func:`credit_image` skips it (it always reads ``shard_count = 1``). The
+    item's generation, schedule strings and ``vu`` are on that state all the
+    same; the shard count is the one the seeds were sized at. A count the item
+    does not hold fails the credit's pin, and the credit is trimmed: the safe
+    direction. Without this the lease had no image, and a quota's refund was
+    dropped because its period could not be told.
+    """
+    seeded = next((e.state for e in group if e._seed), None)
+    if seeded is None or not read or any(s.limit_name != WCU_LIMIT_NAME for s in read):
+        return None
+    carrier = read[0]
+    item_sched = carrier.stored_item_sched_raw
+    if carrier.stored_vu_read is not True or not isinstance(item_sched, tuple):
+        return None
+    return CreditImage(
+        shard_count=seeded.shard_count,
+        generation=carrier.stored_generation or 0,
+        vu=carrier.stored_vu_ms,
+        item_sched=item_sched,
+        rf=carrier.last_refill_ms,
+        limits=(),
     )
 
 
@@ -2946,9 +3215,10 @@ def _is_condition_check_failure(exc: Exception) -> bool:
     reason_codes = _get_cancellation_reason_codes(exc)
     if reason_codes is not None:
         return "ConditionalCheckFailed" in reason_codes
-    # botocore ClientError fallback (non-transaction)
+    # botocore ClientError fallback (non-transaction). A transport error (a
+    # read timeout, a closed connection) carries `response = None`.
     if hasattr(exc, "response"):
-        error_code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        error_code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
         if error_code == "ConditionalCheckFailedException":
             return True
     return False
@@ -2968,7 +3238,7 @@ def _is_transaction_conflict(exc: Exception) -> bool:
     # (`transact_write`), where the same collision surfaces as its own error
     # code rather than a cancellation reason (#724).
     if hasattr(exc, "response"):
-        error_code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        error_code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
         return bool(error_code == "TransactionConflictException")
     return False
 
@@ -3567,9 +3837,379 @@ async def _merged_guard_lost(repo: Any, merged: dict[tuple[str, str], tuple[int,
     lost = False
     for (entity_id, resource), (shard_id, known) in merged.items():
         count = await repo.refresh_bucket_generation(entity_id, resource)
-        generation = repo._bucket_generations.get((repo._namespace_id, entity_id, resource), 0)
+        generation = known_generation(repo, entity_id, resource) or 0
         lost = lost or count <= shard_id or generation != known
     return lost
+
+
+def _split_as(state: BucketState, generation: int | None, count: int) -> bool:
+    """Whether every raise that split a debit made at ``count`` shards also split this one.
+
+    ``generation`` and ``count`` are those of a fill-instant return, ``state``
+    that of another debit on the same item (#857). Shard counts compare only
+    within one bucket generation (ADR-157): there, a debit made at or below
+    the return's count was split by the same raises. A debit of a newer
+    generation was made after a collapse of the bucket, which the return
+    follows to the one shard it left, so only a debit made on that one shard
+    was split by every raise since. An unknown generation reads as 0, as an
+    item that stores none does.
+    """
+    own, theirs = generation or 0, state.stored_generation or 0
+    if theirs == own:
+        return state.shard_count <= count
+    return theirs > own and state.shard_count == 1
+
+
+def _refund_order(consumes: list["Lease"]) -> list["Lease"]:
+    """``consume()`` calls in the order a rollback refunds them (#857).
+
+    The one whose debits landed at the newest bucket generation and highest
+    shard count first, and the one that finished last on a tie: the order two
+    overlapping calls finished in is not the order their debits landed in.
+    Compared on the entities every call wrote a bucket of, in one fixed order,
+    by the generation and count of the item each call wrote there. A bucket
+    only some of the calls wrote (a cascade that began or ended in between)
+    says nothing about the others, so it is left out.
+    """
+    landed = [
+        {
+            e.entity_id: (e.state.stored_generation or 0, e.state.shard_count)
+            for e in lease.entries
+            if e.limit.name != WCU_LIMIT_NAME
+        }
+        for lease in consumes
+    ]
+    shared = sorted(set.intersection(*map(set, landed))) if landed else []
+    newest_first = reversed(range(len(consumes)))
+    order = sorted(
+        newest_first,
+        key=lambda i: [landed[i][entity] for entity in shared],
+        reverse=True,
+    )
+    return [consumes[i] for i in order]
+
+
+def _group_generation(group: list[LeaseEntry]) -> int | None:
+    """The bucket generation one item's entries were read at; None when none was read."""
+    return next(
+        (e.state.stored_generation for e in group if e.state.stored_generation is not None),
+        None,
+    )
+
+
+def _adopt_winner(
+    exc: Exception,
+    keys: list[tuple[str, str, int]],
+    key: tuple[str, str, int],
+    group: list[LeaseEntry],
+    create: dict[str, Any],
+) -> CreditImage | None:
+    """Give a create that lost its race the item that won (#858, #862).
+
+    The create's ``Put`` asks for the item on a failed condition. The retry
+    that debits that item, and every refund after it, is pinned on the
+    generation it carries. No image (a backend that returns none) adopts
+    nothing.
+
+    Returns that item as a refund's image, or ``None`` when it is not the item
+    ``create`` planned. The lease's ceilings were computed from the planned
+    item, so the winner stands in for it only when it agrees on everything a
+    ceiling is computed from: the shard count, the schedule strings, and each
+    planned limit's capacity and grant count. Pins from any other item would
+    hold while the ceiling is wrong (#721); the image then stays unknown, and
+    a quota's refund is dropped, since its period cannot be told.
+    """
+    image = _retry_failure_images(exc, keys).get(key)
+    if image is None:
+        return None
+    for entry in group:
+        entry.state.stored_generation = stored_generation(image)
+    planned = credit_image_from_item(create.get("Put", {}).get("Item"))
+    won = credit_image_from_item(image)
+    if (
+        planned is None
+        or won is None
+        or (won.shard_count, won.item_sched) != (planned.shard_count, planned.item_sched)
+        or any(
+            _ceiling_inputs(won.limit(name)) != _ceiling_inputs(mine)
+            for name, mine in planned.limits
+        )
+    ):
+        return None
+    return won
+
+
+def _ceiling_inputs(limit: CreditLimitImage | None) -> tuple[Any, ...] | None:
+    """What a limit's stored attributes contribute to its ceiling (#721)."""
+    return None if limit is None else (limit.capacity_milli, limit.grant_count, limit.sched_raw)
+
+
+def _tracks_generations(repo: "RepositoryProtocol") -> bool:
+    """Whether ``repo`` keeps bucket generations at all; a custom backend may not."""
+    return isinstance(getattr(repo, "_bucket_generations", None), dict)
+
+
+def known_generation(repo: "RepositoryProtocol", entity_id: str, resource: str) -> int | None:
+    """The bucket generation ``repo`` knows for one bucket (ADR-157); None when it knows none.
+
+    The one place the lease reads the repository's generation cache: every
+    check and pin below asks here, so they cannot key it differently.
+    """
+    if not _tracks_generations(repo):
+        return None
+    backend: Any = repo
+    known: dict[tuple[str, str, str], int] = backend._bucket_generations
+    return known.get((getattr(backend, "_namespace_id", ""), entity_id, resource))
+
+
+async def _check_fenced_siblings(
+    repo: "RepositoryProtocol",
+    written: Iterable[LeaseEntry],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Send a commit that read a shard a collapse closed back to planning (ADR-157, #859).
+
+    A collapse closes every shard N>0 with a fence that never lapses and then
+    deletes it, so no commit can ever land there. Shard 0 is read again: once
+    it no longer counts the shard, or carries another generation than this
+    process knew, the collapse has flipped and the caller re-plans, on shard 0
+    (a lost shard guard). Until then the fence reads as any live marker does:
+    contention, raised by the caller. Nothing is written in either case.
+    """
+    if not _tracks_generations(repo):
+        return
+    checking: Any = repo
+    fenced = {
+        (entry.entity_id, entry.resource): entry._shard_id
+        for entry in written
+        if entry._shard_id and entry.state.raise_until_ms == COLLAPSE_FENCE
+    }
+    moved = False
+    for (entity_id, resource), shard_id in fenced.items():
+        cached = known_generation(repo, entity_id, resource)
+        count = await checking.refresh_bucket_generation(entity_id, resource)
+        moved = moved or count <= shard_id or known_generation(repo, entity_id, resource) != cached
+    if moved:
+        raise _shard_guard_lost(entries, now_ms)
+
+
+async def _check_sibling_generations(
+    repo: "RepositoryProtocol",
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Settle every bucket's generation against shard 0 before a commit (#858).
+
+    Only shard 0 says which generation a bucket is in. A sibling (shard N>0)
+    read before this process asked shard 0 at all costs one strongly
+    consistent read of it, and one read at another generation than the one
+    this process knows costs one more. When that read shows shard 0 no longer
+    counts the shard, or carries another generation than this process knew, it
+    is a lost shard guard: the caller re-plans. So is a quota plan made on
+    another generation than the one known now (another task learned a newer
+    one since), or than the one shard 0 itself was read at: the siblings it
+    read were kept or left out by it. A sibling that disagrees with a shard 0
+    that did not move is contention. Every bucket of the commit is settled
+    before either is raised, so one re-plan serves all of them (an entity
+    re-created elsewhere changes every resource at once). Nothing is written
+    in either case. A repository without ``_bucket_generations`` checks
+    nothing.
+
+    Each read here is an await, during which another task can learn a newer
+    generation for a bucket this loop has already compared (#881: a commit
+    of several buckets). So every plan is compared once more after the last
+    read, with no await before the caller builds its items: a create and its
+    shard-0 guard are then built from the generation the plan was made on,
+    or not at all.
+    """
+    if not _tracks_generations(repo):
+        return
+    checking: Any = repo
+    moved = stale = False
+    planned: list[tuple[str, str, int]] = []
+    for (entity_id, resource, shard_id), group in groups:
+        planned_on = next(
+            (e._plan_generation for e in group if e._plan_generation is not None), None
+        )
+        if planned_on is not None:
+            planned.append((entity_id, resource, planned_on))
+            if known_generation(repo, entity_id, resource) != planned_on:
+                moved = True
+                continue
+        generation = _group_generation(group)
+        if generation is None:
+            continue
+        if not shard_id:
+            if planned_on is not None and generation != planned_on:
+                await checking.refresh_bucket_generation(entity_id, resource)
+                moved = True
+            continue
+        if known_generation(repo, entity_id, resource) is None:
+            await checking.learn_bucket_generation(entity_id, resource)
+        cached = known_generation(repo, entity_id, resource)
+        if cached == generation:
+            continue
+        count = await checking.refresh_bucket_generation(entity_id, resource)
+        if count <= shard_id or known_generation(repo, entity_id, resource) != cached:
+            moved = True
+        else:
+            stale = True
+    if any(
+        known_generation(repo, entity_id, resource) != planned_on
+        for entity_id, resource, planned_on in planned
+    ):
+        moved = True
+    if moved:
+        raise _shard_guard_lost(entries, now_ms)
+    if stale:
+        raise _contention_rejection(entries, now_ms)
+
+
+async def settle_rejected_siblings(
+    repo: "RepositoryProtocol", entries: list[LeaseEntry], rejected: set[str], now_ms: int
+) -> set[str]:
+    """Settle a rejected pass's short siblings against shard 0 before it answers (#863).
+
+    A rejection is quoted from the balance the pass read, and a rejected pass
+    never reaches the commit, where :func:`_check_sibling_generations` runs.
+    On a shard N>0 of another generation than shard 0's that balance is
+    another bucket's: the same check runs here, with the same two answers, a
+    lost shard guard (the caller plans again) or the contended 429. Reads
+    only for a sibling that disagrees with the generation known, or when none
+    is known.
+
+    Only the buckets of the entities in ``rejected`` (those with an exceeded
+    status) are asked: a shard that did not reject the request changes
+    nothing about the answer. And one bucket that is short on a shard of its
+    own generation settles it: a real "no" outranks a shard that is not this
+    bucket's (#724), so a child out of its own allowance is not told to retry
+    in 0.1 s for as long as its parent has a stray shard. A shard the check
+    refused only because this process knew an earlier generation of its
+    bucket is the bucket's own once shard 0 has answered, and short for real.
+
+    Returns:
+        The entities whose rejection was read off a shard that is not their
+        bucket's, when another entity's rejection stands: the caller leaves
+        their statuses out of the 429, or the wait it quotes could be a
+        balance's that is not the request's to wait for.
+    """
+    groups: dict[tuple[str, str, int], list[LeaseEntry]] = {}
+    for entry in entries:
+        if entry.entity_id in rejected:
+            groups.setdefault((entry.entity_id, entry.resource, entry._shard_id), []).append(entry)
+    lost: RateLimitExceeded | None = None
+    stray: set[str] = set()
+    real: set[str] = set()
+    for group in groups.items():
+        try:
+            await _check_sibling_generations(repo, [group], entries, now_ms)
+        except RateLimitExceeded as exc:
+            if _is_bucket_shard(repo, *group):
+                # Only what this process knew was behind: shard 0, just
+                # asked, counts the shard, so the balance read is the bucket's.
+                real.add(group[0][0])
+                continue
+            stray.add(group[0][0])
+            # A lost shard guard (plan again) outranks contention, as in the check.
+            if lost is None or isinstance(exc, ShardGuardLostError):
+                lost = exc
+        else:
+            real.add(group[0][0])
+    if lost is not None and not real:
+        raise lost
+    return stray - real
+
+
+def _is_bucket_shard(
+    repo: "RepositoryProtocol", key: tuple[str, str, int], group: list[LeaseEntry]
+) -> bool:
+    """Whether a shard the check refused is one of the bucket this process now knows.
+
+    Asked after :func:`_check_sibling_generations` read shard 0: the shard
+    carries the generation now cached, sits below the count now cached, and
+    no quota plan on it was made on another generation.
+    """
+    entity_id, resource, shard_id = key
+    known = known_generation(repo, entity_id, resource)
+    if known is None or _group_generation(group) != known:
+        return False
+    if any(e._plan_generation not in (None, known) for e in group):
+        return False
+    backend: Any = repo
+    return shard_id < int(backend._cached_shard_count(entity_id, resource))
+
+
+def read_off_another_generation(repo: "RepositoryProtocol", entry: LeaseEntry) -> bool:
+    """Whether ``entry`` was read off a shard N>0 that is not shard 0's bucket's (#863).
+
+    Its generation is not the one this process knows for the bucket, which
+    only shard 0 teaches. Nothing is read: a pass that will not commit asks
+    here before it writes anything to the item.
+    """
+    if not entry._shard_id or not _tracks_generations(repo):
+        return False
+    known = known_generation(repo, entry.entity_id, entry.resource)
+    return entry.state.stored_generation != known
+
+
+def _pin_admission_generations(
+    repo: "RepositoryProtocol",
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    items: list[dict[str, Any]],
+    entries: list[LeaseEntry],
+    now_ms: int,
+) -> None:
+    """Pin every ``Update`` of an admission on the bucket generation it was planned at (#858).
+
+    The generation is the one the pass read off the item, or the one a lost
+    create adopted from the item that won. A create (``Put``) is left to its
+    own guards. A sibling (shard N>0) whose generation is not the one this
+    process knows for the bucket is contention: :func:`_check_sibling_generations`
+    settled the ones the pass read, so this is a create that lost its race to
+    an item of another generation, and nothing was written. Reads nothing: a
+    ``Put`` and its shard-0 guard are built from one view of the cache.
+    A repository without ``_bucket_generations`` pins nothing.
+    """
+    if not _tracks_generations(repo):
+        return
+    for ((entity_id, resource, shard_id), group), item in zip(groups, items, strict=True):
+        if "Update" not in item:
+            continue
+        update = item["Update"]
+        names = update.setdefault("ExpressionAttributeNames", {})
+        if "#sg" in names:
+            continue  # a retry re-sends an item it pinned already
+        generation = _group_generation(group)
+        if generation is None:
+            if not shard_id:
+                continue  # a lost create of shard 0 with no image: nothing to compare
+            generation = known_generation(repo, entity_id, resource) or 0
+        elif shard_id and known_generation(repo, entity_id, resource) != generation:
+            raise _contention_rejection(entries, now_ms)
+        values = update.setdefault("ExpressionAttributeValues", {})
+        pin = generation_pin(generation, names, values)
+        update["ConditionExpression"] = f"({update['ConditionExpression']}) AND {pin}"
+
+
+def _generation_moved(
+    exc: Exception,
+    groups: list[tuple[tuple[str, str, int], list[LeaseEntry]]],
+    items: list[dict[str, Any]],
+) -> bool:
+    """Whether a failed item's image shows another bucket generation than its pin (#858)."""
+    images = _retry_failure_images(exc, [key for key, _group in groups])
+    for (key, _group), item in zip(groups, items, strict=True):
+        image = images.get(key)
+        if image is None or not isinstance(item, dict):
+            continue
+        pinned = item.get("Update", {}).get("ExpressionAttributeValues", {}).get(":sg")
+        if pinned is None:
+            continue
+        if stored_generation(image) != int(pinned["N"]):
+            return True
+    return False
 
 
 def _shard_guard_lost(entries: list[LeaseEntry], now_ms: int) -> "ShardGuardLostError":
@@ -3603,6 +4243,8 @@ def _owner_moved_since_read(
     for key, group_entries in groups.items():
         owner = next((e for e in group_entries if e._stamp_owner), None)
         image = images.get(key)
+        if group_entries[0]._is_new:
+            continue  # a create that lost its race carried no owner pin
         if owner is None or image is None or owner._parent_generation is None:
             continue
         if image.get(BUCKET_FIELD_PINC, {}).get("S") != owner._parent_incarnation:

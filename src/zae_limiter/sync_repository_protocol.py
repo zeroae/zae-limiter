@@ -68,6 +68,31 @@ class SpeculativeFailureReason(Enum):
     UNDECIDED = "undecided"
 
 
+class QuotaPlanLostError(Exception):
+    """A quota shard could not be planned on the bucket as it stands (internal, ADR-157).
+
+    Raised by ``plan_quota_shard`` before anything is debited. Not exported:
+    the limiter turns it into a rejection that only under-admits.
+
+    ``contended`` False: the plan was asked at a count above the one shard 0
+    stores, read strongly consistently (a collapse the caller had not seen).
+    Shard 0 owns the count, so the plan is never made and shard 0 is never
+    raised (#877); the cache holds shard 0's answer and the acquire plans
+    again from it, as for a lost shard guard.
+
+    ``contended`` True: the bucket's generation kept changing while its
+    shards were being read (#880). The caller answers the contended 429.
+    """
+
+    def __init__(self, *, contended: bool = False) -> None:
+        super().__init__(
+            "quota plan lost: the bucket kept changing"
+            if contended
+            else "quota plan lost: shard 0 stores a lower count"
+        )
+        self.contended = contended
+
+
 @dataclass(frozen=True)
 class FillInstantWrite:
     """One dripping limit's fill instant on the slow path's rf-locked write (#818).
@@ -117,6 +142,16 @@ class SpeculativeResult:
             nested write in ``parent_result`` went to: the cached parent, which
             the item's ``parent_id`` can contradict after a move (ADR-150).
             None when no parallel parent write was issued.
+        stale: On an ``UNDECIDED`` failure, the shard is a sibling of another
+            bucket generation than shard 0's (ADR-157, #858): nothing was
+            written, and its image says nothing about this bucket.
+        soft_debits_lost: On success, the request's soft fill instants whose
+            debit, sent after admission (ADR-154), is not known to have
+            landed: it gave up or failed (``buckets`` is then the image before
+            it), or it skipped a limit the item no longer held (#839). A
+            refund must leave these limits out: it would return a debit that
+            was never made. Empty when every debit landed, and for a backend
+            that debits every limit in its admission write.
     """
 
     success: bool
@@ -133,6 +168,8 @@ class SpeculativeResult:
     pinc: str | None = None
     sgen: int | None = None
     debited_parent_id: str | None = None
+    stale: bool = False
+    soft_debits_lost: frozenset[str] = frozenset()
 
     @property
     def stamp_is_policy(self) -> bool:
@@ -916,6 +953,12 @@ class SyncRepositoryProtocol(Protocol):
             client_request_token: Idempotency token for a multi-item
                 transaction (ADR-149); ignored for a single item.
 
+        A write must not be applied twice (#731): debits and refunds are
+        ``ADD``s. A backend that re-sends a request whose outcome it does not
+        know (no reply, a 5xx) must do so idempotently, as a
+        ``TransactWriteItems`` is under its ``ClientRequestToken``, or raise
+        instead, as the DynamoDB backend does for a single item.
+
         Returns:
             For a single-item update, the item's attributes after the write
             (``ALL_NEW``), which a later refund pins (#721); otherwise, or when
@@ -954,7 +997,7 @@ class SyncRepositoryProtocol(Protocol):
         *,
         item: dict[str, Any] | None = None,
         attempts: int | None = None,
-        counter: bool = True,
+        generation: int | None = None,
     ) -> "list[BucketState] | None":
         """Debit fill instants with no admission test: ADR-154's debit pair (ADR-155).
 
@@ -966,9 +1009,10 @@ class SyncRepositoryProtocol(Protocol):
         the limit removed) has no debt to keep and is skipped; with none left
         it returns None (#839).
 
-        ``counter=False`` (v0.19.0) leaves ``tc`` alone: a shard collapse moves
-        a debt between shards (ADR-157), which is not new consumption. Only
-        ``SyncRepository.collapse_shards`` passes it.
+        ``generation`` (v0.19.0) is the bucket generation the debt was made in
+        (ADR-157): a debit for a shard N>0 that a collapse of that generation
+        closed or deleted is written to shard 0, where the shard's balance
+        moves. The lease passes it; a backend with no shard collapse ignores it.
         """
         ...
 
@@ -982,6 +1026,7 @@ class SyncRepositoryProtocol(Protocol):
         expressed_ms: int,
         shard_count: int,
         counter: bool = True,
+        reserved: dict[str, int] | None = None,
     ) -> bool:
         """Return fill-instant debits exactly (ADR-155, #819).
 
@@ -992,6 +1037,18 @@ class SyncRepositoryProtocol(Protocol):
         the state's stored ``cp`` / ``ra`` / ``rp``, ``shard_count`` and
         ``expressed_ms`` (the item's ``xi``). Returns False when a pin failed and
         the return was dropped (an under-admission).
+
+        ``shard_count`` is the count the debit was made at. A return that finds
+        its shard split since (ADR-156) is spread over that shard and the shards
+        split from it (#857), since the raise may have moved the room the debit
+        made. ``reserved`` maps a limit to the caller's own debit in
+        millitokens, the most of its return that may land on another shard; a
+        limit it does not name may follow whole. It counts only a debit known
+        to have landed that every raise since split too: one made at or below
+        ``shard_count`` in the same bucket generation (ADR-157), or, after a
+        collapse of the bucket, on the one shard it left. A backend must
+        accept the keyword from v0.19.0; one that never splits a shard can
+        ignore it.
         """
         ...
 
@@ -1054,7 +1111,15 @@ class SyncRepositoryProtocol(Protocol):
             current_count: Expected current shard_count
 
         Returns:
-            The new shard_count, or current_count if another client already doubled.
+            The new shard_count; the count shard 0 stores if another writer
+            changed it first (larger after another client's doubling, smaller
+            after a collapse); or the count already known (current_count, or
+            the one the backend learned since) when nothing was doubled: the
+            cap, a write that stayed contended, or a throttle, which is not raised
+            (the caller is inside ``acquire()``, where it would read as an
+            outage, #885). Any other failure is raised; ``acquire()`` logs it
+            and decides the request on the shard it has, except an IAM
+            denial, which it raises as ``PermissionDenied`` (#751).
         """
         ...
 

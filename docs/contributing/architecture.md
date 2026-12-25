@@ -182,9 +182,9 @@ in [Fill-instant proofs](fill-instant-proofs.md); the pure functions are in
 
 The `wcu` (write capacity unit) limit is a reserved infrastructure limit auto-injected on every bucket. It tracks per-partition write pressure and is hidden from user-facing output (get_buckets, RateLimitExceeded, usage snapshots). It is never divided by the shard count: each partition has its own budget. When it is exhausted on a bucket with no dripping limit (quotas only), the client doubles `shard_count` to spread writes across more DynamoDB partitions. A bucket holding a dripping limit is **raised** instead (ADR-156, `shard_raise.py`):
 
-1. A **raise marker** `rx` (a deadline 2 s out, `schema.RAISE_MARKER_MS`) is set on every shard below the count. Every write that moves a fill instant, `xi` or the shard count refuses an item with a live marker (`schema.raise_guard`): an acquire answers contended, a debit, parameter sync, reset or top-up waits it out, and a return is dropped. A marker past its deadline is ignored. Each marker write's `ALL_NEW` is the raise's strongly consistent read.
+1. A **raise marker** `rx` (a deadline 2 s out, `schema.RAISE_MARKER_MS`) is set on every shard below the count. Every write that moves a fill instant, `xi` or the shard count refuses an item with a live marker (`schema.raise_guard`): an acquire answers contended, and a debit, a return, a parameter sync, a reset or a top-up waits it out. A marker past its deadline is ignored. Each marker write's `ALL_NEW` is the raise's strongly consistent read.
 2. One `TransactWriteItems` raises the count from `S` to `2S`, pinned on the markers and on everything it read, plus ADR-150's owner check. With `C` the undivided capacity and `b_i` shard `i`'s balance, it re-expresses each shard `i` at the new count keeping `min(b_i, C / 2S)`, creates shard `i + S` as a copy of its parent holding `max(0, b_i − C / 2S)` and a full `wcu`, and removes the markers. The total balance is conserved exactly ([proofs §8](fill-instant-proofs.md#8-other-writers-adr-155)).
-3. A raise that finds another raise's live marker, a larger stored count, or a cancelled transaction removes its own markers and gives up.
+3. A raise that finds another raise's live marker or a larger stored count, or whose transaction loses a race (a lost condition or a conflict), removes its own markers and gives up. So does one whose marker write or transaction is throttled, which is logged as a warning. A marker write or transaction that fails for any other reason (a `ValidationError`, an item collection over its size limit, a cancellation that gives no reason) is raised from the client's raise once its markers are removed, so the failure is not hidden as a lost race (#860). Inside `acquire()` the limiter logs that failure as an error (the resource, never the entity id) and the slow path decides the request on the shard it has, so a raise that cannot succeed neither admits without a limit under `on_unavailable="allow"` nor refuses a working bucket under `"block"` (#868); an IAM denial or a fill-instant overflow still propagates, as `acquire()` refuses both under every mode, and among several failed marker writes a denial is the one raised (#887). A quota-only bucket's doubling that fails is handled the same way, and a throttled one keeps the count with a warning (#885). The removal is best effort: a marker that cannot be removed, or one left by a connection error, lapses at its deadline.
 
 A dripping shard the slow path creates while others of its bucket exist (a TTL swept it, or no raise created it) starts **empty**: creating it full would mint a share.
 
@@ -435,6 +435,7 @@ atomicity and cost characteristics:
 | Initial consumption | `_commit_initial()` | `transact_write()` | 2 WCU (transaction) or 1 WCU (single item) | Cross-item atomic |
 | Post-enter adjustments | `_commit_adjustments()` | `write_each()` | 1 WCU per item | Independent per item |
 | Rollback (on exception) | `_rollback()` | `write_each()` | 1 WCU per item | Independent per item |
+| Refund after a shard raise (#857) | `Repository.return_fill_instants()` | the refused `UpdateItem`, then one `UpdateItem`, or one `TransactWriteItems` when it reaches several shards | 1 WCU + 1 WCU, or + 2 per shard reached | Cross-item atomic |
 | Aggregator quota reset or roll | `try_refill_bucket()` | `UpdateItem` | 1 WCU | Single item |
 | Shard raise (ADR-156) | `Repository.raise_shards()`, `processor.raise_bucket_shards()` | `S` marker `UpdateItem`s, then one `TransactWriteItems` of `2S + 1` items | 1 WCU per marker, 2 per transaction item | Cross-item atomic |
 
@@ -467,6 +468,13 @@ call (1 WCU each). This is safe because:
   on staying within its ceiling and its period (#721)
 - Partial success is acceptable -- each item's delta is self-contained
 - No cross-item invariant needs to hold between adjustment writes
+
+The exception is a fill instant's return whose shard was raised since its debit (#857). The
+raise moved part of the room that debit made to the shards it split off, so the return is
+spread over the debit's shard and those shards (`shard_return.py`), in one `TransactWriteItems`
+when it reaches more than one. Each part is still an exact return, pinned on its own item and on
+the room the plan gave it; a plan that loses to another writer is made again from a fresh read,
+up to 8 times, and then dropped (under-admission).
 
 ```python
 # write_each: each item written independently
@@ -547,6 +555,7 @@ Speculative flow (subsequent acquire — parallel, issue #318):
 Parent failure handling (shared by sequential and parallel paths):
    +- No ALL_OLD / missing limit -> Compensate child, fall back
    +- Refill won't help -> Compensate child, RateLimitExceeded
+   +- Refill would help, limits= override -> Compensate child, full slow path
    +- Refill would help -> Parent-only slow path (read + write parent)
       +- SUCCESS -> DONE (child speculative + parent slow path)
       +- FAIL -> Compensate child, fall back to full slow path
@@ -560,7 +569,10 @@ fails, child compensation is deferred. If refill would help the parent, a parent
 path is attempted: read parent buckets (0.5 RCU), refill + try_consume, write via single-item
 UpdateItem (1 WCU). This avoids the cost of compensating the child (1 WCU), re-reading it
 (0.5 RCU), and using TransactWriteItems for the full cascade write (4 WCU). The child is
-only compensated when the parent-only path also fails.
+only compensated when the parent-only path also fails. A request carrying
+`acquire(limits=...)` never takes the parent-only path (#886): that path plans the parent
+from its stored config, not from the override, so the child is compensated and the full
+slow path plans both from the override.
 
 **Entity metadata cache (issue #318, GHSA-76rv):** `Repository._entity_cache` stores
 `{(namespace_id, entity_id): (cascade, parent_id, shard_counts)}` where `shard_counts` is
@@ -610,9 +622,11 @@ The aggregator processes DynamoDB Stream records in each batch to:
    raise (the same planner the client uses, `shard_raise.py`) or doubles `shard_count` on a
    quota-only bucket, never past `MAX_SHARD_COUNT` (32)
 4. **Shard propagation** -- for a quota-only bucket, `propagate_shard_count()` propagates a
-   `shard_count` change on shard 0 to the other shards (`shard_count < :new`) and pre-creates the
-   new shards, each funded by an ADR-145 quota move. A raise already wrote every shard, so it
-   propagates nothing for a bucket holding a dripping limit
+   `shard_count` change on shard 0 to the other shards (`shard_count < :new`, pinned on the
+   bucket generation of shard 0's image, ADR-157: a record handled after a collapse stamps
+   nothing on the bucket that replaced it) and pre-creates the new shards, each funded by an
+   ADR-145 quota move. A raise already wrote every shard, so it propagates nothing for a bucket
+   holding a dripping limit
 
 ```
 Quota reset flow (per composite bucket shard):
@@ -667,6 +681,7 @@ src/zae_limiter/
 ├── fill_images.py         # Cached shard images for the fill-instant fast path
 ├── fill_sync.py           # Re-expressing fill instants on a parameter change (ADR-155)
 ├── shard_raise.py         # Shard raise planner, shared with the aggregator (ADR-156)
+├── shard_return.py        # Where a refund goes once its shard was split (#857)
 ├── schema.py              # DynamoDB key builders (namespace-prefixed)
 ├── repository_protocol.py # RepositoryProtocol for backend abstraction
 ├── repository.py          # DynamoDB operations
@@ -698,7 +713,7 @@ src/zae_limiter_aggregator/   # Lambda aggregator (top-level package)
 3. **Cascade is per-entity config**: Set `cascade=True` on `create_entity()` to auto-cascade to parent on every `acquire()`
 4. **Stored limits are the default (v0.5.0+)**: Limits resolved from System/Resource/Entity config automatically. Pass `limits` parameter to override
 5. **Initial writes are atomic**: Multi-entity initial consumption uses `transact_write()` for cross-item atomicity
-6. **Adjustments and rollbacks use independent writes**: `write_each()` dispatches each item as a single-item API call (1 WCU each), avoiding transaction overhead; each write is exact on the item it lands on, so none needs cross-item atomicity
+6. **Adjustments and rollbacks use independent writes**: `write_each()` dispatches each item as a single-item API call (1 WCU each), avoiding transaction overhead; each write is exact on the item it lands on, so none needs cross-item atomicity, except a refund spread over the shards a raise split its own into (one transaction, #857)
 7. **Speculative writes skip reads**: With `speculative_writes=True`, `acquire()` tries a conditional UpdateItem first, saving 1 round trip and 1 RCU when the bucket has sufficient tokens
 8. **Entity metadata cache enables parallel cascade**: `Repository._entity_cache` stores `(cascade, parent_id, shard_counts)` per entity. The cache has no TTL: a bucket item the fast path returns overrules it (`parent_id` moves only through `set_parent()`, ADR-150), and `shard_counts` (`dict[str, int]`) is updated when the shard count grows. After first acquire, cascade speculative writes run concurrently via `asyncio.gather`
 9. **Nothing refills a dripping limit**: a dripping limit stores its fill instant (ADR-154), whose balance is exact at any instant, so the aggregator only counts usage, applies quota resets, and backs up the client's sharding

@@ -154,12 +154,11 @@ _EXECUTOR_METHODS = """\
 def _resolve_parallel_mode(mode: str) -> Any:
     if mode == "auto":
         try:
-            from gevent import monkey, spawn, joinall
+            from gevent import monkey, spawn
+            from ._parallel import greenlet_results
             if monkey.is_module_patched("socket"):
                 def _executor(funcs: Any) -> Any:
-                    greenlets = [spawn(fn) for fn in funcs]
-                    joinall(greenlets, raise_error=True)
-                    return tuple(g.value for g in greenlets)
+                    return greenlet_results([spawn(fn) for fn in funcs])
                 return _executor
         except ImportError:
             logger.debug("gevent not available; falling back to non-gevent strategy")
@@ -168,7 +167,8 @@ def _resolve_parallel_mode(mode: str) -> Any:
             return lambda funcs: tuple(fn() for fn in funcs)  # serial on single-CPU
         return None  # threadpool
     elif mode == "gevent":
-        from gevent import monkey, spawn, joinall
+        from gevent import monkey, spawn
+        from ._parallel import greenlet_results
         if not monkey.is_module_patched("socket"):
             import warnings
             warnings.warn(
@@ -178,9 +178,7 @@ def _resolve_parallel_mode(mode: str) -> Any:
                 stacklevel=3,
             )
         def _executor(funcs: Any) -> Any:
-            greenlets = [spawn(fn) for fn in funcs]
-            joinall(greenlets, raise_error=True)
-            return tuple(g.value for g in greenlets)
+            return greenlet_results([spawn(fn) for fn in funcs])
         return _executor
     elif mode == "threadpool":
         import os
@@ -208,8 +206,8 @@ def _run_in_executor(self, *funcs: Any) -> Any:
     if self._thread_pool is None:
         from concurrent.futures import ThreadPoolExecutor
         self._thread_pool = ThreadPoolExecutor(max_workers=2)
-    futures = [self._thread_pool.submit(fn) for fn in funcs]
-    return tuple(f.result() for f in futures)
+    from ._parallel import pooled_results
+    return pooled_results([self._thread_pool.submit(fn) for fn in funcs])
 
 def _cleanup_thread_pool(self) -> None:
     pool = getattr(self, "_thread_pool", None)
@@ -289,6 +287,20 @@ TEST_SKIP_FUNCTIONS = {
     "test_concurrent_adjust_no_lost_tokens",
     # Cancels a task mid-gather; a sync call cannot be cancelled
     "test_a_cancelled_acquire_refunds_the_fast_wins",
+    # Cancel a task before its lease is yielded (#869), and their helpers
+    "_never_returns",
+    "_cancelled_acquire",
+    "test_cancelled_during_the_parallel_parent_write",
+    "test_cancelled_during_the_sequential_parent_write",
+    "test_cancelled_during_the_parents_raise",
+    "test_cancelled_during_the_parent_only_acquire",
+    "test_cancelled_while_a_soft_limit_is_debited",
+    "test_cancelled_while_a_probed_shards_soft_limit_is_debited",
+    "test_cancelled_while_an_overruled_parent_is_refunded",
+    "test_cancelled_after_the_slow_path_committed",
+    "test_a_refund_that_fails_never_replaces_the_cancellation",
+    # Cancels a task inside the lease body (#869)
+    "test_a_cancelled_block_keeps_its_consumption",
 }
 
 TEST_METHOD_NAME_REWRITES = {

@@ -1237,8 +1237,10 @@ class TestLimitAddedToExistingBucketCapacity:
     def test_a_session_quota_on_a_sharded_entity_reads_once_more(
         self, sync_limiter, capacity_counter
     ):
-        """Two shards: the seed adds the sibling read (1 Query + 1 BatchGetItem)
-        and shard 0's strongly consistent window read (1 GetItem), once."""
+        """Two shards: the seed adds the sibling read (1 Query + 1 BatchGetItem),
+        shard 0's strongly consistent window read (1 GetItem) and, no sibling
+        covering its slot, the strongly consistent read of every slot a fresh
+        grant is planned from (1 BatchGetItem, 1 RCU a slot, #878), once."""
         session = Limit.quota("session", 10, reset_after=timedelta(hours=5))
         repo = sync_limiter._repository
         repo._now_ms = lambda: self.T0
@@ -1254,6 +1256,9 @@ class TestLimitAddedToExistingBucketCapacity:
                 ]
             )
         repo._entity_cache[(repo._namespace_id, "seed-shard")] = (False, None, {"api": 2})
+        # A process that learned the count from shard 0 learned its generation
+        # with it; one that had not would read shard 0 once first (#858).
+        repo._bucket_generations[(repo._namespace_id, "seed-shard", "api")] = 0
         repo.set_resource_defaults("api", [rpm, session])
         repo.invalidate_config_cache()
         sync_limiter._resolve_limits("seed-shard", "api", None)
@@ -1264,8 +1269,9 @@ class TestLimitAddedToExistingBucketCapacity:
                 pass
         counts = self._counts(capacity_counter)
         assert counts["get_item"] == 1, "shard 0's window, strongly consistent"
-        assert counts["query"] == 1 and counts["batch_get_item"] == [3, 2, 2], (
-            "the sibling read a quota seed takes on a sharded entity"
+        assert counts["query"] == 1 and counts["batch_get_item"] == [3, 2, 2, 2], (
+            "the sibling read a quota seed takes on a sharded entity, and the"
+            " settled read of both slots before its fresh grant"
         )
         # The failed speculative write (refused on `xi`: its image lacks the
         # limit, which sends the request to the slow path at once rather than
@@ -1531,6 +1537,78 @@ class TestFillInstantCapacity:
         assert outcomes == [None]
         assert self._counts(capacity_counter) == {**self.ZERO, "update_item": 1}
 
+    @pytest.mark.parametrize("shard", [0, 1])
+    def test_an_admission_and_its_rollback_are_one_write_each(
+        self, sync_limiter, capacity_counter, shard
+    ):
+        """Measured: 0 reads, 1 UpdateItem to enter and 1 to roll back = 0 RCU + 1 WCU each.
+
+        Each write is conditioned on the bucket generation it was planned at
+        (#858): one more term of the same write, on shard 0 and on a sibling,
+        never a read of shard 0.
+        """
+        repo = sync_limiter._repository
+        entity = f"fi-generation-{shard}"
+        self._bucket(sync_limiter, entity)
+        assert repo.raise_shards(entity, "api", 1) == 2
+        with pinned_shard(shard), sync_limiter.acquire(entity, "api", consume={"rpm": 1}):
+            pass  # this process has seen the shard
+
+        capacity_counter.reset()
+        with capacity_counter.counting(), self._update_outcomes(repo) as outcomes:
+            with pytest.raises(RuntimeError, match="abort"), pinned_shard(shard):
+                with sync_limiter.acquire(entity, "api", consume={"rpm": 1}):
+                    entered = self._counts(capacity_counter)
+                    raise RuntimeError("abort")
+
+        assert entered == {**self.ZERO, "update_item": 1}
+        assert outcomes == [None, None]
+        assert self._counts(capacity_counter) == {**self.ZERO, "update_item": 2}
+
+    @pytest.mark.parametrize(
+        ("width", "before", "spent", "reads", "transaction"),
+        [(2, 600_000, 300_000, [], []), (2, 1, 600_000, [1], [2]), (8, 1, 950_000, [7], [8])],
+    )
+    def test_a_rollback_after_a_raise_follows_the_split(
+        self, sync_limiter, capacity_counter, width, before, spent, reads, transaction
+    ):
+        """Measured: the refused return, then one write per shard the refund lands on (#857).
+
+        The lease's debit was made at one shard and the bucket was raised to
+        ``width`` while it was open, so the return pinned on a count of 1 is
+        refused (1 WCU, its ``ALL_OLD`` the read). A refund the shard has room
+        for (it was below its new share before the lease) is then one
+        ``UpdateItem``: 0 RCU + 2 WCU. One it cannot hold reads
+        the shards split from it strongly consistently (1 RCU each, one
+        ``BatchGetItem``) and lands as one transaction with an ``Update`` per
+        shard it reaches (2 WCU each): 1 RCU + 5 WCU at two shards, 7 RCU +
+        17 WCU at eight when it reaches them all.
+        """
+        repo = sync_limiter._repository
+        entity = f"fi-split-return-{width}-{spent}"
+        self._bucket(sync_limiter, entity, consume={"rpm": before})
+
+        with capacity_counter.counting(), self._update_outcomes(repo) as outcomes:
+            with pytest.raises(RuntimeError, match="abort"):
+                with sync_limiter.acquire(entity, "api", consume={"rpm": spent}):
+                    count = 1
+                    while count < width:
+                        assert repo.raise_shards(entity, "api", count) == 2 * count
+                        count *= 2
+                    capacity_counter.reset()
+                    del outcomes[:]
+                    raise RuntimeError("abort")
+
+        landed = [] if transaction else [None]
+        assert outcomes == ["ConditionalCheckFailedException", *landed]
+        assert self._counts(capacity_counter) == {
+            **self.ZERO,
+            "update_item": len(outcomes),
+            "batch_get_item": reads,
+            "batch_get_consistent": [True for _ in reads],
+            "transact_write_items": transaction,
+        }
+
     def test_a_misprediction_is_one_more_write_and_no_read(self, sync_limiter, capacity_counter):
         """Measured: 0 reads, 2 UpdateItems (the first refused) = 0 RCU + 2 WCU.
 
@@ -1686,11 +1764,31 @@ class TestFillInstantCapacity:
             "transact_write_items": [2 * start + 1],
         }
 
-    @pytest.mark.parametrize("shards", [2, 8], ids=["S=2", "S=8"])
-    def test_a_collapse_is_one_flip_one_delete_per_shard_and_one_fold(
+    @pytest.mark.parametrize("shards", [2, 8, 32], ids=["S=2", "S=8", "S=32"])
+    def test_a_collapse_is_a_close_a_flip_and_one_drain_per_sixteen_shards(
         self, sync_limiter, capacity_counter, shards
     ):
-        """Measured (ADR-157), a bucket from S shards back to one."""
+        """Measured (ADR-157, #859), a bucket from S shards back to one.
+
+        - 4 strongly consistent GetItems: the 0.19.0 gate's version record
+          (once per repository, with the ``client_min_version`` ratchet's
+          UpdateItem), shard 0 before it is closed, shard 0 again for the
+          flip, and once more for the bucket generation.
+        - 2 strongly consistent BatchGetItems of the S - 1 other slots: the
+          one that finds them open, and the one showing every one closed,
+          which is what the flip takes in (1 RCU a shard each).
+        - 1 transaction of S items: a check on shard 0 and a fence per other
+          shard. Then the flip, a transaction of one item.
+        - 2 GSI3 discovery Queries: the drain's first pass and the pass that
+          finds nothing left.
+        - Per 16 shards drained: a strongly consistent GetItem of shard 0, a
+          strongly consistent BatchGetItem of the chunk's shards, and one
+          transaction, a check on shard 0 and a Delete per shard.
+        - 3 UpdateItems (the ratchet, the stamp closing shard 0, and the write
+          clearing its drain record) and the audit event's PutItem.
+
+        ``4S + 4 + 2 * ceil((S - 1) / 16)`` WCU: 14 at S = 2, 38 at 8, 136 at 32.
+        """
         repo = sync_limiter._repository
         self._bucket(sync_limiter, "fi-collapse")
         count = 1
@@ -1702,22 +1800,19 @@ class TestFillInstantCapacity:
         with capacity_counter.counting():
             result = repo.collapse_shards("fi-collapse", "api")
         assert result.drained == shards - 1 and result.remaining == 0
-        # 4 strongly consistent GetItems: the 0.19.0 gate's version record
-        # (once per repository, with the `client_min_version` ratchet's
-        # UpdateItem), shard 0 before the flip, shard 0 again for the bucket
-        # generation, and shard 0 for the fold. 2 GSI3 discovery Queries (the
-        # drain's first pass and the pass that finds nothing left). 3
-        # UpdateItems: the ratchet, the flip and the fold's return. One
-        # conditional DeleteItem per other shard, and the audit event's
-        # PutItem: S + 3 WCU.
+        chunks = [min(16, shards - 1 - at) for at in range(0, shards - 1, 16)]
         assert self._counts(capacity_counter) == {
             **self.ZERO,
-            "get_item": 4,
+            "get_item": 4 + len(chunks),
+            "batch_get_item": [shards - 1, shards - 1, *chunks],
+            "batch_get_consistent": [True] * (2 + len(chunks)),
             "query": 2,
             "put_item": 1,
             "update_item": 3,
-            "delete_item": shards - 1,
+            "transact_write_items": [shards, 1, *(1 + chunk for chunk in chunks)],
         }
+        written = 2 * (shards + 1 + sum(1 + chunk for chunk in chunks)) + 4
+        assert written == 4 * shards + 4 + 2 * len(chunks)
 
     @pytest.mark.parametrize(
         ("entities", "shards"), [(1, 1), (3, 1), (1, 2)], ids=["E=1,S=1", "E=3,S=1", "E=1,S=2"]
@@ -1727,9 +1822,11 @@ class TestFillInstantCapacity:
     ):
         """Measured (#823), ``set_resource_defaults`` over E entities x S shards.
 
-        Re-setting the same limits writes no bucket: 1 GetItem (the stored
-        flags), 2 PutItems (the config and its audit event), 1 UpdateItem (the
-        ``#RESOURCES`` registry). A change adds, on top of that:
+        Re-setting the same limits writes no bucket: 1 GetItem (the level as
+        stored, strongly consistent: its flags, and what the fan-outs are
+        predicted from, #872), 2 PutItems (the config and its audit event),
+        1 UpdateItem (the ``#RESOURCES`` registry). A change adds, on top of
+        that:
 
         - 2 GSI2 Queries, the two discovery passes;
         - 1 strongly consistent BatchGetItem of 4 config keys per (entity,

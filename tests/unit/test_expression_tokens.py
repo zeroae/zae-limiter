@@ -27,6 +27,7 @@ from zae_limiter.schema import (
     BUCKET_FIELD_GC,
     BUCKET_FIELD_TK,
     BUCKET_FIELD_WA,
+    COLLAPSE_FENCE,
     STAMP_EXPIRED,
     bucket_attr,
     pk_bucket,
@@ -431,7 +432,8 @@ class TestCompositeBuilders:
 
     @pytest.mark.parametrize("bypassed", [False, True])
     @pytest.mark.parametrize("guards", [True, False])
-    def test_fill_write(self, bypassed: bool, guards: bool) -> None:
+    @pytest.mark.parametrize("sgen", [0, 1_700_000_000_000])
+    def test_fill_write(self, bypassed: bool, guards: bool, sgen: int) -> None:
         """#819: ADR-154's two writes, every side, beside a quota's `tk` terms."""
         from zae_limiter import fill_instant
 
@@ -461,19 +463,22 @@ class TestCompositeBuilders:
             expressed_ms=2_000,
             shard_count=4,
             item_sched=("1h9-17s500", "UTC"),
+            sgen=sgen,
             bypassed=bypassed,
             guards=guards,
             soft_pins={"soft.a": None, "soft-b": 9_000},
         )
         assert_expression_safe(request)
         assert " BETWEEN " in request["ConditionExpression"]
+        # #858: pinned on the bucket generation of the image it was planned from.
+        assert request["ExpressionAttributeValues"][":sg"] == {"N": str(sgen)}
 
     def test_param_sync_re_expression(self) -> None:
         """#820: the parameter sync's re-expression of a fill instant (`fill_sync`)."""
         from zae_limiter import fill_sync
 
         item = {
-            "PK": {"S": "x"},
+            "PK": {"S": "ns/BUCKET#e#r#0"},
             "xi": {"N": "2000"},
             "shard_count": {"N": "1"},
             **{
@@ -523,7 +528,7 @@ class TestCompositeBuilders:
         repo._update_item_retrying_conflict = fake_update
         repo._get_client = fake_client
         state_item = {
-            "PK": {"S": "x"},
+            "PK": {"S": "ns/BUCKET#e#r#0"},
             "entity_id": {"S": "user-1"},
             "resource": {"S": "api"},
             "rf": {"N": "1000"},
@@ -539,22 +544,49 @@ class TestCompositeBuilders:
         asyncio.run(repo._reexpress_item("user-1", "api", 0, state_item, 3_000))
         assert_expression_safe(captured)
 
-    def test_fill_return(self) -> None:
-        """#819: the exact return of a fill instant (ADR-155)."""
+    @pytest.mark.parametrize("generation", [None, 0, 1_700_000_000_000])
+    def test_fill_return(self, generation: int | None) -> None:
+        """#819: the exact return of a fill instant (ADR-155), on its generation (#858)."""
+        states = [self._fill_state(DOTTED), self._fill_state(HYPHENATED)]
+        for state in states:
+            state.stored_generation = generation
         for counter in (True, False):
             request = _repo().build_fill_return(
                 "user-1",
                 "api",
                 0,
-                {
-                    DOTTED: (1_000, self._fill_state(DOTTED)),
-                    HYPHENATED: (5, self._fill_state(HYPHENATED)),
-                },
+                {DOTTED: (1_000, states[0]), HYPHENATED: (5, states[1])},
                 expressed_ms=2_000,
                 shard_count=1,
                 counter=counter,
             )
             assert_expression_safe(request)
+            assert ("#sg" in request["ExpressionAttributeNames"]) is (generation is not None)
+
+    @pytest.mark.parametrize("counter", [True, False])
+    def test_fill_return_of_a_portion(self, counter: bool) -> None:
+        """#857: one shard's part of a return spread over the shards split from its own."""
+        states = [self._fill_state(DOTTED), self._fill_state(HYPHENATED)]
+        request = _repo().build_fill_return(
+            "user-1",
+            "api",
+            2,
+            {DOTTED: (1_000, states[0]), HYPHENATED: (5, states[1])},
+            expressed_ms=2_000,
+            shard_count=4,
+            counter=counter,
+            # One limit's part with the room it needs, the other's with none.
+            portions={DOTTED: (240_000, 120_240_000), HYPHENATED: (0, None)},
+        )
+        assert_expression_safe(request)
+        values = request["ExpressionAttributeValues"]
+        assert values[":zd0"] == {"N": "-240000"} and values[":zd1"] == {"N": "0"}
+        assert values[":zl0"] == {"N": "120240000"} and ":zl1" not in values
+        assert "#zf0 >= :zl0" in request["ConditionExpression"]
+        # `tc` goes back by the whole return, whatever part the shard takes.
+        assert (values.get(":zc0"), values.get(":zc1")) == (
+            ({"N": "-1000"}, {"N": "-5"}) if counter else (None, None)
+        )
 
     def test_normal_with_only_seeds(self) -> None:
         """No ADD clause at all when every limit written is a seed."""
@@ -828,6 +860,55 @@ class TestCompositeBuilders:
         assert all(v.endswith("_tc") for v in tc_only["ExpressionAttributeNames"].values())
         assert all(v.endswith("_tk") for v in tk_only["ExpressionAttributeNames"].values())
 
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_credit_pinned_on_its_generation(self, generation: int) -> None:
+        """#858: a credit never lands on a bucket of another generation, `tc`-only included."""
+        deltas = {DOTTED: -1000, HYPHENATED: -2000}
+        ceilings = {
+            DOTTED: CreditCeiling(5000, 10_000, None, (None, None), generation=generation),
+            HYPHENATED: CreditCeiling(9000, 9000, 1, (None, None), generation=generation),
+        }
+        repo = _repo()
+        for kwargs in ({}, {"trim": True}, {"tokens": False}, {"counter": False}):
+            update = repo.build_composite_adjust(
+                "user-1", "api", deltas, ceilings=ceilings, **kwargs
+            )["Update"]
+            assert_expression_safe(update)
+            assert update["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
+
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_admission_pinned_on_its_generation(self, generation: int) -> None:
+        """#858: the slow path's writes, each pinned on the generation it was planned at."""
+        from zae_limiter.lease import LeaseEntry, _pin_admission_generations
+
+        repo = _repo()
+        state = BucketState.from_limit("user-1", "api", Limit.per_minute(DOTTED, 100), 2_000)
+        state.stored_generation = generation
+        entry = LeaseEntry(
+            entity_id="user-1",
+            resource="api",
+            limit=Limit.per_minute(DOTTED, 100),
+            state=state,
+            consumed=1,
+        )
+        items = [
+            repo.build_composite_normal(
+                "user-1",
+                "api",
+                consumed={DOTTED: 1000},
+                refill_amounts={DOTTED: 0},
+                now_ms=2_000,
+                expected_rf=1_000,
+            ),
+            repo.build_composite_retry("user-1", "api", consumed={DOTTED: 1000}),
+            repo.build_bypass_consume("user-1", "api", {DOTTED: 1000}, bypass_until_ms=9_000),
+        ]
+        groups = [(("user-1", "api", 0), [entry])] * len(items)
+        _pin_admission_generations(repo, groups, items, [entry], 2_000)
+        for item in items:
+            assert_expression_safe(item["Update"])
+            assert item["Update"]["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
+
     def test_bypass_consume(self) -> None:
         update = _repo().build_bypass_consume(
             "user-1", "api", {DOTTED: 1000, HYPHENATED: 2000}, shard_id=2, bypass_until_ms=9_000
@@ -879,14 +960,18 @@ class TestCompositeBuilders:
         assert_expression_safe(check["ConditionCheck"])
 
     def test_collapse_flip_and_drain(self) -> None:
-        """ADR-157: the flip (a fill instant, a tk, wcu, a calendar and a session quota)
-        and the drain delete."""
+        """ADR-157: the flip (a fill instant, a tk, wcu, a calendar and a session quota),
+        the fences, the drain delete and the fold (#859)."""
         from zae_limiter import shard_lower
 
         def n(value: int) -> dict[str, str]:
             return {"N": str(value)}
 
+        def shard(index: int) -> dict[str, Any]:
+            return {"PK": {"S": f"ns/BUCKET#user-1#api#{index}"}, "SK": {"S": "#STATE"}}
+
         item: dict[str, Any] = {
+            **shard(0),
             "shard_count": n(4),
             "xi": n(1_000),
             "rf": n(1_000),
@@ -901,7 +986,7 @@ class TestCompositeBuilders:
             item[f"b_{name}_cp"] = n(100_000)
             item[f"b_{name}_ra"] = n(100_000)
             item[f"b_{name}_rp"] = n(60_000)
-            item[f"b_{name}_{form}"] = n(100_000 * 1_000 * 60_000 if form == "fi" else 90_000)
+            item[f"b_{name}_{form}"] = n(100_000 * 1_000 if form == "fi" else 90_000)
         item["b_cal-q_cp"] = n(50_000)
         item["b_cal-q_ra"] = n(0)
         item["b_cal-q_rp"] = n(1_000)
@@ -913,16 +998,64 @@ class TestCompositeBuilders:
         item["b_ses.q_ra"] = n(0)
         item["b_ses.q_rp"] = n(1_000)
         item["b_ses.q_rsa"] = n(3_600)
-        plan = shard_lower.plan_flip("t", "ns", "user-1", "api", item, 2_000)
+        plan = shard_lower.plan_flip("t", "ns", "user-1", "api", item, [], 2_000)
         assert plan is not None
         assert_expression_safe(plan.update)
         # Only a fill instant and a conversion are dripping; both quotas reset.
         assert "ADD" in plan.update["UpdateExpression"]
-        assert_expression_safe(shard_lower.drain_delete("t", "ns", "user-1", "api", 3, 9, 2_000))
 
-        bare = {"shard_count": n(2), "b_wcu_cp": n(1), "b_wcu_ra": n(1), "b_wcu_rp": n(1)}
+        # The stamp closing shard 0, and a batch of fences behind its check.
+        assert_expression_safe(shard_lower.close_root("t", item, 2_000))
+        siblings = {i: {**item, **shard(i)} for i in (1, 2)}
+        fenced = {**siblings[2], "rx": n(COLLAPSE_FENCE)}
+        walked = shard_lower.fence_batch("t", item, [siblings[1]], 2_000)
+        assert [next(iter(action)) for action in walked] == ["ConditionCheck", "Update"]
+        for action in walked:
+            assert_expression_safe(next(iter(action.values())))
+
+        # The flip folding a closed shard in: the same expression, other values.
+        folding = shard_lower.plan_flip("t", "ns", "user-1", "api", item, [fenced], 2_000)
+        assert folding is not None
+        assert_expression_safe(folding.update)
+        assert folding.update["UpdateExpression"] == plan.update["UpdateExpression"]
+
+        # The delete: a shard the flip folded, and one pinned on what its debt was
+        # read from (fenced, and with no marker), in each storage form.
+        for image, folded in ((fenced, True), (fenced, False), (siblings[1], False)):
+            delete = shard_lower.drain_delete("t", image, 9, 2_000, folded=folded)
+            assert_expression_safe(delete)
+            assert DOTTED not in delete["ConditionExpression"]
+
+        # The debit on shard 0: on each side, and nothing to charge.
+        root = {
+            key: value
+            for key, value in item.items()
+            if not key.startswith(("b_cal-q", "b_ses.q", f"b_{HYPHENATED}"))
+        }
+        root["shard_count"] = n(1)
+        root["sched"] = {"S": "1h9-17s500"}
+        root["sched_tz"] = {"S": "UTC"}
+        root[f"b_{DOTTED}_fi"] = n(3_000 * 100_000)  # below capacity
+        full = dict(root)
+        full[f"b_{DOTTED}_fi"] = n(0)
+        folds = [
+            shard_lower.stray_debit("t", root, {DOTTED: 5_000}, 2_000),
+            shard_lower.stray_debit("t", full, {DOTTED: 5_000}, 2_000),
+            shard_lower.stray_debit("t", root, {HYPHENATED: 5_000}, 2_000),
+        ]
+        kinds = []
+        for fold in folds:
+            assert fold is not None
+            kinds.append(next(iter(fold)))
+            assert_expression_safe(next(iter(fold.values())))
+        assert kinds == ["Update", "Update", "ConditionCheck"]
+        assert "ADD" in folds[0]["Update"]["UpdateExpression"]
+        assert "SET" in folds[1]["Update"]["UpdateExpression"]
+
+        bare = {**shard(0), "shard_count": n(2), "b_wcu_cp": n(1), "b_wcu_ra": n(1)}
+        bare["b_wcu_rp"] = n(1)
         bare["b_wcu_tk"] = n(1)
-        plain = shard_lower.plan_flip("t", "ns", "user-1", "api", bare, 2_000)
+        plain = shard_lower.plan_flip("t", "ns", "user-1", "api", bare, [], 2_000)
         assert plain is not None
         assert_expression_safe(plain.update)
 
@@ -1027,6 +1160,15 @@ class TestCompositeBuilders:
         ):
             assert_expression_safe(item["Update"])
 
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_quota_donor_debit_on_its_generation(self, generation: int) -> None:
+        """#858: a move is pinned on the bucket generation its donor was read at."""
+        (item,) = _repo().build_quota_donor_debits(
+            "e", "r", [QuotaDonorDebit(0, DOTTED, 1, 1, 5, None, generation=generation)]
+        )
+        assert_expression_safe(item["Update"])
+        assert item["Update"]["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
+
     def test_quota_donor_debit_off_a_legacy_donor(self) -> None:
         """R7: an inferred grant count and the stored count are two tokens."""
         (item,) = _repo().build_quota_donor_debits(
@@ -1036,13 +1178,18 @@ class TestCompositeBuilders:
         values = item["Update"]["ExpressionAttributeValues"]
         assert (values[":qg0"], values[":ql0"]) == ({"N": "1"}, {"N": "2"})
 
-    def test_quota_count_freeze(self) -> None:
-        assert_expression_safe(
-            _repo()._build_quota_count_freeze("e", "r", 0, 4, [(DOTTED, 2), (HYPHENATED, 1)])
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_quota_count_freeze(self, generation: int) -> None:
+        """#876: a count raise is pinned on the generation its sibling was read at."""
+        kwargs = _repo()._build_quota_count_freeze(
+            "e", "r", 1, 4, [(DOTTED, 2), (HYPHENATED, 1)], generation
         )
+        assert_expression_safe(kwargs)
+        assert kwargs["ExpressionAttributeNames"]["#sg"] == "sgen"
+        assert kwargs["ExpressionAttributeValues"][":sg"] == {"N": str(generation)}
 
     def test_quota_count_freeze_without_quotas(self) -> None:
-        assert_expression_safe(_repo()._build_quota_count_freeze("e", "r", 1, 4, []))
+        assert_expression_safe(_repo()._build_quota_count_freeze("e", "r", 1, 4, [], 7))
 
     def test_quota_donor_debit_without_a_period_guard(self) -> None:
         for item in _repo().build_quota_donor_debits(
@@ -1283,9 +1430,32 @@ class TestAggregatorWrites:
         for item in items:
             assert_expression_safe(item["Update"])
 
-    def test_path_1_freeze(self) -> None:
-        kwargs = _quota_count_freeze({"PK": "p", "SK": "s"}, 4, [(DOTTED, 2), (HYPHENATED, 1)])
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_clone_donor_update_on_its_generation(self, generation: int) -> None:
+        """#863: a clone's move is pinned on the generation its donor was read at."""
+        debit = QuotaDonorDebit(1, DOTTED, 1_000, 2, None, None, generation=generation)
+        (item,) = _donor_update_items("t", "ns", "user-1", "api", [debit])
+        assert_expression_safe(item["Update"])
+        assert item["Update"]["ExpressionAttributeNames"]["#sg"] == "sgen"
+        assert item["Update"]["ExpressionAttributeValues"][":sg"] == generation
+
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_path_1_freeze(self, generation: int) -> None:
+        """#863: Path 1's freeze is pinned on the generation of shard 0's image."""
+        kwargs = _quota_count_freeze(
+            {"PK": "p", "SK": "s"}, 4, [(DOTTED, 2), (HYPHENATED, 1)], generation
+        )
         assert_expression_safe(kwargs)
+        assert kwargs["ExpressionAttributeNames"]["#sg"] == "sgen"
+        assert kwargs["ExpressionAttributeValues"][":sg"] == generation
+
+    @pytest.mark.parametrize("generation", [0, 1_700_000_000_000])
+    def test_path_1_plain_stamp(self, generation: int) -> None:
+        """#876: a sibling with no quota to freeze is stamped by the same builder."""
+        kwargs = _quota_count_freeze({"PK": "p", "SK": "s"}, 4, [], generation)
+        assert_expression_safe(kwargs)
+        assert kwargs["UpdateExpression"] == "SET #qsc = :qnew"
+        assert kwargs["ExpressionAttributeValues"][":sg"] == generation
 
 
 class TestRaiseWrites:
@@ -1459,6 +1629,12 @@ class TestClientWritesThroughMoto:
         # An expired bypass stamp fails the enforce shape (ADR-151 decision 8).
         condition = spy.call_args.kwargs["ConditionExpression"]
         assert "(attribute_not_exists(#byp) OR #byp > :vu_now)" in condition
+        # #858: a sibling's write is pinned on the generation this process knows.
+        assert "#sg" not in spy.call_args.kwargs["ExpressionAttributeNames"]
+        with patch.object(client, "update_item", spy.forward):
+            await repo._speculative_consume_single("user-1", "api", {DOTTED: 1}, shard_id=1)
+        assert_expression_safe(spy.call_args.kwargs)
+        assert spy.call_args.kwargs["ExpressionAttributeNames"]["#sg"] == "sgen"
 
     async def test_fast_path_bypass_shape(self, limiter: RateLimiter) -> None:
         """#311: `tc` and `wcu` only, conditioned on the stamp, no `vu` guard."""
@@ -1518,6 +1694,74 @@ class TestClientWritesThroughMoto:
         assert [next(iter(item)) for item in sent] == ["Put", "Update", "ConditionCheck"]
         for item in sent:
             assert_expression_safe(next(iter(item.values())))
+
+    async def test_shard_count_stamps(self, limiter: RateLimiter) -> None:
+        """#876: a doubling's write to shard 0 and its stamp on each sibling
+        reach moto token-safe, the stamp pinned on the bucket's generation."""
+        repo = limiter._repository
+        await repo.set_limits("user-1", [Limit.quota(DOTTED, 10, cron="0 0 * * *")], resource="api")
+        async with limiter.acquire("user-1", "api", consume={DOTTED: 1}):
+            pass
+        assert await repo.bump_shard_count("user-1", "api", 1) == 2
+        with patch("zae_limiter.repository.random.randrange", return_value=1):
+            async with limiter.acquire("user-1", "api", consume={DOTTED: 1}):
+                pass
+        client = await repo._get_client()
+        spy = await self._spy(repo)
+        with patch.object(client, "update_item", spy.forward):
+            assert await repo.bump_shard_count("user-1", "api", 2) == 4
+        doubling, stamp = (call.kwargs for call in spy.call_args_list)
+        assert_expression_safe(doubling)
+        assert_expression_safe(stamp)
+        assert stamp["Key"]["PK"]["S"] == pk_bucket(repo._namespace_id, "user-1", "api", 1)
+        assert stamp["ExpressionAttributeNames"]["#sg"] == "sgen"
+
+    async def test_collapse(self, limiter: RateLimiter) -> None:
+        """ADR-157 (#859): every write of a collapse reaches moto token-safe and
+        lands, with dotted and hyphenated limit names on both shards."""
+        repo = limiter._repository
+        await repo.set_limits(
+            "user-1",
+            [Limit.per_minute(DOTTED, 100), Limit.per_minute(HYPHENATED, 100)],
+            resource="api",
+        )
+        async with limiter.acquire("user-1", "api", consume={DOTTED: 1, HYPHENATED: 2}):
+            pass
+        assert await repo.raise_shards("user-1", "api", 1) == 2
+        await repo._speculative_consume_single("user-1", "api", {DOTTED: 3}, shard_id=1)
+        client = await repo._get_client()
+        spy = await self._spy(repo)
+        original = client.transact_write_items
+        sent: list[dict[str, Any]] = []
+
+        async def forward(**kwargs: Any) -> Any:
+            sent.extend(kwargs["TransactItems"])
+            return await original(**kwargs)
+
+        with (
+            patch.object(client, "update_item", spy.forward),
+            patch.object(client, "transact_write_items", forward),
+        ):
+            result = await repo.collapse_shards("user-1", "api")
+        assert (result.from_count, result.drained, result.remaining) == (2, 1, 0)
+        # Shard 1's fence behind shard 0's check, the flip, then shard 1's delete
+        # behind shard 0's check.
+        assert [next(iter(item)) for item in sent] == [
+            "ConditionCheck",
+            "Update",
+            "Update",
+            "ConditionCheck",
+            "Delete",
+        ]
+        for item in sent:
+            assert_expression_safe(next(iter(item.values())))
+        # The gate's ratchet, the stamp closing shard 0 and the write clearing
+        # its drain record.
+        assert spy.call_count >= 2
+        for call in spy.call_args_list:
+            assert_expression_safe(call.kwargs)
+        cleared = spy.call_args_list[-1].kwargs
+        assert cleared["UpdateExpression"] == "REMOVE #dc"
 
     async def test_disable_fan_out(self, limiter: RateLimiter) -> None:
         repo = limiter._repository

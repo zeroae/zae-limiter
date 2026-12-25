@@ -11,7 +11,8 @@ import pytest
 from botocore.exceptions import ClientError
 
 from tests.fixtures.balances import balance_milli, empty_fill_instant
-from tests.fixtures.sharding import mark_wcu_hot
+from tests.fixtures.lost_reply import ReplyFaults
+from tests.fixtures.sharding import drain_wcu, mark_wcu_hot, pinned_shard
 from tests.fixtures.windows import FIVE_HOURS_MS, SESSION_10, T0
 from zae_limiter import (
     CacheStats,
@@ -808,6 +809,23 @@ class TestLeaseEdgeCases:
 class TestLeaseRetryPath:
     """Tests for lease _commit retry path and helpers (ADR-115)."""
 
+    @pytest.mark.parametrize("kind", ["read-timeout", "connection-closed"])
+    def test_a_transport_error_is_neither_a_lost_condition_nor_a_conflict(self, kind):
+        """botocore's HTTP errors carry `response = None`: reading an error
+        code off it raised `AttributeError` and hid the real error."""
+        from botocore.exceptions import ConnectionClosedError, ReadTimeoutError
+
+        from zae_limiter.lease import _is_condition_check_failure, _is_transaction_conflict
+
+        exc = (
+            ReadTimeoutError(endpoint_url="https://dynamodb")
+            if kind == "read-timeout"
+            else ConnectionClosedError(endpoint_url="https://dynamodb")
+        )
+        assert exc.response is None
+        assert _is_condition_check_failure(exc) is False
+        assert _is_transaction_conflict(exc) is False
+
     def test_is_condition_check_failure_by_class_name(self):
         """Detects ConditionalCheckFailedException by class name."""
         from zae_limiter.lease import _is_condition_check_failure
@@ -1048,6 +1066,7 @@ class TestLeaseRetryPath:
         state.soft_until_ms = None  # hard: no soft stamp (ADR-151)
         state.fill_instant = None  # stored as `tk` (#818)
         state.raise_until_ms = None  # no raise holds it (ADR-156)
+        state.stored_generation = None  # not read off an item (#858)
 
         entry = LeaseEntry(
             entity_id="e1",
@@ -1111,6 +1130,7 @@ class TestWriteOnEnter:
         state.stored_sched_raw = (None, None)
         state.fill_instant = None  # stored as `tk` (#818)
         state.raise_until_ms = None  # no raise holds it (ADR-156)
+        state.stored_generation = None  # not read off an item (#858)
         state.limit_name = "rpm"
         return LeaseEntry(
             entity_id=entity_id,
@@ -13006,6 +13026,557 @@ class TestPermissionDeniedIsNeverAdmitted:
         assert not isinstance(exc_info.value, PermissionDenied)
 
 
+class TestTheCallersOwnErrorIsNotTheLimiters:
+    """Only an error raised inside ``acquire()`` decides what it raises (#891).
+
+    Python sets an error's ``__context__`` to whatever was being handled when
+    it was raised. So every backend error raised inside an ``acquire()`` that
+    is called from an ``except`` block has the caller's error behind it, and
+    the walk that looks for an IAM denial (#751) or a fill-instant overflow
+    (#824) found that one: a caller handling a denied S3 call saw a DynamoDB
+    throttle refused as ``PermissionDenied`` naming ``s3:GetObject``, under
+    every mode.
+    """
+
+    MODES = [OnUnavailable.ALLOW, OnUnavailable.BLOCK]
+    OUTSIDE = ["a denial", "an overflow", "another error"]
+
+    @staticmethod
+    def _handled_by_the_caller(kind: str) -> Exception:
+        """An error that has nothing to do with the limiter."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        if kind == "a denial":
+            return ClientError(
+                {
+                    "Error": {
+                        "Code": "AccessDeniedException",
+                        "Message": "not authorized to perform: s3:GetObject",
+                    }
+                },
+                "GetObject",
+            )
+        if kind == "an overflow":
+            return FillInstantOverflowError("the caller's own value is outside the exact range")
+        return KeyError("nothing to do with the limiter")
+
+    @staticmethod
+    def _denied() -> ClientError:
+        return ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDeniedException",
+                    "Message": "not authorized to perform: dynamodb:PutItem",
+                }
+            },
+            "TransactWriteItems",
+        )
+
+    @staticmethod
+    def _throttled() -> ClientError:
+        return ClientError(
+            {"Error": {"Code": "ThrottlingException", "Message": "slow down"}},
+            "TransactWriteItems",
+        )
+
+    @staticmethod
+    def _raising(inside: Exception, shape: str):
+        """A backend call that fails with ``inside``, in one of three shapes."""
+
+        def fail(*args, **kwargs):
+            if shape == "raised":
+                raise inside
+            try:
+                raise inside
+            except Exception:
+                if shape == "context only":
+                    # No `from`: the wrapper holds `inside` only as context.
+                    raise RuntimeError("cleanup failed")
+                # `from` another error: `inside` is still only context (#887).
+                raise RuntimeError("cleanup failed") from ValueError("unrelated")
+
+        return fail
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    async def test_a_throttle_degrades_under_allow(self, limiter, outside):
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+
+        with patch.object(repo, "transact_write", side_effect=self._throttled()):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                async with limiter.acquire(
+                    "caller-allow", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+                ) as lease:
+                    assert lease.degraded is True
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    async def test_the_callers_error_raised_again_elsewhere_is_still_the_callers(
+        self, limiter, outside
+    ):
+        """A failed task hands the same error to everything waiting on it.
+
+        So the caller's error can be raised again while the request runs, by
+        another waiter that has nothing to do with it. The throttle is still
+        an outage.
+        """
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        handled = self._handled_by_the_caller(outside)
+        throttled = self._throttled()
+
+        def another_waiter():
+            try:
+                raise handled
+            except Exception:
+                pass
+
+        def fail(*args, **kwargs):
+            another_waiter()  # gets the same error, meanwhile
+            raise throttled
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                raise handled
+            except Exception:
+                async with limiter.acquire(
+                    "elsewhere", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+                ) as lease:
+                    assert lease.degraded is True
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("handled", ["an earlier refusal", "a raw denial"])
+    async def test_the_callers_denial_raised_again_and_wrapped_is_refused(
+        self, limiter, mode, handled
+    ):
+        """The backend raises the very error the caller is handling, and wraps it plainly.
+
+        A failed task hands an earlier refusal to a backend that awaits it
+        too. The wrapper holds it only as the error it was raised while
+        handling, which is also what Python hangs on every error of a request
+        made from the caller's handler. This one the request raised again
+        itself, in the frame the wrapper came out of.
+        """
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept: list[Exception] = []
+        admitted = False
+
+        def fail(*args, **kwargs):
+            if not kept:
+                raise self._denied()
+            try:
+                raise kept[0]
+            except Exception:
+                raise RuntimeError("the shared write failed")
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                if handled == "a raw denial":
+                    raise self._denied()
+                async with limiter.acquire("shared", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except (ClientError, PermissionDenied) as first:
+                kept.append(first)
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    async with limiter.acquire(
+                        "shared", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+
+        assert admitted is False
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("shape", ["behind a failed cleanup", "after another waiter took it"])
+    async def test_the_denial_behind_the_callers_refusal_raised_again_is_refused(
+        self, limiter, mode, shape
+    ):
+        """The backend raises the denial behind the refusal the caller is handling.
+
+        A failed task hands one denial to every request that awaits it, and
+        the caller retries from the handler of the first refusal, which holds
+        that denial. Nothing ties the wrapper's frames to the denial's: the
+        error it hangs on came out of a cleanup's own frames, or another
+        waiter took the denial meanwhile, which starts its traceback again.
+        Raised again at all since the request began, it is the request's.
+        """
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        denied = self._denied()
+        admitted = False
+
+        def cleanup():
+            try:
+                raise self._throttled()  # a new one each time
+            except ClientError:
+                raise RuntimeError("the cleanup failed")
+
+        def another_waiter():
+            try:
+                raise denied.with_traceback(None)  # as a failed task hands it out
+            except ClientError:
+                pass
+
+        def fail(*args, **kwargs):
+            try:
+                raise denied
+            except ClientError:
+                if shape == "behind a failed cleanup":
+                    cleanup()
+                another_waiter()  # gets the same denial, meanwhile
+                raise RuntimeError("the shared write failed")
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                async with limiter.acquire("shared", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except PermissionDenied:
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    async with limiter.acquire(
+                        "shared", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+
+        assert admitted is False
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    async def test_a_throttle_is_a_plain_outage_under_block(self, limiter, outside):
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+
+        with patch.object(repo, "transact_write", side_effect=self._throttled()):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                with pytest.raises(RateLimiterUnavailable) as exc_info:
+                    async with limiter.acquire(
+                        "caller-block",
+                        "gpt-4",
+                        consume={"rpm": 1},
+                        on_unavailable=OnUnavailable.BLOCK,
+                    ):
+                        pass
+
+        assert type(exc_info.value) is RateLimiterUnavailable  # not PermissionDenied
+        assert "s3:GetObject" not in str(exc_info.value)
+        assert "every on_unavailable mode" not in str(exc_info.value)
+        assert "slow down" in str(exc_info.value)
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("outside", OUTSIDE)
+    @pytest.mark.parametrize("shape", ["raised", "context only", "beside a cause"])
+    async def test_a_denial_inside_acquire_is_still_refused(self, limiter, mode, outside, shape):
+        """#751 holds whatever the caller is handling, an overflow of its own included."""
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        admitted = False
+
+        with patch.object(repo, "transact_write", side_effect=self._raising(self._denied(), shape)):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                with pytest.raises(PermissionDenied) as exc_info:
+                    async with limiter.acquire(
+                        "inside-denied", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+
+        assert admitted is False
+        assert "dynamodb:PutItem" in str(exc_info.value)
+        assert "s3:GetObject" not in str(exc_info.value)
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("outside", OUTSIDE)
+    @pytest.mark.parametrize("shape", ["raised", "context only", "beside a cause"])
+    async def test_an_overflow_inside_acquire_is_still_refused(self, limiter, mode, outside, shape):
+        """#824 holds whatever the caller is handling, a denial of its own included."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        admitted = False
+
+        with patch.object(repo, "transact_write", side_effect=self._raising(overflow, shape)):
+            try:
+                raise self._handled_by_the_caller(outside)
+            except Exception:
+                with pytest.raises(RateLimiterUnavailable) as exc_info:
+                    async with limiter.acquire(
+                        "inside-overflow", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+
+        assert admitted is False
+        assert type(exc_info.value) is RateLimiterUnavailable
+        assert "10**40" in str(exc_info.value)
+        assert "every on_unavailable mode" in str(exc_info.value)
+
+    @pytest.mark.parametrize("mode", MODES)
+    async def test_a_denial_raised_from_again_is_refused_again(self, limiter, mode):
+        """A retry inside the handler of the first refusal, which holds the same denial.
+
+        A backend that keeps the denial it got and raises ``from`` it again:
+        the caller is handling that very error, but a ``from`` is the
+        backend's own statement of the cause, never Python's doing.
+        """
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept = self._denied()
+        admitted = False
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("the table refused the write") from kept
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                async with limiter.acquire("again", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except PermissionDenied as first:
+                assert first.__cause__.__cause__ is kept
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    async with limiter.acquire(
+                        "again", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+
+        assert admitted is False
+
+    @pytest.mark.parametrize("mode", MODES)
+    async def test_a_kept_denial_raised_again_is_refused_again(self, limiter, mode):
+        """The same retry, by a backend that raises the denial it kept and wraps it plainly.
+
+        The wrapper holds the denial only as the error it was raised while
+        handling, and the caller's own error holds that very denial. Only code
+        handling it inside this request can have left it there.
+        """
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept = self._denied()
+        admitted = False
+
+        def fail(*args, **kwargs):
+            try:
+                raise kept
+            except ClientError:
+                raise RuntimeError("the table refused the write")
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                async with limiter.acquire("kept", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except PermissionDenied:
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    async with limiter.acquire(
+                        "kept", "gpt-4", consume={"rpm": 1}, on_unavailable=mode
+                    ):
+                        admitted = True
+
+        assert admitted is False
+
+    @pytest.mark.parametrize("again", ["raised again", "raised from"])
+    async def test_a_kept_wrapper_of_a_denial_is_refused_again(self, limiter, again):
+        """The same retry, by a backend that keeps the error it built around the denial.
+
+        The wrapper holds the denial only as the error it was raised while
+        handling. Raised again inside the caller's handler, Python puts the
+        caller's error in that place; the denial is the one it came in with.
+        """
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        kept: list[Exception] = []
+        admitted = False
+
+        def fail(*args, **kwargs):
+            if not kept:
+                try:
+                    raise self._denied()
+                except ClientError:
+                    kept.append(RuntimeError("the table refused the write"))
+                    raise kept[0]
+            if again == "raised again":
+                raise kept[0]
+            raise RuntimeError("still refused") from kept[0]
+
+        with patch.object(repo, "transact_write", side_effect=fail):
+            try:
+                async with limiter.acquire("wrapper", "gpt-4", consume={"rpm": 1}):
+                    admitted = True
+            except PermissionDenied:
+                with pytest.raises(PermissionDenied, match="dynamodb:PutItem"):
+                    async with limiter.acquire(
+                        "wrapper", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+                    ):
+                        admitted = True
+
+        assert admitted is False
+
+    @pytest.mark.parametrize("outside", ["a denial", "an overflow"])
+    async def test_a_consume_call_inside_an_except_block_is_an_outage_too(self, limiter, outside):
+        """``lease.consume()`` maps a backend error as ``acquire()`` does."""
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_minute("rpm", 100)])
+        throttled = self._throttled()
+
+        async with limiter.acquire(
+            "caller-consume", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+        ) as lease:
+            with patch.object(repo, "speculative_consume", side_effect=throttled):
+                try:
+                    raise self._handled_by_the_caller(outside)
+                except Exception:
+                    await lease.consume(rpm=1)  # an outage under ALLOW: let through
+
+        async with limiter.acquire(
+            "caller-consume", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.BLOCK
+        ) as lease:
+            with patch.object(repo, "speculative_consume", side_effect=throttled):
+                try:
+                    raise self._handled_by_the_caller(outside)
+                except Exception:
+                    with pytest.raises(RateLimiterUnavailable) as exc_info:
+                        await lease.consume(rpm=1)
+        assert type(exc_info.value) is RateLimiterUnavailable
+        assert "every on_unavailable mode" not in str(exc_info.value)
+
+    async def test_the_boundary_does_not_outlive_the_admission(self, limiter):
+        """What the caller handled on entry is set aside only while admitting."""
+        from zae_limiter.repository import _access_denied_in
+
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        handled = self._handled_by_the_caller("a denial")
+        try:
+            raise handled
+        except Exception:
+            async with limiter.acquire("boundary", "gpt-4", consume={"rpm": 1}):
+                wrapped = RuntimeError("wrapped")
+                wrapped.__context__ = handled
+                # Inside the block, and after it, the denial is found again.
+                assert _access_denied_in(wrapped) is handled
+        assert _access_denied_in(wrapped) is handled
+
+    def test_a_context_copied_during_the_call_does_not_keep_the_callers_error(self):
+        """A connection opened during the admission holds a copy of the context for its life."""
+        import contextvars
+        import gc
+        import weakref
+
+        from zae_limiter.repository import _callers_errors_set_aside
+
+        class CallersOwnError(Exception):
+            pass
+
+        try:
+            raise CallersOwnError("holds a traceback, and every local of its frames")
+        except CallersOwnError as handled:
+            alive = weakref.ref(handled)
+            with _callers_errors_set_aside():
+                copied = contextvars.copy_context()
+        gc.collect()
+        assert copied is not None
+        assert alive() is None
+
+    @pytest.mark.parametrize("kind", ["admitted", "degraded"])
+    async def test_an_open_lease_does_not_keep_the_callers_error(self, limiter, kind):
+        """A lease entered in an ``except`` block can outlive it."""
+        import contextlib
+        import gc
+        import weakref
+
+        class CallersOwnError(Exception):
+            pass
+
+        repo = limiter._repository
+        await repo.set_resource_defaults("gpt-4", [Limit.per_day("rpm", 2)])
+        entered = limiter.acquire(
+            "open", "gpt-4", consume={"rpm": 1}, on_unavailable=OnUnavailable.ALLOW
+        )
+        with contextlib.ExitStack() as outage:
+            if kind == "degraded":
+                outage.enter_context(
+                    patch.object(repo, "transact_write", side_effect=self._throttled())
+                )
+            try:
+                raise CallersOwnError("holds a traceback, and every local of its frames")
+            except CallersOwnError as handled:
+                alive = weakref.ref(handled)
+                lease = await entered.__aenter__()
+        gc.collect()
+        try:
+            assert lease.degraded is (kind == "degraded")
+            assert alive() is None
+        finally:
+            await entered.__aexit__(None, None, None)
+
+    def test_a_context_copied_during_the_call_sets_nothing_aside_after_it(self):
+        """A task started during an admission runs on, in a copy of its context.
+
+        What the admission set aside ends with it, in the copy too: left
+        there, a later denial raised while handling the same error, or one
+        Python built at a freed error's address, read as the caller's.
+        """
+        import contextvars
+
+        from zae_limiter.repository import _access_denied_in, _callers_errors_set_aside
+
+        def read_again(error):
+            with _callers_errors_set_aside():
+                return _access_denied_in(error)
+
+        denial = self._handled_by_the_caller("a denial")
+        try:
+            raise denial
+        except ClientError:
+            with _callers_errors_set_aside():
+                copied = contextvars.copy_context()
+        later = RuntimeError("raised later, while handling it")
+        later.__context__ = denial
+        assert copied.run(_access_denied_in, later) is denial
+        assert copied.run(read_again, later) is denial
+
+    def test_what_an_error_was_raised_from_is_read_before_its_context(self):
+        """An error holding an explicit cause and an implicit denial reports the cause's."""
+        from zae_limiter.repository import _access_denied_in
+
+        explicit, implicit = self._denied(), self._handled_by_the_caller("a denial")
+        error = RuntimeError("wrapped")
+        error.__cause__ = explicit
+        error.__context__ = implicit
+        assert _access_denied_in(error) is explicit
+
+    def test_the_callers_errors_are_never_followed(self):
+        """The walk stops at an error set aside, and at everything behind it."""
+        from zae_limiter.repository import _access_denied_in, _callers_errors_set_aside
+
+        denial = self._handled_by_the_caller("a denial")
+        try:
+            try:
+                raise denial
+            except ClientError:
+                raise KeyError("the caller's own, raised while handling its denial")
+        except KeyError:
+            with _callers_errors_set_aside():
+                try:
+                    raise self._throttled()
+                except ClientError as throttle:
+                    assert throttle.__context__.__context__ is denial
+                    assert _access_denied_in(throttle) is None
+                inside = self._denied()
+                try:
+                    try:
+                        raise inside
+                    except ClientError:
+                        raise RuntimeError("cleanup failed")
+                except RuntimeError as wrapped:
+                    assert _access_denied_in(wrapped) is inside
+            try:
+                raise self._throttled()
+            except ClientError as throttle:
+                assert _access_denied_in(throttle) is denial  # no boundary: as before
+
+
 class TestRetryRejectionReportsTheRealWait:
     """A consumption-only retry that fails is reported from the item it failed
     against, not from the in-memory state that just proved stale (#633). From
@@ -14294,6 +14865,38 @@ class TestCreditImage:
         entry = LeaseEntry(entity_id="e", resource="r", limit=Limit.per_minute("a", 1), state=state)
         assert _written_image([entry], rf=1, vu=None, windows={}, applied={}) is None
 
+    def test_a_seeding_write_whose_carrier_was_not_read_is_unknown(self):
+        """A write that seeded every user limit takes the item's facts from its
+        `wcu` carrier (#862). A carrier no item was read into says nothing."""
+        from zae_limiter import schema
+        from zae_limiter.lease import LeaseEntry, _written_image
+
+        def state(name):
+            return BucketState(
+                entity_id="e",
+                resource="r",
+                limit_name=name,
+                tokens_milli=1000,
+                last_refill_ms=1,
+                capacity_milli=10_000,
+                refill_amount_milli=10_000,
+                refill_period_ms=60_000,
+            )
+
+        carrier = state(schema.WCU_LIMIT_NAME)
+        entries = [
+            LeaseEntry(entity_id="e", resource="r", limit=Limit._carrier(carrier), state=carrier),
+            LeaseEntry(
+                entity_id="e",
+                resource="r",
+                limit=Limit.per_minute("b", 10),
+                state=state("b"),
+                _seed=True,
+            ),
+        ]
+
+        assert _written_image(entries, rf=42, vu=99, windows={}, applied={}) is None
+
 
 class TestSelfTrimmingRefunds:
     """A refund cannot be spent above the ceiling before it is trimmed (#721).
@@ -14942,8 +15545,8 @@ class TestSelfTrimmingRefunds:
         spend = await r1.speculative_consume("low", "r", {"q": 55}, shard_id=0)
         assert not spend.success
 
-    async def test_a_cascade_compensation_trims_the_child_too(self, two):
-        """`_compensate_child` hands the child's image through to the same credit."""
+    async def test_a_speculative_compensation_trims_itself(self, two):
+        """A fast-path refund is the same self-trimming credit, from its debit's image."""
         l1, _, now = two
         r1 = l1._repository
         async with l1.acquire("solo", "budget", {"q": 2}):
@@ -14963,7 +15566,7 @@ class TestSelfTrimmingRefunds:
             ExpressionAttributeValues={":full": {"N": "10000"}},
         )
 
-        await l1._compensate_child("solo", "budget", {"q": 5}, 0, result.buckets)
+        await l1._compensate_speculative("solo", "budget", {"q": 5}, 0, result.buckets)
 
         item = await self._raw(r1, "solo")
         assert item[tk]["N"] == "15000"
@@ -16070,7 +16673,7 @@ class TestDoublingSurvivesASiblingStampConflict:
         async def conflicted(**kwargs):
             if (
                 kwargs.get("Key", {}).get("PK", {}).get("S") == sibling_pk
-                and kwargs.get("ConditionExpression") == "shard_count < :new"
+                and kwargs.get("ConditionExpression", "").startswith("shard_count < :new")
                 and state["left"] > 0
             ):
                 state["left"] -= 1
@@ -16145,24 +16748,35 @@ class TestFreezeConflictIsContention:
 
     QUOTA = Limit.quota("rpd", 1000, cron="0 0 * * *")
 
-    async def _lagging_shard0(self, limiter, entity_id: str):
-        """Shard 0 granted half the quota at count 2 (covers slots 0 and 2);
-        the client believes the count is 4, so slot 3 is a fresh grant and
-        shard 0 lags the planned count."""
+    async def _lagging_sibling(self, limiter, entity_id: str):
+        """Shard 0 at count 4; shard 1 still at count 2, granted half the quota
+        there (it covers slots 1 and 3). Slot 2 is a fresh grant, and shard 1
+        lags the planned count. A plan never raises shard 0 (#877), so the
+        lagging shard is a sibling."""
         repo = limiter._repository
         now_ms = freeze_clock(repo)
         await limiter.create_entity(entity_id)
         await limiter.set_system_defaults([self.QUOTA])
-        state = BucketState.from_limit(entity_id, "gpt-4", self.QUOTA, now_ms, shard_count=2)
-        state.grant_count = 2
-        vu, _reset = RateLimiter._materialisation_stamps(self.QUOTA, state, now_ms)
-        await repo.transact_write(
-            [
+        creates = []
+        for shard_id, count in ((0, 4), (1, 2)):
+            state = BucketState.from_limit(
+                entity_id, "gpt-4", self.QUOTA, now_ms, shard_count=count
+            )
+            state.grant_count = count
+            vu, _reset = RateLimiter._materialisation_stamps(self.QUOTA, state, now_ms)
+            creates.append(
                 repo.build_composite_create(
-                    entity_id, "gpt-4", [state], now_ms, shard_id=0, shard_count=2, vu=vu
+                    entity_id,
+                    "gpt-4",
+                    [state],
+                    now_ms,
+                    shard_id=shard_id,
+                    shard_count=count,
+                    vu=vu,
+                    sgen=now_ms,
                 )
-            ]
-        )
+            )
+        await repo.transact_write(creates)
         repo._entity_cache[(repo._namespace_id, entity_id)] = (False, None, {"gpt-4": 4})
         return repo
 
@@ -16172,7 +16786,10 @@ class TestFreezeConflictIsContention:
         state = {"left": times, "hits": 0}
 
         async def conflicted(**kwargs):
-            if kwargs.get("ConditionExpression") == "#qsc < :qnew" and state["left"] > 0:
+            if (
+                kwargs.get("ConditionExpression", "").startswith("#qsc < :qnew")
+                and state["left"] > 0
+            ):
                 state["left"] -= 1
                 state["hits"] += 1
                 raise ClientError(
@@ -16184,12 +16801,12 @@ class TestFreezeConflictIsContention:
         client.update_item = conflicted
         return state
 
-    async def _shard0_count(self, repo, entity_id: str) -> int:
+    async def _sibling_count(self, repo, entity_id: str) -> int:
         client = await repo._get_client()
         response = await client.get_item(
             TableName=repo.table_name,
             Key={
-                "PK": {"S": pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0)},
+                "PK": {"S": pk_bucket(repo._namespace_id, entity_id, "gpt-4", 1)},
                 "SK": {"S": sk_state()},
             },
         )
@@ -16197,10 +16814,10 @@ class TestFreezeConflictIsContention:
 
     @pytest.mark.parametrize("mode", [OnUnavailable.BLOCK, OnUnavailable.ALLOW])
     async def test_a_freeze_that_keeps_conflicting_is_a_contended_429(self, limiter, mode):
-        repo = await self._lagging_shard0(limiter, "frozen")
+        repo = await self._lagging_sibling(limiter, "frozen")
         freezes = await self._conflict_freeze(repo, 1000)
 
-        with patch("zae_limiter.repository.random.randrange", return_value=3):
+        with patch("zae_limiter.repository.random.randrange", return_value=2):
             with pytest.raises(RateLimitExceeded) as exc_info:
                 async with limiter.acquire("frozen", "gpt-4", {"rpd": 1}, on_unavailable=mode):
                     pass
@@ -16211,21 +16828,21 @@ class TestFreezeConflictIsContention:
         assert rejection.violations == []
         assert rejection.retry_after_seconds == pytest.approx(0.1)
         assert [s.limit_name for s in rejection.statuses] == ["rpd"]
-        assert await self._shard0_count(repo, "frozen") == 2  # nothing written
+        assert await self._sibling_count(repo, "frozen") == 2  # nothing written
 
     async def test_a_freeze_that_conflicts_once_is_retried(self, limiter):
-        repo = await self._lagging_shard0(limiter, "thawed")
+        repo = await self._lagging_sibling(limiter, "thawed")
         freezes = await self._conflict_freeze(repo, 1)
 
-        with patch("zae_limiter.repository.random.randrange", return_value=3):
+        with patch("zae_limiter.repository.random.randrange", return_value=2):
             async with limiter.acquire("thawed", "gpt-4", {"rpd": 1}) as lease:
                 assert not lease.degraded
 
         assert freezes["hits"] == 1
-        assert await self._shard0_count(repo, "thawed") == 4
+        assert await self._sibling_count(repo, "thawed") == 4
 
     async def test_other_planning_errors_still_reach_on_unavailable(self, limiter):
-        repo = await self._lagging_shard0(limiter, "broken")
+        repo = await self._lagging_sibling(limiter, "broken")
         repo.plan_quota_shard = AsyncMock(side_effect=RuntimeError("backend down"))
 
         with patch("zae_limiter.repository.random.randrange", return_value=3):
@@ -16407,10 +17024,9 @@ class TestStampingContinuesPastAContendedSibling:
         contended = {pk_bucket(repo._namespace_id, entity_id, "gpt-4", s) for s in shards}
 
         async def conflicted(**kwargs):
-            if (
-                kwargs.get("Key", {}).get("PK", {}).get("S") in contended
-                and kwargs.get("ConditionExpression") == "shard_count < :new"
-            ):
+            if kwargs.get("Key", {}).get("PK", {}).get("S") in contended and kwargs.get(
+                "ConditionExpression", ""
+            ).startswith("shard_count < :new"):
                 raise ClientError(
                     {"Error": {"Code": "TransactionConflictException", "Message": "busy"}},
                     "UpdateItem",
@@ -17567,3 +18183,635 @@ class TestAmountBounds:
             with pytest.raises(RateLimiterUnavailable, match="exact range"):
                 async with limiter.acquire("e1", "gpt-4", {"rpm": 1}, on_unavailable=mode) as lease:
                     assert not lease.degraded  # never reached
+
+    def test_an_overflow_is_found_beside_an_explicit_cause(self):
+        """An error raised ``from`` another while an overflow was being handled
+        keeps the overflow in ``__context__``. Following ``__cause__`` alone lost
+        it, and ALLOW admitted the request (#887)."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+        from zae_limiter.limiter import _overflow_in
+
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        try:
+            try:
+                raise overflow
+            except FillInstantOverflowError:
+                raise RuntimeError("cleanup failed") from ValueError("unrelated")
+        except RuntimeError as wrapped:
+            assert _overflow_in(wrapped) is overflow
+        assert _overflow_in(RuntimeError("no overflow anywhere")) is None
+
+
+def _bucket_of(entity_id: str):
+    """Match a single-item write to one entity's bucket, for ``ReplyFaults``."""
+
+    def match(body: dict) -> bool:
+        return f"/BUCKET#{entity_id}#" in body.get("Key", {}).get("PK", {}).get("S", "")
+
+    return match
+
+
+#: A write that raises: its reply lost, a 5xx, or refused by IAM (nothing written).
+_RAISES = [
+    pytest.param({}, RateLimiterUnavailable, id="no-reply"),
+    pytest.param({"status": 500}, RateLimiterUnavailable, id="500"),
+    pytest.param(
+        {"status": 400, "code": "AccessDeniedException", "land": False},
+        PermissionDenied,
+        id="denied",
+    ),
+]
+
+
+async def _a_cascade(limiter, *, warm: bool = True, soft: str | None = None) -> ReplyFaults:
+    """``user`` cascades to ``org``, both buckets written; then the fast path.
+
+    ``soft`` names the entity that also holds ``tpm`` as a soft limit; the
+    other holds it hard.
+    """
+    repo = limiter._repository
+    await limiter.create_entity("org")
+    await limiter.create_entity("user", parent_id="org", cascade=True)
+    limits = [Limit.per_minute("rpm", 1000)]
+    if soft is not None:
+        limits.append(Limit.per_minute("tpm", 1000))
+        await repo.set_limits(
+            soft, [limits[0], Limit.per_minute("tpm", 1000, soft=True)], resource="gpt-4"
+        )
+    await repo.set_resource_defaults("gpt-4", limits)
+    freeze_clock(repo)
+    for _ in range(2):
+        async with limiter.acquire("user", "gpt-4", {"rpm": 1}):
+            pass
+    if not warm:
+        # As for the first acquire of the entity in a process: the child's
+        # write goes out alone, and the parent's follows it.
+        repo._entity_cache.clear()
+    return ReplyFaults(await repo._get_client())
+
+
+async def _tokens_consumed(limiter, entity_id: str, limit: str = "rpm") -> int:
+    """The bucket's consumption counter of ``limit``, in tokens."""
+    repo = limiter._repository
+    item = await repo._get_item_consistent(
+        pk_bucket(repo._namespace_id, entity_id, "gpt-4", 0), sk_state()
+    )
+    return int(item[f"b_{limit}_tc"]["N"]) // 1000
+
+
+class TestACascadeWriteThatRaises:
+    """One write of a cascade's fast path raises after the other landed (#870).
+
+    The child's and the parent's writes are two requests. When one raises, the
+    other's debit is known to have landed and nothing refunded it: the entity
+    lost the request's tokens until refill. The write that raised is left
+    alone, since its own outcome is unknown (#731).
+    """
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    @pytest.mark.parametrize("fault, error", _RAISES)
+    async def test_the_parents_write_raises_and_the_child_is_refunded(
+        self, limiter, warm, fault, error
+    ):
+        faults = await _a_cascade(limiter, warm=warm)
+        before = await _tokens_consumed(limiter, "user")
+        faults.lose("UpdateItem", match=_bucket_of("org"), **fault)
+
+        with pytest.raises(error):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                pass
+
+        assert await _tokens_consumed(limiter, "user") == before
+        # The parent's own outcome is unknown: sent once, and never refunded.
+        assert faults.count("UpdateItem", _bucket_of("org")) == 1
+
+    @pytest.mark.parametrize("fault, error", _RAISES)
+    async def test_the_childs_write_raises_and_the_parent_is_refunded(self, limiter, fault, error):
+        """The parallel pair the other way round: the parent's debit landed."""
+        faults = await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "org")
+        faults.lose("UpdateItem", match=_bucket_of("user"), **fault)
+
+        with pytest.raises(error):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}):
+                pass
+
+        assert await _tokens_consumed(limiter, "org") == before
+        assert faults.count("UpdateItem", _bucket_of("user")) == 1
+
+    @pytest.mark.parametrize("denied", ["user", "org"])
+    async def test_a_denial_behind_another_error_is_never_admitted(self, limiter, denied):
+        """Both writes raise, one of them an IAM denial. Raised behind the
+        other's 500, the denial was dropped, and ALLOW admitted the request on
+        a degraded lease; a denial is refused under every mode (#751)."""
+        faults = await _a_cascade(limiter)
+        other = "org" if denied == "user" else "user"
+        faults.lose("UpdateItem", match=_bucket_of(other), status=500, land=False)
+        faults.lose(
+            "UpdateItem",
+            match=_bucket_of(denied),
+            status=400,
+            code="AccessDeniedException",
+            land=False,
+        )
+
+        with pytest.raises(PermissionDenied):
+            async with limiter.acquire(
+                "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+            ):
+                raise AssertionError("a denied request was admitted")
+
+    @pytest.mark.parametrize("denied", ["user", "org"])
+    async def test_a_denial_held_only_in_a_context_is_refused_from_a_handler(self, limiter, denied):
+        """A client wrapper's own error holds the denial as its context only,
+        and the caller is handling an error of its own. Raising the wrapper
+        again would put the caller's error in place of the denial (#891)."""
+        await _a_cascade(limiter)
+        repo = limiter._repository
+
+        async def write(entity_id, *args, **kwargs):
+            if entity_id != denied:
+                raise ClientError({"Error": {"Code": "ThrottlingException"}}, "UpdateItem")
+            message = {"Code": "AccessDeniedException", "Message": "dynamodb:UpdateItem"}
+            try:
+                raise ClientError({"Error": message}, "UpdateItem")
+            except ClientError:
+                raise RuntimeError("the client gave up")
+
+        with patch.object(repo, "_speculative_consume_single", side_effect=write):
+            try:
+                raise KeyError("the caller's own")
+            except KeyError:
+                with pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+                    async with limiter.acquire(
+                        "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+                    ):
+                        raise AssertionError("a denied request was admitted")
+
+    async def test_two_ordinary_errors_degrade_under_allow(self, limiter):
+        """Nothing landed and nothing was refused for good: ALLOW still admits."""
+        faults = await _a_cascade(limiter)
+        before = (await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org"))
+        faults.lose("UpdateItem", status=500, land=False, times=2)
+
+        async with limiter.acquire(
+            "user", "gpt-4", {"rpm": 40}, on_unavailable=OnUnavailable.ALLOW
+        ) as lease:
+            assert lease.degraded
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+
+async def _consumed_by_limit(limiter) -> dict[tuple[str, str], int]:
+    """``rpm`` and ``tpm`` consumed on ``user``'s and ``org``'s buckets."""
+    return {
+        (entity_id, limit): await _tokens_consumed(limiter, entity_id, limit)
+        for entity_id in ("user", "org")
+        for limit in ("rpm", "tpm")
+    }
+
+
+async def _shard_consumed(limiter, shard_id: int) -> int:
+    """``rpm`` consumed on one shard of ``user``'s bucket, in tokens."""
+    repo = limiter._repository
+    item = await repo._get_item_consistent(
+        pk_bucket(repo._namespace_id, "user", "gpt-4", shard_id), sk_state()
+    )
+    return int(item["b_rpm_tc"]["N"]) // 1000
+
+
+class _Interrupt(BaseException):
+    """Something that ends a call and is not an ``Exception``, as a cancellation is."""
+
+
+async def _never_returns(reached: asyncio.Event) -> None:
+    """Say the call was reached, then wait for the caller to be cancelled."""
+    reached.set()
+    await asyncio.Event().wait()
+
+
+async def _cancelled_acquire(limiter, reached: asyncio.Event, *limits: str) -> None:
+    """Start an acquire of 40, cancel it once ``reached``, and expect the cancellation."""
+    consume = dict.fromkeys(limits or ("rpm",), 40)
+
+    async def acquire():
+        async with limiter.acquire("user", "gpt-4", consume):
+            pytest.fail("a cancelled acquire must not yield a lease")
+
+    task = asyncio.ensure_future(acquire())
+    await reached.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+class TestAnAcquireCancelledBeforeItsLease:
+    """A cancellation between a debit landing and the lease being yielded (#869).
+
+    The request was never admitted, so the debits known to have landed are
+    returned before the ``CancelledError`` propagates. A write still in flight
+    when the cancellation arrives is left alone: its outcome is unknown (#731).
+    The cancelled cases are async only: a sync call cannot be cancelled.
+    """
+
+    async def test_cancelled_during_the_parallel_parent_write(self, limiter):
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        child_landed, reached = asyncio.Event(), asyncio.Event()
+        real = repo._speculative_consume_single
+
+        async def single(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                await child_landed.wait()
+                await _never_returns(reached)
+            result = await real(entity_id, *args, **kwargs)
+            child_landed.set()
+            return result
+
+        repo._speculative_consume_single = single
+        await _cancelled_acquire(limiter, reached)
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+    async def test_cancelled_during_the_sequential_parent_write(self, limiter):
+        await _a_cascade(limiter, warm=False)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user")
+        reached = asyncio.Event()
+        real = repo.speculative_consume
+
+        async def speculative_consume(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                await _never_returns(reached)
+            return await real(entity_id, *args, **kwargs)
+
+        repo.speculative_consume = speculative_consume
+        await _cancelled_acquire(limiter, reached)
+
+        assert await _tokens_consumed(limiter, "user") == before
+
+    async def test_cancelled_during_the_parents_raise(self, limiter):
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user")
+        await drain_wcu(repo, "org", 0)  # the parent is hot: its write tries to raise
+        reached = asyncio.Event()
+
+        async def raise_shards(*args, **kwargs):
+            await _never_returns(reached)
+
+        repo.raise_shards = raise_shards
+        await _cancelled_acquire(limiter, reached)
+
+        assert await _tokens_consumed(limiter, "user") == before
+
+    async def test_cancelled_during_the_parent_only_acquire(self, limiter):
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        await drain_wcu(repo, "org", 0)
+        reached = asyncio.Event()
+
+        async def raise_shards(entity_id, resource, current_count):
+            return current_count  # a raise that gave up: the parent keeps its shard
+
+        async def fetch(*args, **kwargs):
+            await _never_returns(reached)
+
+        repo.raise_shards = raise_shards
+        limiter._fetch_entity_and_buckets = fetch
+        await _cancelled_acquire(limiter, reached)
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    @pytest.mark.parametrize("soft", ["user", "org"])
+    @pytest.mark.parametrize("sent", [False, True], ids=["unsent", "reply-lost"])
+    async def test_cancelled_while_a_soft_limit_is_debited(self, limiter, warm, soft, sent):
+        """A soft limit is debited by a write of its own, after the one that
+        admitted the request. That first write has landed when the
+        cancellation arrives, and the call it belongs to never returns it.
+        The soft debit is the write in flight: landed or not, it is left."""
+        await _a_cascade(limiter, warm=warm, soft=soft)
+        repo = limiter._repository
+        before = await _consumed_by_limit(limiter)
+        reached = asyncio.Event()
+        real = repo._debit_fill_pair
+
+        async def debit(*args, **kwargs):
+            if sent:
+                await real(*args, **kwargs)  # it landed; its reply never comes
+            await _never_returns(reached)
+
+        repo._debit_fill_pair = debit
+        await _cancelled_acquire(limiter, reached, "rpm", "tpm")
+
+        if sent:
+            before[(soft, "tpm")] += 40
+        assert await _consumed_by_limit(limiter) == before
+
+    @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+    async def test_interrupted_while_the_parents_soft_limit_is_debited(self, limiter, warm):
+        """The same window, ended by something raised inside the write itself
+        rather than by a cancellation of the caller, so the sync twin has it
+        too (on workers: ``test_cascade_ledger_workers.py``)."""
+        await _a_cascade(limiter, warm=warm, soft="org")
+        repo = limiter._repository
+        before = await _consumed_by_limit(limiter)
+
+        async def debit(*args, **kwargs):
+            raise _Interrupt
+
+        repo._debit_fill_pair = debit
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40, "tpm": 40}):
+                pytest.fail("an interrupted acquire must not yield a lease")
+
+        assert await _consumed_by_limit(limiter) == before
+
+    async def test_cancelled_while_a_probed_shards_soft_limit_is_debited(self, limiter):
+        """The first shard is short and another is probed (ADR-133): the probe
+        admitted the request when the cancellation arrives."""
+        repo = limiter._repository
+        await repo.set_resource_defaults(
+            "gpt-4", [Limit.per_minute("rpm", 1000), Limit.per_minute("tpm", 1000, soft=True)]
+        )
+        freeze_clock(repo)
+        async with limiter.acquire("user", "gpt-4", {"rpm": 1}):
+            pass
+        assert await repo.raise_shards("user", "gpt-4", 1) == 2
+        with pinned_shard(0):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 480}):
+                pass  # shard 0 holds too little for the request below
+        repo._rejection_cache.clear()  # or the write is steered to shard 1 at once
+        before = await _shard_consumed(limiter, 0), await _shard_consumed(limiter, 1)
+        reached = asyncio.Event()
+
+        async def debit(*args, **kwargs):
+            await _never_returns(reached)
+
+        repo._debit_fill_pair = debit
+        with pinned_shard(0):
+            await _cancelled_acquire(limiter, reached, "rpm", "tpm")
+
+        assert (await _shard_consumed(limiter, 0), await _shard_consumed(limiter, 1)) == before
+
+    async def test_cancelled_while_an_overruled_parent_is_refunded(self, limiter):
+        """The child's item says it stopped cascading (ADR-146): the parent the
+        cache's guess debited is being refunded when the cancellation arrives."""
+        await _a_cascade(limiter)
+        repo = limiter._repository
+        client = await repo._get_client()
+        await client.update_item(
+            TableName=repo.table_name,
+            Key={
+                "PK": {"S": pk_bucket(repo._namespace_id, "user", "gpt-4", 0)},
+                "SK": {"S": sk_state()},
+            },
+            UpdateExpression="SET #c = :c",
+            ExpressionAttributeNames={"#c": "cascade"},
+            ExpressionAttributeValues={":c": {"BOOL": False}},
+        )
+        repo._cascade_cache.clear()  # this process has not seen the policy yet
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        reached = asyncio.Event()
+        real = limiter._compensate_speculative
+
+        async def compensate(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                await _never_returns(reached)  # the parent's refund, in flight
+            await real(entity_id, *args, **kwargs)
+
+        limiter._compensate_speculative = compensate
+        await _cancelled_acquire(limiter, reached)
+
+        # The child's debit landed and is returned; the parent's refund was
+        # the write in flight, sent once and left as it is.
+        assert await _tokens_consumed(limiter, "user") == before[0]
+        assert await _tokens_consumed(limiter, "org") == before[1] + 40
+
+    async def test_cancelled_after_the_slow_path_committed(self, limiter, monkeypatch):
+        """The commit landed and its follow-up work was cancelled: the lease is
+        committed, and nobody holds it."""
+        await _a_cascade(limiter)
+        slow = RateLimiter(repository=limiter._repository, speculative_writes=False)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        reached = asyncio.Event()
+
+        async def fan_out(self, fanouts):
+            await _never_returns(reached)
+
+        monkeypatch.setattr(Lease, "_fan_out_windows", fan_out)
+        await _cancelled_acquire(slow, reached)
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == before
+
+    async def test_a_refund_that_fails_never_replaces_the_cancellation(self, limiter):
+        faults = await _a_cascade(limiter, warm=False)
+        repo = limiter._repository
+        before = await _tokens_consumed(limiter, "user")
+        reached = asyncio.Event()
+        real = repo.speculative_consume
+
+        async def speculative_consume(entity_id, *args, **kwargs):
+            if entity_id == "org":
+                # The child's debit has landed; its refund will be refused.
+                faults.lose("UpdateItem", match=_bucket_of("user"), status=500, land=False)
+                await _never_returns(reached)
+            return await real(entity_id, *args, **kwargs)
+
+        repo.speculative_consume = speculative_consume
+        sent = faults.count("UpdateItem", _bucket_of("user"))
+        await _cancelled_acquire(limiter, reached)
+
+        # The debit, then its refund, which was refused.
+        assert faults.count("UpdateItem", _bucket_of("user")) == sent + 2
+        assert await _tokens_consumed(limiter, "user") == before + 40
+
+
+class TestACancellationInsideTheLeaseBody:
+    """A lease cancelled inside its block keeps what it consumed (#869).
+
+    Work cancelled midway, such as a model call, has probably used its tokens
+    upstream already, so refunding it would undercount real usage. Only an
+    ``Exception`` raised in the block rolls the lease back. Nothing is written
+    at the exit either: an adjustment made before the cancellation is not
+    sent. The lease is closed all the same.
+    """
+
+    async def test_a_cancelled_block_keeps_its_consumption(self, limiter):
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+        reached = asyncio.Event()
+
+        async def work():
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                await lease.consume(rpm=6)  # admitted, and kept too
+                await lease.adjust(rpm=-30)  # never written
+                await _never_returns(reached)
+
+        task = asyncio.ensure_future(work())
+        await reached.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == (before[0] + 46, before[1] + 46)
+
+    async def test_anything_but_an_exception_keeps_it(self, limiter):
+        """The sync API has no cancellation; ``KeyboardInterrupt`` and gevent's
+        ``Timeout`` end its block the same way."""
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user"), await _tokens_consumed(limiter, "org")
+
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                await lease.adjust(rpm=-30)  # never written
+                raise _Interrupt
+
+        assert (
+            await _tokens_consumed(limiter, "user"),
+            await _tokens_consumed(limiter, "org"),
+        ) == (before[0] + 40, before[1] + 40)
+
+    async def test_the_lease_is_closed(self, limiter):
+        """A lease kept past its block takes no more requests or adjustments."""
+        await _a_cascade(limiter)
+        before = await _tokens_consumed(limiter, "user")
+
+        with pytest.raises(_Interrupt):
+            async with limiter.acquire("user", "gpt-4", {"rpm": 40}) as lease:
+                raise _Interrupt
+
+        with pytest.raises(LeaseExpiredError):
+            await lease.consume(rpm=5)
+        with pytest.raises(LeaseExpiredError):
+            await lease.adjust(rpm=-5)
+        assert await _tokens_consumed(limiter, "user") == before + 40
+
+
+_SEEDED = [
+    pytest.param(Limit.per_day("bbb", 1000), id="rate"),
+    pytest.param(Limit.quota("bbb", 1000, cron="0 0 * * *"), id="quota"),
+]
+
+
+class TestARefundAfterSeedingEveryLimit:
+    """A lease whose acquire seeded its limits can hand tokens back (#862).
+
+    ``set_limits()`` replaced the entity's limits with differently named ones,
+    so the bucket item holds none of them and the next acquire seeds them all
+    (#633). That lease recorded neither the ``xi`` its write stamped nor an
+    image of the item, and every refund of it was dropped without a word.
+    """
+
+    async def _a_bucket_holding_none_of_its_limits(self, limiter, *limits: Limit) -> int:
+        repo = limiter._repository
+        await repo.set_limits("e1", [Limit.per_day("aaa", 1000)], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 1}):
+            pass
+        await repo.set_limits("e1", list(limits), resource="gpt-4")
+        return now_ms
+
+    async def _held(self, limiter, name: str, now_ms: int) -> tuple[int, int]:
+        """``name``'s balance and consumption counter on shard 0, in millitokens."""
+        repo = limiter._repository
+        item = await repo._get_item_consistent(
+            pk_bucket(repo._namespace_id, "e1", "gpt-4", 0), sk_state()
+        )
+        return balance_milli(repo, item, name, now_ms), int(item[f"b_{name}_tc"]["N"])
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_rollback_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_release_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 400}) as lease:
+            await lease.release(bbb=400)
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    @pytest.mark.parametrize("limit", _SEEDED)
+    async def test_a_negative_adjustment_returns_the_tokens(self, limiter, limit):
+        now_ms = await self._a_bucket_holding_none_of_its_limits(limiter, limit)
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 400}) as lease:
+            await lease.adjust(bbb=-400)
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)
+
+    async def test_a_quota_refund_is_not_trimmed(self, limiter):
+        """The lease holds an image of the item, so its credit is checked against
+        the ceiling and lands as it is: no ``vu = 0`` forcing a slow pass."""
+        repo = limiter._repository
+        quota = Limit.quota("bbb", 1000, cron="0 0 * * *")
+        await self._a_bucket_holding_none_of_its_limits(limiter, quota)
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        item = await repo._get_item_consistent(
+            pk_bucket(repo._namespace_id, "e1", "gpt-4", 0), sk_state()
+        )
+        assert int(item["vu"]["N"]) > 0
+
+    async def test_a_quota_seeded_before_a_limit_the_lease_never_moved(self, limiter):
+        """A quota seeded first has no ``xi`` of its own; the item's is on the
+        limit read off it, which this lease named and did not move."""
+        repo = limiter._repository
+        aaa = Limit.per_day("aaa", 1000)
+        await repo.set_limits("e1", [aaa], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 10}):
+            pass
+        quota = Limit.quota("bbb", 1000, cron="0 0 * * *")
+        await repo.set_limits("e1", [quota, aaa], resource="gpt-4")
+
+        async with limiter.acquire("e1", "gpt-4", {"bbb": 1, "aaa": 0}) as lease:
+            await lease.adjust(aaa=-10)
+
+        assert await self._held(limiter, "aaa", now_ms) == (1_000_000, 0)
+
+    async def test_a_seed_listed_before_a_limit_the_item_holds(self, limiter):
+        """The return's ``xi`` was read off the lease's first entry only, so a
+        seed listed first lost its refund beside a limit the item carries."""
+        repo = limiter._repository
+        aaa, bbb = Limit.per_day("aaa", 1000), Limit.per_day("bbb", 1000)
+        await repo.set_limits("e1", [aaa], resource="gpt-4")
+        now_ms = freeze_clock(repo)
+        async with limiter.acquire("e1", "gpt-4", {"aaa": 1}):
+            pass
+        await repo.set_limits("e1", [bbb, aaa], resource="gpt-4")
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with limiter.acquire("e1", "gpt-4", {"bbb": 400}):
+                raise RuntimeError("abort")
+
+        assert await self._held(limiter, "bbb", now_ms) == (1_000_000, 0)

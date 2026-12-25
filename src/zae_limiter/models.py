@@ -1340,6 +1340,11 @@ class BucketState:
     # shard count is refused, so the slow path answers contended rather than
     # write.
     raise_until_ms: int | None = None
+    # The bucket generation of the item this state was read off (ADR-157): 0
+    # for an item carrying no `sgen` (written before v0.19.0), None when the
+    # state was not read off an item. Every write that moves the balance is
+    # pinned on it (#858).
+    stored_generation: int | None = None
 
     @property
     def is_dripping_state(self) -> bool:
@@ -2285,13 +2290,17 @@ class ShardCollapseResult:
     Attributes:
         entity_id: The entity operated on.
         resource: The resource operated on.
-        from_count: The ``shard_count`` shard 0 stored before the collapse (0
-            when the bucket does not exist; 1 when it was already one shard).
-        drained: Shard items deleted (an absent slot is not counted).
-        remaining: Shards another writer still held (a live raise marker the
-            drain could not wait out); re-run the call. Shards a hot entity
-            legitimately raised after the collapse are the new bucket's and
-            are not counted.
+        from_count: The ``shard_count`` shard 0 stored when this call found it
+            (0 when the bucket does not exist; 1 when it was already one
+            shard, which includes a call that finishes an earlier collapse).
+        drained: Shard items deleted. Shard 0 had already taken in what their
+            dripping limits held or owed, in the write that made it the whole
+            bucket. A shard whose delete landed while its reply was lost is
+            counted; a slot that never held an item is not.
+        remaining: Shards this call could not delete (another writer kept
+            changing them or shard 0 through every pass); re-run the call.
+            Shards a hot entity legitimately raised after the collapse are the
+            new bucket's and are not counted.
     """
 
     entity_id: str
@@ -2441,6 +2450,11 @@ class CreditCeiling:
     quota: bool = False
     quota_period: "QuotaPeriodPin | None" = None
     topped_up_milli: int | None = None
+    # The bucket generation the debit was made in (ADR-157, #858): a credit
+    # lands only on an item still carrying it, in the first write and the
+    # trimmed one, with or without a balance (a bypassed lease's counter
+    # credit). None when the state was not read off an item: nothing is pinned.
+    generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2511,6 +2525,8 @@ class CreditImage:
     item_sched: tuple[str | None, str | None, str | None]
     rf: int
     limits: tuple[tuple[str, CreditLimitImage], ...]
+    # The item's bucket generation (ADR-157): 0 when it carries no `sgen`.
+    generation: int = 0
 
     @property
     def pin(self) -> CreditPin:
@@ -2532,6 +2548,9 @@ class QuotaDonorDebit:
     ``guard_rf_ms`` (the reset edge in force), a session quota's ``wa`` still
     ``guard_wa_ms``. ``None`` means that guard does not apply. A legacy donor
     (no ``gc``) matches ``legacy_shard_count`` against its stored count.
+    ``generation`` is the bucket generation the donor was read at (ADR-157,
+    #858; 0 for an item with none), which its debit is pinned on; ``None``
+    pins none.
     """
 
     shard_id: int
@@ -2544,6 +2563,7 @@ class QuotaDonorDebit:
     # `shard_count` it stores, which differs from `grant_count` when the
     # planner inferred a smaller grant count from its balance (R7).
     legacy_shard_count: int | None = None
+    generation: int | None = None
 
 
 def plan_quota_grant(

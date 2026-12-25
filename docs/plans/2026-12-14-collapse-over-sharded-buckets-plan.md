@@ -6,6 +6,14 @@ raises the count on light traffic; its follow-on: swept shards come back empty),
 created full beside siblings GSI3 has not listed yet).
 **Status:** plan, owner decisions recorded (section 8); ADR-157 (Proposed) written; `design-validator` pass done, findings S1–S8 folded into 3.2–3.5. Next: PR 2 (`sgen` plumbing).
 
+> **Changed by #859 (2026-12-22).** The flip, drain and fold described below (one `UpdateItem`,
+> a `DeleteItem` per shard, then a separate return onto shard 0) lost a balance when a run
+> stopped between a delete and the fold, and let undeleted shards admit beside shard 0's full
+> rate. As built, the bucket is closed first (shard 0, then every shard below its count), one
+> flip takes every closed balance of its generation in, and drain transactions delete the
+> closed shards. ADR-157 and CLAUDE.md
+> (Pre-Shard Buckets) describe the protocol; this plan is kept as the record of the first design.
+
 ## 1. What the issue asks, and what changed since it was filed
 
 The issue was written against v0.16. Three things have moved since:
@@ -350,3 +358,236 @@ after a collapse.
 4. **Discovery (`list-over-sharded`, `--all`) is CLI only**, with `--yes` for the bulk
    collapse. The ADR records the parity exception. `collapse_shards` stays on the API, since
    the 2026-12-14 comment asks for a library method.
+
+## 9. As built (#858, #859): what ADR-157 leaves out
+
+ADR-157 is held to the 100-line format (ADR-000). This section keeps the mechanism and the
+residuals it used to spell out. Sections 3.3-3.6 above describe the first design; CLAUDE.md
+(Pre-Shard Buckets) is the reference for the code.
+
+### 9.1 Writes check the generation (#858)
+
+Each write an acquire or its lease makes to an existing bucket item is conditioned on the
+generation of the item it was planned against, as one more term of that same write (#858):
+the fast path's writes, the slow path's commit and its consumption-only retry, a lease's
+refund (rollback, release, negative adjustment, and a bypassed lease's counter credit), the
+debit of a soft limit after admission, and the donor's debit of an ADR-145 quota move, pinned
+on the generation the plan read the donor at. A first write to shard 0, planned against no
+image, carries no such term, since shard 0 is the item that defines the generation; a first
+write to a sibling carries the generation the client knows, and a client that knows none
+reads shard 0 before it writes a sibling. A create that loses its race debits the item that
+won on that item's generation. A refund that finds another
+generation at its key is dropped: that item replaced
+the bucket the debit was made on and never lent the tokens. The one generation change a rate
+limit's refund follows is a collapse of its own bucket: the flip records the generation it
+replaced on shard 0 (`collapsed_from`), and shard 0 still holds the debit. Only shard 0 says
+which generation a bucket is in. A shard N>0 carrying any other generation than the one the
+client knows is not written and teaches the client nothing: the client reads shard 0 again,
+sends the request to that shard if the two now agree, or to shard 0 if the bucket is down to
+one shard, and otherwise answers the contended 429. When that sibling was only a probe for
+another shard, the answer the first shard gave stands. A sibling of another generation
+neither covers a slot nor donates in an ADR-145 quota plan. The plan's read of the shards is
+eventually consistent, so an image of another generation may be a live shard's, served late:
+when the images and the generation the client knows do not all agree, the plan reads each
+shard the index listed, and shard 0, again, strongly consistent, takes the generation from
+that answer of shard 0 (unless the client learned another while the read was in flight: then
+the answer is the one out of date), and leaves out only a sibling that still disagrees. The
+generation a plan was made on is kept with the pass. Its commit is planned again, once, when
+the client no longer knows that generation (another task learned a newer one), when shard 0
+was read at another, or when the commit's own read of shard 0 moves it. Every bucket of the
+commit is settled before that is decided, so one new plan serves an entity whose resources
+were all replaced together. The one sibling a generation is learned from is the highest one
+found when shard 0 does not exist (the check before shard 0 is created beside others): there
+is no shard 0 to ask, and the shard about to be created must join the siblings' generation. An item with no `sgen`, written before v0.19.0, counts as
+generation 0.
+
+### 9.2 The flip takes every balance in (#859)
+
+The first build of #859 flipped shard 0 first and moved each closed shard's balance onto it in
+the transaction that deleted the shard. From the flip on, shard 0 is the bucket: it refills at
+the whole bucket's rate, is capped at the whole capacity, and takes every refund, reset, top-up
+and limit change. A balance `c` added to it a time `Δ` later is counted twice wherever the
+unsharded bucket would have been at capacity meanwhile. Subtracting the refill since the flip
+(`c − min(c, R(Δ))`) closes only the refill case: review reproduced 1300 admitted against 1000
+with a refund landing on shard 0 between the flip and the drain, 1499 with a reset and with a
+top-up, and 1166 with a limit raised and restored. Shard 0 does not record enough to tell.
+
+So the balances move in the flip itself, and for that the bucket is closed first:
+
+1. **Close.** Shard 0 takes the fence (`shard_lower.close_root`, a stamp). It refuses every
+   admission and, through the shard guard, every shard create, so nothing appears behind the
+   walk. The siblings of shard 0's generation, or an earlier one, are then fenced 64 a
+   transaction (`shard_lower.fence_batch`), each transaction checking shard 0 is still closed
+   at the count and generation read, until one strongly consistent read of every slot below
+   the count shows all of them fenced. No request debits or credits a fenced shard N>0, so
+   that read stays what each shard holds (floored to a millitoken a shard). A sibling of an
+   earlier generation is a stray: closed with the rest, so a client still on that generation
+   stops spending on it (review round 3: 1500 against 1000 while it stayed open), but not
+   taken in. A batch that meets only a transaction conflict (a request in flight on one of
+   its shards) is sent again, up to 8 times. A round that fences something reads again; three
+   rounds without a clean read end the attempt, and three attempts end the call (run it
+   again).
+2. **Flip.** One write on shard 0 (`shard_lower.plan_flip`), planned from a fresh read of it
+   and the fenced images: `t_flip` is the latest of now and the instant any of them was
+   expressed; each dripping limit of shard 0 is re-expressed there at one shard and takes in
+   the sum of what the closed shards hold or owe (`fold_amounts`, signed): a balance as a
+   credit capped at the capacity, a debt as owed from `max(z, t_flip)`, held to what an item
+   can store. The same write sets the count, the new generation, `collapsed_from`,
+   `drain_count`, resets the quotas and removes shard 0's fence. It is pinned on shard 0's
+   count, generation, `xi` and each limit's balance and parameters as read (not the item's
+   hoisted `sched` / `sched_tz`, #895), so a lease's refund or debit landing on the closed
+   shard 0 in between re-plans it from a fresh read (`_flip_closed`, up to 8 times) without
+   walking again.
+3. **Drain.** The closed shards are deleted 16 a transaction behind a check that shard 0 is
+   still the collapsed bucket. A shard is one the flip folded when it is fenced and carries the
+   generation shard 0 records as `collapsed_from` (`shard_lower.folded_by`): its delete is
+   pinned on the fence alone. Any other retired shard was not counted: its balance is dropped
+   (its tokens were granted beside a bucket already holding the whole limit), and what it owes
+   when the drain reads it is debited from shard 0 in the same transaction as a delete pinned
+   on the image read (`stray_debit`, ADR-155's unbounded debit pair).
+
+Nothing the flip counted moves after it (a stray's debt is debited as its drain deletes it), so
+no write to shard 0 between the flip and the drain can count a balance twice, a run killed after the flip has lost nothing, and a drain whose reply is lost
+(#874) has nothing left to apply. The cost is the window from the close to the flip, in which
+shard 0 and each shard the walk has reached answer the contended 429 (the whole bucket, once
+the walk is done). Sequential round trips in it: the close; the fences, one transaction per
+64 shards; the siblings read twice, 100 a `BatchGetItem` (once to find what to fence, once to
+see all of them closed); and shard 0's read and the flip. Six for a bucket of up to 65
+shards, 77 at 2048 (the close, 32 fence transactions, 42 reads, a read and the flip).
+
+Rejected: recording on shard 0 the fill instant the unsharded bucket would hold, which would
+make a late move exact, because every admission on shard 0 would have to maintain it.
+
+### 9.3 Size check before the first write (#859)
+
+The flip is the one write whose size grows with the bucket's limits, and its expression does
+not depend on the siblings (they change values, not terms). The collapse plans it from the
+first read of shard 0 before anything is written and refuses a bucket whose flip would pass
+4 KB of expression: found out after the close, the bucket would stay closed for good. A folded
+shard's delete is one size. A stray's pinned delete or debit that does not fit raises, with the
+bucket open and its drain record left.
+
+### 9.4 Residuals
+
+- From the close until the flip shard 0 and every shard already closed answer the contended
+  429. A collapse that stops in that window leaves them so until it is run again, and a reset or top-up of a bucket
+  with a closed shard is refused until then. The fence does not lapse by design: see the
+  rejected timed marker below.
+- A collapse costs about four write units a shard instead of one: every shard is written in
+  one transaction to close it and in another to delete it.
+- A refund sent to the closed shard 0 before the flip, or to shard 0 for a shard a raise after
+  the collapse created again, is capped at shard 0's own share (under-admission).
+- A parameter change passes the fence on every shard (review round 3): left alone, a closed
+  shard kept refilling at the rate it was closed with until the flip, 253 admitted against 4
+  a minute after a collapse stopped for a minute. The re-expression moves no balance. One
+  that lands on a closed shard between the walk's last read and the flip is not seen by the
+  flip, which takes that shard in as it read it: the sum is still capped at the capacity
+  shard 0 then holds, so it is off by at most what that change would have trimmed from the
+  shard or refilled it by. On a closed shard still stored as `tk` the plain write applies the
+  new rate back to the shard's `rf`, as it does on any such item (#905; review round 4: 502
+  spendable against 4).
+- A lease on a pre-v0.18 `tk` item does not follow its shard to shard 0 (#896). A refund it
+  lands on a closed shard after the flip's read is lost (under-admission); a positive
+  adjustment lost the same way, or made for a shard already deleted, over-admits by its
+  amount.
+- The walk closes the slots below the count. A stray of an earlier generation at or above it
+  (listed only by the index) stays open until the drain deletes it, admitting beside the
+  bucket as it did before the collapse (review round 4: 1250 against 1000 either way).
+- A lease on a stray the walk closed (an earlier generation) settles by the drain's rule: a
+  debit is charged to shard 0, which over-charges when the stray still held a balance, and a
+  refund is dropped, since the flip never counted what it would return to (review round 4:
+  the debit was skipped, 500 left where 200 should be; the refund gave shard 0 300 it never
+  lent). A best-effort debit (a soft limit's, after admission) is given up instead: charged,
+  its refund would be dropped (review round 5: 200 where 500 should be). Once the drain has
+  deleted the stray, a debit for it is skipped like one for any shard that is gone (#906).
+- A closed shard of another generation at a lease's key is not the lease's own (a raise after
+  the collapse created it, or the bucket was replaced): the lease's shard is gone, and its
+  write follows only a shard 0 recording the collapse of its generation (review round 5: a
+  refund dropped, 399 where 699 should be; a soft debit charged to a replacement bucket, 699
+  where 999 should be). A debit that must be kept (a positive adjustment) is the exception:
+  it lands on whatever bucket is at the key (#858), so behind a closed shard of another
+  generation it is charged to shard 0 (review of the last two commits: skipped, 899 where 599
+  should be). Once that shard is deleted the adjustment is skipped (#915). A refund whose
+  image of its own closed shard predates the collapse finishing, a raise and a second close
+  is dropped (#907).
+- A soft limit's debit that follows a collapse to shard 0 leaves the lease on the image of
+  the shard that admitted it, with the debit applied to that image, so `overdrawn` and a
+  hard override read the debt (review round 5).
+- Closed shards whose shard 0 is gone (deleted out of band, or swept by its TTL under a
+  stopped collapse) are deleted by the next run with what they held or owed, and the next
+  request creates the bucket full.
+- A shard a process on an older build recreated, which a concurrent run fenced before the
+  flip, is taken in and deleted like any closed shard.
+- A dripping limit a closed shard carries and shard 0 does not is not taken in.
+- A debt the flip takes in is held to the largest fill instant an item can store. Refusing it
+  would leave the bucket closed for good.
+- A shard an old process recreated beside a collapsed bucket carries no fence. A re-run drops
+  its balance and charges shard 0 what it owes when the re-run reads it, so tokens it earned
+  and spent in between are not charged again. A shard such a process creates between the
+  walk's last read and the flip is not counted either, and goes the same way.
+- A quota loses its held balance and starts a new period at one shard: up to one extra
+  allowance in the period of the collapse, audited (ADR-149). The balance on a drained quota
+  shard is not folded.
+- A shard N>0 create costs 2 more WCU, once per shard, and counts one more item toward a
+  transaction's 100-item limit.
+- A process running a build without the guarded create can still recreate drained shards at
+  its old count; the version gate refuses new ones, and the runbook says to restart old ones.
+- Invariant 9 changes: a cached count is monotonic only within one generation.
+- The generation check costs no capacity on a warm request: it is a condition term. A client
+  whose sibling disagrees with the generation it knows pays one strongly consistent read of
+  shard 0 (1 RCU) before it retries or answers contended.
+- A refund dropped by the check is an under-admission of what it would have returned. That
+  includes a quota's refund after a collapse (the quota was reset).
+- A sibling a collapse closed still carries the generation a client with the old count knows.
+  The fence, not the generation check, is what keeps writes off it.
+- A positive lease adjustment is debited from whatever bucket is at the key when it lands
+  (under-admission only), also when the same adjustment's credit is dropped, and two buckets
+  created at one key in the same millisecond share a generation and are not told apart.
+- `collapsed_from` records one generation. A bucket collapsed twice inside one open lease no
+  longer names the generation that lease was debited in, and its refund is dropped
+  (under-admission of one refund).
+- A process that has not yet learned a bucket's generation pays one strongly consistent read
+  of shard 0 (1 RCU, once per process and bucket) before its first write to a sibling.
+  A quota plan that grants a fresh share, or whose images and known generation do not all
+  agree, reads every shard the index listed and every slot below the count strongly
+  consistently by key (1 RCU per 4 KB of each, 1 RCU per slot that does not exist; #878). A
+  move is planned from the index's view and pays nothing more: its donor debit is pinned on
+  what was read.
+- Shard 0 owns the count (#877). A quota plan whose count, the caller's or a sibling's, is
+  above the one shard 0 stores writes nothing and is made again from the cache; the count
+  raise never writes shard 0. A shard 0 storing a lower count than siblings of its own
+  generation is therefore no longer raised by a plan: a quota create or seed on it answers
+  the contended 429 until `collapse_shards` repairs the bucket or a reset or top-up raises it.
+  No writer of this build leaves a bucket that way.
+- One rule settles every strongly consistent answer of shard 0 into the cache (#882): nothing
+  changes when the cache no longer holds the generation and count it held when the read was
+  sent; otherwise the answer replaces both, so the count can come down within one generation (a
+  count shard 0 does not store creates no shard, and an unstamped shard 0 that replaced a
+  pre-v0.19 bucket shares its generation 0). An image of the generation known still only grows
+  the count. A plan during which another task learned a generation is made again, three times
+  at most, then answered the contended 429 (#880), and the commit compares every plan's
+  generation once more after its last read (#881).
+- Every write of a shard count to a sibling is pinned on the generation it was computed in
+  (#876, #863): a doubling's stamps, the count raise before a fresh grant or a reset, the
+  created-shard repair, and the aggregator's stamp, freeze, donor debit and clone repair. A
+  rejected slow pass settles its siblings against shard 0 before it answers, so a short
+  sibling of another generation is never quoted as this bucket's balance. A sibling a
+  collapse fenced still is, until the flip: it carries the generation the client knows.
+- A doubling whose write to shard 0 ends with its outcome unknown reads shard 0 once and
+  stamps the siblings when it stores the new count (#888). A raise in the same position
+  leaves its marker to lapse.
+- Discovery of over-sharded buckets is a table scan and lives in the CLI only, an exception to
+  the API/CLI parity rule.
+
+### 9.5 Alternatives ADR-157 no longer lists
+
+#### A random token that replaces the cached count whenever it differs
+Rejected because a shard not yet deleted still carries the old token, so a client reading it
+after shard 0 would flip back to the high count.
+
+#### Let a client accept any lower count it reads
+Rejected because a shard N>0 can lag its siblings by propagation (#439), and adopting its lower
+count narrows the draw range and stamps new shards with it.
+
+#### Make shard 0's `shard_count` writable only through a fenced operator write
+Rejected because it does not reach running clients, which never read shard 0 to learn the count.

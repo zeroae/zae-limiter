@@ -20,6 +20,7 @@ from tests.fixtures.balances import balance_milli
 from zae_limiter import (
     LeaseExpiredError,
     OnUnavailable,
+    PermissionDenied,
     RateLimiter,
     RateLimiterUnavailable,
     RateLimitExceeded,
@@ -681,6 +682,88 @@ class TestCombinedError:
         limiter = RateLimiter(repository=repo)
         assert limiter._combined_error([throttled, denied], []) is denied
         assert limiter._combined_error([throttled], []) is throttled
+
+    def test_an_overflow_outranks_another_error(self, repo):
+        """A fill-instant overflow on one resource behind another's backend error
+        reached ALLOW as an outage and the call was admitted unlimited, where
+        #824 refuses it under every mode (#887)."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        broken = ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+        overflow = FillInstantOverflowError("fill instant value 10**40 is outside the range")
+        limiter = RateLimiter(repository=repo)
+        assert limiter._combined_error([broken, overflow], []) is overflow
+
+    @pytest.mark.parametrize("on_unavailable", [OnUnavailable.BLOCK, OnUnavailable.ALLOW])
+    async def test_an_overflow_on_another_resource_is_never_degraded(self, repo, on_unavailable):
+        """The whole acquire: one resource's backend error, the other's overflow (#887)."""
+        from zae_limiter.fill_instant import FillInstantOverflowError
+
+        limiter = RateLimiter(repository=repo)
+        before = await _ledger(repo)
+
+        async def fail(entity_id, resource, consume, **kwargs):
+            if resource == "search":
+                raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+            raise FillInstantOverflowError("fill instant value 10**40 is outside the range")
+
+        with patch.object(limiter, "_try_speculative_acquire", side_effect=fail):
+            with pytest.raises(RateLimiterUnavailable, match="every on_unavailable mode"):
+                async with limiter.acquire(
+                    "user",
+                    "search",
+                    {"rpm": 1},
+                    also={"budget": {"weekly": 1}},
+                    on_unavailable=on_unavailable,
+                ) as lease:
+                    assert not lease.degraded  # never reached
+        assert await _ledger(repo) == before
+
+    @pytest.mark.parametrize("on_unavailable", [OnUnavailable.BLOCK, OnUnavailable.ALLOW])
+    async def test_a_denial_held_as_context_survives_a_caller_handling_an_error(
+        self, repo, on_unavailable
+    ):
+        """The combined error is the denial itself, not the error that holds it (#891).
+
+        The acquire raises what `_combined_error` returns. Raised while the
+        caller is handling an error of its own, an error's implicit context
+        is replaced by the caller's, so a denial held only there was lost and
+        ALLOW admitted the call on a degraded lease.
+        """
+        limiter = RateLimiter(repository=repo)
+        before = await _ledger(repo)
+        denied = ClientError(
+            {
+                "Error": {
+                    "Code": "AccessDeniedException",
+                    "Message": "not authorized to perform: dynamodb:UpdateItem",
+                }
+            },
+            "UpdateItem",
+        )
+
+        async def fail(entity_id, resource, consume, **kwargs):
+            if resource == "search":
+                raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+            try:
+                raise denied
+            except ClientError:
+                raise RuntimeError("cleanup failed")  # no `from`: the denial is its context
+
+        with patch.object(limiter, "_try_speculative_acquire", side_effect=fail):
+            try:
+                raise KeyError("nothing to do with the limiter")
+            except KeyError:
+                with pytest.raises(PermissionDenied, match="dynamodb:UpdateItem"):
+                    async with limiter.acquire(
+                        "user",
+                        "search",
+                        {"rpm": 1},
+                        also={"budget": {"weekly": 1}},
+                        on_unavailable=on_unavailable,
+                    ) as lease:
+                        assert not lease.degraded  # never reached
+        assert await _ledger(repo) == before
 
 
 class TestValidation:

@@ -122,6 +122,12 @@ Implement this protocol to use a different storage backend (e.g., for testing).
       (`SET vu = 0` on DynamoDB).
     - `pin`: the item's (`shard_count`, `vu`, item-level schedule strings) as the
       ceiling saw them, held beside the ceilings.
+    - `CreditCeiling.generation`: the bucket generation the debit was made in
+      (ADR-157), or `None` for none. When set, fail the write unless the item
+      still carries that generation (`sgen`; an item with none is generation 0),
+      in the first write, the `trim=True` one and a `tokens=False` one alike. A
+      credit onto an item that replaced the debit's bucket hands back tokens
+      the replacement never lent.
 
     **`build_composite_normal(read_tokens=...)`**: limit name → the `tk` the
     slow pass read (millitokens). For every limit whose refill delta is
@@ -254,10 +260,101 @@ Implement this protocol to use a different storage backend (e.g., for testing).
     deadline) on every shard, then one transaction re-expressing each shard at
     the new count and creating the shard it splits off holding its balance above
     the new share (`zae_limiter.shard_raise.plan_raise` builds it from the items
-    read). It returns the count now cached. Every write that moves a fill
-    instant, `xi` or the shard count must refuse a live marker
-    (`schema.raise_guard`). It is optional: on a backend without it the limiter
-    calls `bump_shard_count`, as for a quota-only bucket.
+    read). It returns the count now cached: the old count when the
+    transaction lost a race (a lost condition or a conflict), or when a
+    marker write or the transaction was throttled. Any other failure, such
+    as a cancellation with a `ValidationError` reason or with no reason, is
+    raised once the markers are removed (#860). The limiter logs it as an
+    error, with the resource and never the entity id, and lets the slow path
+    decide the request on the shard it has (#868); it does the same when
+    `bump_shard_count` raises, which a throttled doubling does not: it keeps
+    the count and logs a warning. Only an IAM denial or a fill-instant
+    overflow still reaches `acquire()`, which refuses both under every
+    `on_unavailable` mode; when several marker writes fail, a denial or an
+    overflow is the error raised (#887), also beside one that got no reply,
+    and also one behind another error, as its cause or as the error it was
+    raised while handling (a client wrapper's own, or a throttled or
+    lost-race reply): the denial or overflow itself is then raised, by
+    `bump_shard_count` too. Only the raise's own errors are read: an
+    error its caller was already handling when it called is set aside
+    (#891), and `bump_shard_count` does the same. The removal is
+    best effort: a marker that cannot be removed, or one left by a connection
+    error, lapses at its deadline. Every
+    write that moves a fill instant, `xi` or the shard count must refuse a
+    live marker (`schema.raise_guard`). It is optional: on a backend without
+    it the limiter calls `bump_shard_count`, as for a quota-only bucket.
+
+!!! note "New in v0.19.0: writes check the bucket generation (ADR-157, #858)"
+    A bucket item carries the generation `sgen` it belongs to (an item with
+    none is generation 0), and the lease pins what it writes on the one it
+    read, so nothing lands on an item that replaced the bucket at the same
+    key. For a custom backend:
+
+    - Decode the item's `sgen` onto `BucketState.stored_generation` (leave it
+      `None` for a state not read off an item). The lease copies it into
+      `CreditCeiling.generation` (above) and pins its commit on it.
+    - `build_quota_donor_debits`: when `QuotaDonorDebit.generation` is set,
+      fail the donor's write unless the item still carries that generation.
+    - `build_composite_create` and `build_bypass_consume` should return the
+      item on a failed condition (`ReturnValuesOnConditionCheckFailure`): the
+      lease reads the generation of the item that won a create race, and tells
+      a replaced bucket from a cleared bypass, from that image. A backend that
+      returns none keeps working with fewer writes pinned.
+    - `SpeculativeResult.stale` marks an `UNDECIDED` failure that wrote nothing
+      because the shard carries another generation than shard 0. The limiter
+      then keeps the answer an earlier shard gave.
+    - `debit_fill_instants` takes `generation=`, the bucket generation the
+      debt was made in, which the lease passes (#859). The DynamoDB backend
+      uses it to write a debit for a shard a collapse closed or deleted to
+      shard 0 instead. A backend with no shard collapse must accept the
+      keyword and may ignore it.
+
+    The lease's commit pins nothing on a backend without the generation cache
+    (`_bucket_generations`).
+
+!!! note "New in v0.19.0: `SpeculativeResult.soft_debits_lost` (#890)"
+    A backend that debits a soft limit by a separate write after admission
+    (ADR-154) names, in `soft_debits_lost` on a successful result, each soft
+    limit whose debit it does not know to have landed: the write gave up or
+    failed (also when its reply was lost, so the debit may in fact have
+    landed), or it skipped a limit the item no longer held. The limiter
+    leaves those limits out of the refund of a cascade child whose parent's
+    write failed, balance and `tc` both: for a request carrying a `limits=`
+    override that refund returns the child's soft debits with the rest, and
+    one that was never made must not be returned. The default, an empty set,
+    is right for a backend that debits every limit in the admission write.
+
+!!! warning "Changing in v0.19.0: `return_fill_instants(reserved=)` (#857)"
+    A custom backend must accept the keyword
+    **`return_fill_instants(reserved=)`**, which a lease passes on every
+    rollback, `release()` and negative `adjust()` of a fill instant. It maps a
+    limit to the lease's own debit in millitokens: one known to have landed,
+    made at or below `shard_count` in the same bucket generation or, after a
+    collapse of the bucket, on the one shard it left. `shard_count` is the
+    count the debit was made at. A raise (ADR-156) since then has left the shard at
+    most one new share and moved the rest of its balance to the shard it split
+    off, so a return sent to that shard alone is mostly capped away. A backend
+    that raises shards should spread it over the shard and the shards split from
+    it, all or nothing (`zae_limiter.shard_return` plans which shard takes what),
+    returning the `tc` counter on the debit's own shard only. `reserved` is the
+    most of a limit's return that may land on another shard, so a `release()`
+    larger than the debit moves no more than the debit; a limit it does not name,
+    or `None`, may follow whole. A backend that never splits a shard can ignore
+    the keyword.
+
+!!! warning "Changing in v0.19.0: a balance write is not re-sent when its outcome is unknown (#731)"
+    Debits, refunds and adjustments add to or subtract from a balance, so a
+    write that landed and is sent again is applied twice. The DynamoDB backend
+    no longer lets the SDK re-send an `UpdateItem` / `PutItem` of a bucket item
+    when the outcome is unknown (no reply, a 408 or a 5xx, or a reply whose
+    body fails its checksum): the error is raised on the first attempt. A
+    write that only stamps a bucket (a shard count, a disable, a limit's
+    parameters) writes the same values when sent twice, or is refused, and
+    keeps the SDK's retries. A multi-item `transact_write` is still re-sent,
+    under its `ClientRequestToken`. A custom backend owes the same: re-send a write
+    whose outcome it does not know only if the re-send cannot apply it again,
+    and otherwise raise. The limiter treats the error as any backend error
+    (see [A lost reply is not retried](../guide/unavailability.md#a-lost-reply-is-not-retried)).
 
 ::: zae_limiter.repository_protocol.RepositoryProtocol
     options:

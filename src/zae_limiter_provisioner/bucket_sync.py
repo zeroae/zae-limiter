@@ -58,6 +58,7 @@ from zae_limiter.schema import (
     bucket_attr,
     calculate_bucket_ttl_seconds,
     calculate_ttl,
+    collapse_fenced,
     config_limit_names,
     gsi3_pk_entity,
     parse_bucket_pk,
@@ -454,8 +455,9 @@ def _update_one_shard(
     if item is not None:
         now_ms = read_clock_ms()
         deadline = raise_deadline(item, now_ms)
-        if deadline is not None:
+        if deadline is not None and not collapse_fenced(item):
             # A raise holds the shard (ADR-156): wait it out; the image is stale.
+            # A collapse's fence is not waited for (ADR-157).
             time.sleep(min(deadline - now_ms, RAISE_MARKER_MS) / 1000)
             item = None
     for _attempt in range(_SYNC_ATTEMPTS):
@@ -497,10 +499,12 @@ def _update_one_shard(
                 return False
             now_ms = read_clock_ms()
             deadline = raise_deadline(item, now_ms)
-            if deadline is not None:
+            if deadline is not None and not collapse_fenced(item):
                 # A raise holds the shard (ADR-156): wait for it to land or
                 # lapse. Its image is stale now; the plain write fails on the
                 # `xi` the raise left and returns the item to re-express from.
+                # A collapse's fence never lapses and is not waited for: the
+                # re-expression passes it.
                 time.sleep(min(deadline - now_ms, RAISE_MARKER_MS) / 1000)
                 item = None
     raise RuntimeError("a bucket kept changing under its parameter sync")

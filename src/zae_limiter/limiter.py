@@ -12,8 +12,6 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from botocore.exceptions import ClientError
-
 if TYPE_CHECKING:
     from .repository_protocol import RepositoryProtocol, SpeculativeResult
 
@@ -41,7 +39,7 @@ from .exceptions import (
     ValidationError,
     VersionMismatchError,
 )
-from .fill_instant import FillInstantOverflowError, WriteBudget
+from .fill_instant import WriteBudget
 from .lease import (
     _CONTENTION_RETRY_AFTER_S,
     BypassLostError,
@@ -59,6 +57,9 @@ from .lease import (
     check_amounts,
     credit_ceilings,
     credit_image,
+    known_generation,
+    read_off_another_generation,
+    settle_rejected_siblings,
     write_credit,
 )
 from .models import (
@@ -82,8 +83,17 @@ from .models import (
     validate_identifier,
     validate_resource,
 )
-from .repository import Repository
-from .repository_protocol import SpeculativeFailureReason
+from .repository import (
+    Repository,
+    _access_denied_in,
+    _callers_errors_set_aside,
+    _first_refused,
+    _handled_errors,
+    _overflow_in,
+    _refusal_in,
+    landed_debits,
+)
+from .repository_protocol import QuotaPlanLostError, SpeculativeFailureReason
 from .schedule import (
     effective_params,
     next_boundary,
@@ -91,6 +101,7 @@ from .schedule import (
     retry_after_with_schedule,
 )
 from .schema import DEFAULT_RESOURCE, WCU_LIMIT_NAME
+from .write_errors import failure_codes as _failure_codes
 
 _UNSET: Any = object()  # sentinel for detecting explicitly-passed deprecated params
 
@@ -150,45 +161,40 @@ def _is_custom_config(config_source: str | None) -> bool:
     return config_source in _ENTITY_CONFIG_SOURCES
 
 
-#: The DynamoDB error code for a call IAM refused (#751).
-_ACCESS_DENIED = "AccessDeniedException"
+def _speculative_entries(
+    result: "SpeculativeResult", consume: dict[str, int], *, owner: bool
+) -> list[LeaseEntry]:
+    """The lease entries of one speculative write that landed, from its ``ALL_NEW``.
 
+    Keyed on membership in ``consume``, not on the amount. An estimate of 0 is
+    legitimate ("this limit is in play, I'll reconcile the cost afterwards")
+    and still needs a ``LeaseEntry``, or every later adjust()/consume()/
+    release() against it is a silent no-op. A limit the caller never named
+    stays out, which also keeps the reserved ``wcu`` infrastructure limit
+    (carried in ``result.buckets`` but never in ``consume``) out of the lease.
 
-def _overflow_in(error: BaseException) -> FillInstantOverflowError | None:
-    """The fill-instant overflow in ``error``'s cause chain, if there is one (#824)."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        if isinstance(current, FillInstantOverflowError):
-            return current
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return None
-
-
-def _access_denied_in(exc: BaseException) -> ClientError | None:
-    """The ``AccessDeniedException`` anywhere in ``exc``'s cause chain, if any (#751).
-
-    Walks ``__cause__`` and ``__context__`` (each link once, so a cycle ends),
-    since the denial may arrive wrapped: a ``RateLimiterUnavailable`` raised
-    from it, or an error raised while handling it. DynamoDB reports a denied
-    single-item write and a denied item inside ``TransactWriteItems`` the same
-    way, as this code, never as ``TransactionCanceledException``.
+    ``owner`` says the write was the acquiring entity's own, whose entries
+    carry its item's cascade stamps; a parent's, debited by its child's
+    acquire, carry none. Each entry records whether its soft debit is known
+    to have landed, so one that is not never counts toward what a refund may
+    send to another shard after a raise (#857).
     """
-    seen: set[int] = set()
-    pending: list[BaseException] = [exc]
-    while pending:
-        link = pending.pop()
-        if id(link) in seen:
-            continue
-        seen.add(id(link))
-        if (
-            isinstance(link, ClientError)
-            and link.response.get("Error", {}).get("Code") == _ACCESS_DENIED
-        ):
-            return link
-        pending.extend(e for e in (link.__cause__, link.__context__) if e is not None)
-    return None
+    return [
+        LeaseEntry(
+            entity_id=state.entity_id,
+            resource=state.resource,
+            limit=Limit.from_bucket_state(state),
+            state=state,
+            consumed=consume[state.limit_name],
+            _shard_id=result.shard_id,
+            _cascade=result.cascade if owner else False,
+            _parent_id=result.parent_id if owner else None,
+            _bypass=result.bypassed,
+            _debit_lost=state.limit_name in result.soft_debits_lost,
+        )
+        for state in result.buckets
+        if state.limit_name in consume
+    ]
 
 
 def _item_overrules_debited_parent(result: "SpeculativeResult") -> bool:
@@ -972,6 +978,15 @@ class RateLimiter:
         Yields:
             Lease for managing additional consumption
 
+        An ``Exception`` raised in the block rolls the lease back. A
+        cancellation (``asyncio.CancelledError``; ``KeyboardInterrupt`` or
+        gevent's ``Timeout`` in the sync API) is not one (#869): arriving
+        before the lease is yielded, the debits known to have landed are
+        returned, best effort (a write still in flight may land and is not);
+        arriving inside the block, the consumption stays, nothing is written
+        at the exit and the lease is closed, since work cancelled midway has
+        probably used its tokens already.
+
         Raises:
             RateLimitExceeded: If any limit would be exceeded. With ``also``,
                 carries a status for every declared limit of every resource
@@ -990,6 +1005,12 @@ class RateLimiter:
                 and the stack's Lambdas predate it (#638). Never subject to
                 ``on_unavailable``.
         """
+        # What the caller is handling as it calls (an `except` block around
+        # this acquire) is not the limiter's own error (#891). Read before
+        # anything is raised or handled here.
+        outside = _handled_errors()
+        degraded = False
+
         # Before any I/O: a bad `also` is the caller's error (ADR-148).
         parts = self._acquire_parts(resource, consume, limits, also)
 
@@ -1010,39 +1031,44 @@ class RateLimiter:
 
         # Acquire the lease (this may fail due to rate limit or infrastructure)
         try:
-            # #638: an override carrying `reset_after` is written onto the
-            # bucket by the slow path, where a pre-v0.15 aggregator over-admits
-            # it. The pre-check is here, not in the backend, so a backend is
-            # only asked when an override actually carries one — getattr,
-            # because the override is caller input not yet validated. Inside
-            # the `try` so a failed version read is a backend error like any
-            # other (RateLimiterUnavailable, or a degraded lease that writes
-            # nothing under ALLOW); a refusal itself is re-raised below.
-            if limits is not None and any(
-                getattr(limit, "reset_after", None) is not None for limit in limits
-            ):
-                await self._repository.require_reset_after_readers(limits)
+            # The caller's own errors are set aside for the admission only,
+            # never across the `yield` below (#891).
+            with _callers_errors_set_aside(outside):
+                # #638: an override carrying `reset_after` is written onto the
+                # bucket by the slow path, where a pre-v0.15 aggregator over-admits
+                # it. The pre-check is here, not in the backend, so a backend is
+                # only asked when an override actually carries one — getattr,
+                # because the override is caller input not yet validated. Inside
+                # the `try` so a failed version read is a backend error like any
+                # other (RateLimiterUnavailable, or a degraded lease that writes
+                # nothing under ALLOW); a refusal itself is re-raised below.
+                if limits is not None and any(
+                    getattr(limit, "reset_after", None) is not None for limit in limits
+                ):
+                    await self._repository.require_reset_after_readers(limits)
 
-            # Several resources, all or none (ADR-148): arrives committed, and
-            # refunded whole if anything failed.
-            if len(parts) > 1:
-                lease = await self._acquire_resources(entity_id, parts)
-            else:
-                lease = await self._admit_one(entity_id, resource, consume, limits)
+                # Several resources, all or none (ADR-148): arrives committed, and
+                # refunded whole if anything failed.
+                if len(parts) > 1:
+                    lease = await self._acquire_resources(entity_id, parts)
+                else:
+                    lease = await self._admit_one(entity_id, resource, consume, limits)
 
-            # Write initial consumption to DynamoDB before yielding (Issue
-            # #309). No-op for speculative leases (already committed by
-            # UpdateItem). Inside this `try` so a backend error from the
-            # slow path's commit surfaces exactly as one from the fast path
-            # does -- `RateLimiterUnavailable`, or a degraded lease under
-            # ALLOW -- rather than as a raw `ClientError` that bypasses
-            # `on_unavailable` (#634). The commit is a single transaction, so
-            # a failure here has written nothing a degraded lease would need
-            # to roll back. Its consumption-only retry still raises
-            # `RateLimitExceeded`, which the clause below passes through.
-            # A slow-path lease arrives committed already (`_slow_acquire`);
-            # this is then a no-op.
-            await lease._commit_initial()
+                # Write initial consumption to DynamoDB before yielding (Issue
+                # #309). No-op for speculative leases (already committed by
+                # UpdateItem). Inside this `try` so a backend error from the
+                # slow path's commit surfaces exactly as one from the fast path
+                # does -- `RateLimiterUnavailable`, or a degraded lease under
+                # ALLOW -- rather than as a raw `ClientError` that bypasses
+                # `on_unavailable` (#634). The commit is a single write, so a
+                # failure that DynamoDB answered wrote nothing. One it did not
+                # answer may have landed (#731): the lease is dropped without a
+                # refund either way, since refunding a debit that did not land
+                # would mint tokens. Its consumption-only retry still raises
+                # `RateLimitExceeded`, which the clause below passes through.
+                # A slow-path lease arrives committed already (`_slow_acquire`);
+                # this is then a no-op.
+                await lease._commit_initial()
         except (
             RateLimitExceeded,
             ValidationError,
@@ -1057,9 +1083,19 @@ class RateLimiter:
             # RateLimiterUnavailable or swallowed by a degraded lease.
             raise
         except Exception as e:
-            self._raise_unless_allowed(e, mode, entity_id, resource)
-            # Return a no-op lease. `degraded` exempts it from declared-
-            # scope validation (Issue #455): it has no entries by design.
+            with _callers_errors_set_aside(outside):
+                self._raise_unless_allowed(e, mode, entity_id, resource)
+            degraded = True
+
+        # Not kept for the life of the lease, which can outlive the caller's
+        # `except` block: the caller's error holds its traceback and frames.
+        # The no-op lease is yielded out here for the same reason: inside the
+        # handler above, the backend's error would stay alive with it, and
+        # the caller's error behind that.
+        outside.clear()
+        if degraded:
+            # `degraded` exempts it from declared-scope validation (Issue
+            # #455): it has no entries by design.
             yield Lease(repository=self._repository, degraded=True)
             return
 
@@ -1070,21 +1106,24 @@ class RateLimiter:
         async def admit(target: str, amounts: dict[str, int]) -> Lease | None:
             """A `consume()` call (ADR-153, #822): admitted as `acquire()` admits."""
             override = limits if target == resource else None
-            try:
-                inner = await self._admit_one(entity_id, target, amounts, override)
-                await inner._commit_initial()
-                return inner
-            except (
-                RateLimitExceeded,
-                ValidationError,
-                ResourceDisabled,
-                VersionMismatchError,
-                Warning,
-            ):
-                raise
-            except Exception as e:
-                self._raise_unless_allowed(e, mode, entity_id, target)
-                return None
+            # As in `acquire()`: what the caller of `consume()` is handling
+            # is not this call's error (#891).
+            with _callers_errors_set_aside(_handled_errors()):
+                try:
+                    inner = await self._admit_one(entity_id, target, amounts, override)
+                    await inner._commit_initial()
+                    return inner
+                except (
+                    RateLimitExceeded,
+                    ValidationError,
+                    ResourceDisabled,
+                    VersionMismatchError,
+                    Warning,
+                ):
+                    raise
+                except Exception as e:
+                    self._raise_unless_allowed(e, mode, entity_id, target)
+                    return None
 
         lease._admit = admit
         try:
@@ -1092,6 +1131,11 @@ class RateLimiter:
             await lease._commit_adjustments()
         except Exception:
             await lease._rollback()
+            raise
+        except BaseException:
+            # A cancellation inside the block keeps its consumption and writes
+            # nothing (#869); the lease is closed all the same.
+            lease._close_keeping_consumption()
             raise
 
     async def _admit_one(
@@ -1134,6 +1178,7 @@ class RateLimiter:
                 resource=resource,
                 consume=consume,
                 use_rejection_cache=limits is None,
+                overridden=limits is not None,
             )
             if lease is not None and _waived_against_override(lease, limits):
                 # The other half of D11 (review F1): the write was admitted
@@ -1203,6 +1248,8 @@ class RateLimiter:
         use_rejection_cache: bool = True,
         prechecked: tuple[frozenset[int], frozenset[int]] | None = None,
         write_budget: WriteBudget | None = None,
+        *,
+        overridden: bool,
     ) -> tuple[Lease | None, int, int | None, _ParentHint | None]:
         """Try the speculative fast path for acquire (issue #315).
 
@@ -1234,6 +1281,10 @@ class RateLimiter:
         :meth:`_rejection_precheck` taken by the caller, which then skips it.
         ``write_budget`` is a multi-resource acquire's shared budget for the
         fill-instant writes (ADR-154), passed on only when given.
+        ``overridden`` is True when the caller passed ``limits=``: a cascade
+        parent the fast path could not debit is then left to the full slow
+        path, the only one that plans the parent from the override (#886).
+        Required, so that no route into the fast path can leave it out.
 
         Raises:
             RateLimitExceeded: If the bucket is truly exhausted (refill
@@ -1269,10 +1320,11 @@ class RateLimiter:
             steering["avoid_parent_shards"] = avoid_parent
         if write_budget is not None:
             steering["write_budget"] = write_budget
-        result = await self._repository.speculative_consume(
-            entity_id=entity_id,
-            resource=resource,
-            consume=consume,
+        result = await self._speculative_write(
+            entity_id,
+            resource,
+            consume,
+            return_soft_of=entity_id if overridden else None,
             now_ms=now_ms,
             **steering,
         )
@@ -1430,32 +1482,7 @@ class RateLimiter:
             return None, result.shard_id, observed_count, parent_hint
 
         # Child succeeded — build entries from ALL_NEW
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            # Key on membership, not on the amount. An estimate of 0 is
-            # legitimate — "this limit is in play, I'll reconcile the cost
-            # afterwards" — and it still needs a LeaseEntry, or every later
-            # adjust()/consume()/release() against it is a silent no-op. A
-            # limit the caller never named stays out, which also keeps the
-            # reserved `wcu` infrastructure limit (carried in result.buckets
-            # but never in consume) from leaking into the lease.
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
 
         # The child's own item overrules the cache (ADR-146): the parallel path
         # debited the parent on the cache's guess, but this resource's policy,
@@ -1477,14 +1504,23 @@ class RateLimiter:
         if result.parent_result is not None and _item_overrules_debited_parent(result):
             parent_result = result.parent_result
             if parent_result.success and parent_result.buckets:
-                await self._compensate_speculative(
-                    parent_result.buckets[0].entity_id,
-                    resource,
-                    consume,
-                    parent_result.shard_id,
-                    parent_result.buckets,
-                    bypassed=parent_result.bypassed,
-                )
+                try:
+                    await self._compensate_speculative(
+                        parent_result.buckets[0].entity_id,
+                        resource,
+                        consume,
+                        parent_result.shard_id,
+                        parent_result.buckets,
+                        bypassed=parent_result.bypassed,
+                    )
+                except BaseException:
+                    # Cancelled while the parent's refund was in flight (#869):
+                    # that refund is left as it is, sent once, and the child's
+                    # debit, which landed, goes back.
+                    await self._refund_fast_debit(
+                        entity_id, resource, consume, result, return_soft=overridden
+                    )
+                    raise
             result.parent_result = None
             # Refunded: from here on the only parent this call can debit is
             # the item's. Every later use (the parent-only acquire, a disabled
@@ -1494,28 +1530,13 @@ class RateLimiter:
         # Handle parent result from parallel path (issue #318)
         if result.parent_result is not None:
             if result.parent_result.success:
-                for state in result.parent_result.buckets:
-                    if state.limit_name not in consume:
-                        continue
-                    amount = consume[state.limit_name]
-                    limit = Limit.from_bucket_state(state)
-                    entries.append(
-                        LeaseEntry(
-                            entity_id=state.entity_id,
-                            resource=state.resource,
-                            limit=limit,
-                            state=state,
-                            consumed=amount,
-                            _shard_id=result.parent_result.shard_id,
-                            _bypass=result.parent_result.bypassed,
-                        )
-                    )
+                entries.extend(_speculative_entries(result.parent_result, consume, owner=False))
             else:
                 # The parent shard the fast path judged (or the new one a wcu
                 # doubling added) is where the slow path must look: a missing
                 # shard is created there, and an existing one is debited there.
                 nested, parent_hint = await self._handle_nested_parent_failure(
-                    entity_id, resource, consume, result, now_ms
+                    entity_id, resource, consume, result, now_ms, overridden=overridden
                 )
                 return nested, result.shard_id, result.shard_count, parent_hint
         elif result.cascade and result.parent_id:
@@ -1527,31 +1548,26 @@ class RateLimiter:
             # reconciled, never refunded. The grandparent is the parent's own
             # acquires' business.
             parent_id = result.parent_id
-            parent_result = await self._repository.speculative_consume(
-                entity_id=parent_id,
-                resource=resource,
-                consume=consume,
-                shard_id=self._repository.select_shard(parent_id, resource)[0],
-                now_ms=now_ms,
-            )
+            try:
+                parent_result = await self._speculative_write(
+                    parent_id,
+                    resource,
+                    consume,
+                    shard_id=self._repository.select_shard(parent_id, resource)[0],
+                    now_ms=now_ms,
+                )
+            except BaseException:
+                # The child's write has landed (#870): give its tokens back
+                # before the parent's error, or a cancellation that arrived
+                # during its write (#869), propagates. The parent's own
+                # outcome is unknown, so it gets no refund (#731).
+                await self._refund_fast_debit(
+                    entity_id, resource, consume, result, return_soft=overridden
+                )
+                raise
 
             if parent_result.success:
-                for state in parent_result.buckets:
-                    if state.limit_name not in consume:
-                        continue
-                    amount = consume[state.limit_name]
-                    limit = Limit.from_bucket_state(state)
-                    entries.append(
-                        LeaseEntry(
-                            entity_id=state.entity_id,
-                            resource=state.resource,
-                            limit=limit,
-                            state=state,
-                            consumed=amount,
-                            _shard_id=parent_result.shard_id,
-                            _bypass=parent_result.bypassed,
-                        )
-                    )
+                entries.extend(_speculative_entries(parent_result, consume, owner=False))
             else:
                 # Identical handling to the warm parallel path, which is what
                 # `_handle_nested_parent_failure` is: the first acquire of an
@@ -1561,7 +1577,7 @@ class RateLimiter:
                 # reads, so hand the sequential one over on the same field.
                 result.parent_result = parent_result
                 nested, parent_hint = await self._handle_nested_parent_failure(
-                    entity_id, resource, consume, result, now_ms
+                    entity_id, resource, consume, result, now_ms, overridden=overridden
                 )
                 return nested, result.shard_id, result.shard_count, parent_hint
 
@@ -1613,13 +1629,19 @@ class RateLimiter:
         consume: dict[str, int],
         result: "SpeculativeResult",
         now_ms: int,
+        *,
+        overridden: bool,
     ) -> tuple[Lease | None, _ParentHint | None]:
         """Handle parent failure from nested SpeculativeResult (issue #318).
 
         Child succeeded speculatively (result.success=True).
         Parent failed (result.parent_result.success=False).
         Decides whether to compensate child and fall back, try parent-only
-        slow path, or fast-reject.
+        slow path, or fast-reject. A request carrying a ``limits=`` override
+        (``overridden``) never takes the parent-only slow path (#886): its
+        child is refunded and the full slow path plans both. Every refund of
+        such a request's child returns a soft-stamped limit's debit too, when
+        it landed (#890).
 
         Returns:
             ``(lease, parent_hint)``. ``lease`` is set when the parent-only
@@ -1654,32 +1676,28 @@ class RateLimiter:
             else None
         )
 
+        async def refund_child() -> None:
+            """Return what the child's fast-path write debited."""
+            # An override enforces every limit it lets the fast path debit
+            # (review D11), whatever the item's soft stamp says: a debit
+            # left on one is a second charge once the slow path debits it,
+            # or a charge for a request that is rejected.
+            await self._refund_fast_debit(
+                entity_id, resource, consume, result, return_soft=overridden
+            )
+
         # Disabled wins over every other classification: no refill or slow-path
         # retry can help (ADR-125). The child's speculatively consumed tokens
         # must be returned before the exception propagates.
         if parent_result.failure_reason == SpeculativeFailureReason.DISABLED:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             raise ResourceDisabled(entity_id=parent_id, resource=resource, level="bucket")
 
         # A parent still undecided when the budget ran out (ADR-154) refunds
         # the child, as any failed parent write does (ADR-146), and the
         # request is answered as contended (#724).
         if parent_result.failure_reason == SpeculativeFailureReason.UNDECIDED:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             raise _undecided_rejection(
                 [*result.buckets, *(parent_result.old_buckets or [])], consume, now_ms
             )
@@ -1698,51 +1716,23 @@ class RateLimiter:
         # that shard clears it (#741). The drawn shard was a uniform draw, so
         # pinning it concentrates nothing.
         if parent_result.failure_reason is SpeculativeFailureReason.SCHEDULE_BOUNDARY:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             return None, parent_hint
 
         if parent_result.old_buckets is None:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             return None, parent_hint
 
         parent_names = {b.limit_name for b in parent_result.old_buckets}
         if not all(name in parent_names for name in consume):
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             return None, parent_hint
 
         would_help, parent_statuses = would_refill_satisfy(
             parent_result.old_buckets, consume, now_ms
         )
         if not would_help:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+            await refund_child()
             child_statuses = declared_statuses(result.buckets, consume, now_ms)
             raise RateLimitExceeded(child_statuses + parent_statuses)
 
@@ -1757,51 +1747,36 @@ class RateLimiter:
             SpeculativeFailureReason.WCU_EXHAUSTED,
             SpeculativeFailureReason.BOTH_EXHAUSTED,
         ):
-            parent_shard, parent_shard_count = await self._shard_after_wcu_exhaustion(
-                parent_id, resource, parent_result, now_ms
-            )
+            try:
+                parent_shard, parent_shard_count = await self._shard_after_wcu_exhaustion(
+                    parent_id, resource, parent_result, now_ms
+                )
+            except BaseException:
+                # The raise or doubling failed, with an error acquire() refuses
+                # under every mode (#868), or was cancelled (#869), and the
+                # child is already debited (#865): give its tokens back before
+                # the error propagates.
+                await refund_child()
+                raise
             if parent_shard != parent_result.shard_id:
                 # The doubling drew from range(old_count, new_count), so this
                 # shard does not exist yet: a parent-only attempt could only
                 # resolve limits, read a miss and return None. Hand the child
                 # straight to the full slow path, which creates it.
-                await self._compensate_child(
-                    entity_id,
-                    resource,
-                    consume,
-                    result.shard_id,
-                    result.buckets,
-                    bypassed=result.bypassed,
-                )
+                await refund_child()
                 return None, (parent_id, parent_shard)
 
+        if overridden:
+            # The parent-only attempt plans the parent from its stored config,
+            # never from a `limits=` override (#886): a limit only the override
+            # declares was not debited on the parent, and a parent with no
+            # stored config failed the request with a ValidationError. The full
+            # slow path plans child and parent from the override.
+            await refund_child()
+            return None, parent_hint
+
         # Refill would help — build child entries for parent-only slow path
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            # Key on membership, not on the amount. An estimate of 0 is
-            # legitimate — "this limit is in play, I'll reconcile the cost
-            # afterwards" — and it still needs a LeaseEntry, or every later
-            # adjust()/consume()/release() against it is a silent no-op. A
-            # limit the caller never named stays out, which also keeps the
-            # reserved `wcu` infrastructure limit (carried in result.buckets
-            # but never in consume) from leaking into the lease.
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
 
         try:
             parent_lease = await self._try_parent_only_acquire(
@@ -1812,23 +1787,15 @@ class RateLimiter:
                 parent_shard,
                 parent_shard_count,
             )
-        except Exception:
-            await self._compensate_child(
-                entity_id,
-                resource,
-                consume,
-                result.shard_id,
-                result.buckets,
-                bypassed=result.bypassed,
-            )
+        except BaseException:
+            # A cancellation too (#869): the request was never admitted.
+            await refund_child()
             raise
 
         if parent_lease is not None:
             return parent_lease, parent_hint
 
-        await self._compensate_child(
-            entity_id, resource, consume, result.shard_id, result.buckets, bypassed=result.bypassed
-        )
+        await refund_child()
         return None, parent_hint
 
     async def _shard_after_wcu_exhaustion(
@@ -1844,10 +1811,23 @@ class RateLimiter:
         a hot cascade parent has to spread off its shard exactly like a hot
         child, or every one of its children keeps hammering the same partition.
 
+        A raise or doubling that fails does not decide the request (#868): it
+        is logged as an error and the slow path gets the shard it has. Since
+        #860 a raise fails for good on anything but a lost race or a throttle,
+        and out of ``acquire()`` that read as an outage: ALLOW admitted on a
+        degraded lease, which debits nothing, and BLOCK refused a bucket that
+        still works.
+
         Returns:
             ``(shard_id, shard_count)`` for the slow path — the same shard when
-            the exhaustion is not a hot partition, otherwise one of the shards
-            the doubling just added, with the new count.
+            the exhaustion is not a hot partition or the split failed,
+            otherwise one of the shards the doubling just added, with the new
+            count.
+
+        Raises:
+            Exception: Only a failed split ``acquire()`` refuses under every
+                mode: an IAM denial (#751) or a fill-instant overflow (#824).
+                Neither heals, so neither is left to the slow path.
         """
         # An exhausted wcu whose refill would already restore it is not a hot
         # partition — nobody refills wcu on the fast path, and without the
@@ -1868,14 +1848,27 @@ class RateLimiter:
         # into the shards it creates (ADR-156); any other keeps ADR-133's lazy
         # doubling. A backend without the raise doubles.
         raise_shards = getattr(self._repository, "raise_shards", None)
-        if raise_shards is not None and any(
-            b.limit_name != WCU_LIMIT_NAME and b.is_dripping_state for b in result.old_buckets or []
-        ):
-            new_count = await raise_shards(entity_id, resource, result.shard_count)
-        else:
-            new_count = await self._repository.bump_shard_count(
-                entity_id, resource, result.shard_count
+        try:
+            if raise_shards is not None and any(
+                b.limit_name != WCU_LIMIT_NAME and b.is_dripping_state
+                for b in result.old_buckets or []
+            ):
+                new_count = await raise_shards(entity_id, resource, result.shard_count)
+            else:
+                new_count = await self._repository.bump_shard_count(
+                    entity_id, resource, result.shard_count
+                )
+        except Exception as error:
+            if _refusal_in(error) is not None:
+                raise
+            # Never the entity id: it is routinely an API key.
+            logger.error(
+                "shard split for resource=%s failed (%s); "
+                "the request is decided on the shard it has",
+                resource,
+                _failure_codes(error),
             )
+            return result.shard_id, result.shard_count
         # Send the slow path to a shard that is not the hot one: one of the
         # shards the doubling just added — created by the raise, or by the
         # slow path itself (issue #439). Both return the winner's count when
@@ -1909,20 +1902,6 @@ class RateLimiter:
             return True
         key = (self._repository.namespace_id, entity_id, resource, shard_id)
         return bool(images.is_wcu_hot(key, wcu_state.total_consumed_milli))
-
-    async def _compensate_child(
-        self,
-        entity_id: str,
-        resource: str,
-        consume: dict[str, int],
-        shard_id: int,
-        buckets: "list[BucketState] | None" = None,
-        bypassed: bool = False,
-    ) -> None:
-        """Compensate a speculatively consumed child by adding tokens back."""
-        await self._compensate_speculative(
-            entity_id, resource, consume, shard_id, buckets, bypassed=bypassed
-        )
 
     def _shortfall(
         self,
@@ -2077,6 +2056,72 @@ class RateLimiter:
         )
         return set(parent_short)
 
+    async def _speculative_write(
+        self,
+        entity_id: str,
+        resource: str,
+        consume: dict[str, int],
+        *,
+        return_soft_of: str | None = None,
+        **options: Any,
+    ) -> "SpeculativeResult":
+        """``speculative_consume``, refunding what it landed when it does not return.
+
+        A call that raises has no result to report a landed debit in: one
+        write of the parallel cascade pair raised after the other landed
+        (#870), or the call was cancelled with a write landed and another in
+        flight (#869). Each such debit is refunded here, best effort, before
+        the error propagates. A write that raised or was still in flight is
+        not: its own outcome is unknown (#731). ``return_soft_of`` names the
+        entity whose soft debits a refund returns too (#890).
+        """
+        with landed_debits() as landed:
+            try:
+                return await self._repository.speculative_consume(
+                    entity_id=entity_id, resource=resource, consume=consume, **options
+                )
+            except BaseException:
+                for debited_id, debit in landed:
+                    await self._refund_fast_debit(
+                        debited_id,
+                        resource,
+                        consume,
+                        debit,
+                        return_soft=debited_id == return_soft_of,
+                    )
+                raise
+
+    async def _refund_fast_debit(
+        self,
+        entity_id: str,
+        resource: str,
+        consume: dict[str, int],
+        result: "SpeculativeResult",
+        *,
+        return_soft: bool,
+    ) -> None:
+        """Return what one landed fast-path write debited, best effort.
+
+        ``result`` is that write's own successful result. A soft debit not
+        known to have landed (a lost reply counts) is left out whole:
+        returned when it was never made, it would mint the request's tokens
+        (#890). ``return_soft`` as for :meth:`_compensate_speculative`.
+        """
+        debited = {
+            name: amount for name, amount in consume.items() if name not in result.soft_debits_lost
+        }
+        if not debited:
+            return
+        await self._compensate_speculative(
+            entity_id,
+            resource,
+            debited,
+            result.shard_id,
+            result.buckets,
+            bypassed=result.bypassed,
+            return_soft=return_soft,
+        )
+
     async def _compensate_speculative(
         self,
         entity_id: str,
@@ -2085,6 +2130,7 @@ class RateLimiter:
         shard_id: int,
         buckets: "list[BucketState] | None" = None,
         bypassed: bool = False,
+        return_soft: bool = False,
     ) -> None:
         """Compensate a speculative write by adding consumed tokens back.
 
@@ -2110,12 +2156,16 @@ class RateLimiter:
         consume_all = consume
         # A fill instant the debit moved goes back by its exact return
         # (ADR-155): no balance condition, pinned on what it was computed
-        # against. A soft one is left: it was debited after admission, by a
-        # write that may have given up, and only its reporting is at stake.
+        # against. A soft one is left unless the caller knows its debit landed
+        # and asks for it (`return_soft`): it was debited after admission, by
+        # a write that may have given up, and for a request without an
+        # override only its reporting is at stake.
         fill = {
             b.limit_name: b
             for b in buckets or ()
-            if b.fill_instant is not None and not b.soft and b.limit_name in consume
+            if b.fill_instant is not None
+            and (return_soft or not b.soft)
+            and b.limit_name in consume
         }
         if fill and not bypassed:
             consume = {name: amount for name, amount in consume.items() if name not in fill}
@@ -2259,9 +2309,18 @@ class RateLimiter:
             new_shard = random.choice(untried)
             tried_shards.add(new_shard)
 
-            retry = await self._repository.speculative_consume(
-                entity_id, resource, consume, ttl_seconds, shard_id=new_shard, now_ms=now_ms
+            retry = await self._speculative_write(
+                entity_id,
+                resource,
+                consume,
+                ttl_seconds=ttl_seconds,
+                shard_id=new_shard,
+                now_ms=now_ms,
             )
+            # The shard the answer is about: a sibling a collapse retired sends
+            # the write to shard 0 instead (#858).
+            new_shard = retry.shard_id
+            tried_shards.add(new_shard)
             if retry.success and retry.cascade and retry.parent_id:
                 # This shard's own stamp says the resource cascades (ADR-146):
                 # shards of one (entity, resource) can disagree while a policy
@@ -2280,6 +2339,11 @@ class RateLimiter:
                     None,
                 )
             if retry.failure_reason == SpeculativeFailureReason.UNDECIDED:
+                if retry.stale:
+                    # A sibling of another generation than shard 0's (#858):
+                    # not a shard of this bucket, so it has no say. The answer
+                    # the first shard gave stands unless another shard admits.
+                    continue
                 # Overtaken until its budget ran out (ADR-154): contended,
                 # like an undecided first shard.
                 raise _undecided_rejection(retry.old_buckets, consume, now_ms)
@@ -2326,32 +2390,7 @@ class RateLimiter:
             consume: Amount per limit that was consumed
             result: Successful SpeculativeResult with ALL_NEW buckets
         """
-        entries: list[LeaseEntry] = []
-        for state in result.buckets:
-            # Key on membership, not on the amount. An estimate of 0 is
-            # legitimate — "this limit is in play, I'll reconcile the cost
-            # afterwards" — and it still needs a LeaseEntry, or every later
-            # adjust()/consume()/release() against it is a silent no-op. A
-            # limit the caller never named stays out, which also keeps the
-            # reserved `wcu` infrastructure limit (carried in result.buckets
-            # but never in consume) from leaking into the lease.
-            if state.limit_name not in consume:
-                continue
-            amount = consume[state.limit_name]
-            limit = Limit.from_bucket_state(state)
-            entries.append(
-                LeaseEntry(
-                    entity_id=state.entity_id,
-                    resource=state.resource,
-                    limit=limit,
-                    state=state,
-                    consumed=amount,
-                    _shard_id=result.shard_id,
-                    _cascade=result.cascade,
-                    _parent_id=result.parent_id,
-                    _bypass=result.bypassed,
-                )
-            )
+        entries = _speculative_entries(result, consume, owner=True)
         # Mirror the sibling speculative path exactly: the UpdateItem has
         # already persisted the initial consumption, so mark it committed —
         # but via _initial_committed, not _committed. Both Lease.adjust() and
@@ -3314,6 +3353,8 @@ class RateLimiter:
                         consume=consume,
                         prechecked=avoid,
                         write_budget=budget,
+                        # `limits=` beside `also` is refused at the boundary (D8).
+                        overridden=False,
                     )
                 except Exception as exc:
                     return exc
@@ -3690,6 +3731,7 @@ class RateLimiter:
                     consume=consume,
                     use_rejection_cache=False,
                     write_budget=budget,
+                    overridden=limits is not None,
                 )
             except Exception as exc:
                 return exc
@@ -3759,10 +3801,13 @@ class RateLimiter:
         anything else. Every rejection's statuses are combined with the
         passed statuses of the resources admitted meanwhile, so
         ``retry_after_seconds`` is the wait until every resource can admit.
-        Among the rest, an IAM denial outranks any other error (review M4):
+        Among the rest, an IAM denial or a fill-instant overflow outranks any
+        other error, whichever of the two comes first (review M4, #887):
         returned behind, say, a throttle on another resource, it would reach
         ``on_unavailable=ALLOW`` as an outage and admit the call unlimited,
-        where #751 raises ``PermissionDenied`` under every mode.
+        where ``acquire()`` refuses both under every mode (#751, #824). The
+        denial or overflow is returned itself, not the error it was found
+        behind (#891).
         """
         for error in errors:
             if isinstance(error, ResourceDisabled):
@@ -3776,8 +3821,7 @@ class RateLimiter:
                 statuses + self._admitted_statuses(admitted),
                 contended=all(error.contended for error in rejections),
             )
-        denied = next((error for error in errors if _access_denied_in(error) is not None), None)
-        return denied if denied is not None else errors[0]
+        return _first_refused(errors)
 
     async def _do_acquire(
         self,
@@ -4110,12 +4154,14 @@ class RateLimiter:
             # takes its share by a **move** off the current-period sibling
             # covering its slot, or a fresh grant when none covers it. The
             # donor debit rides in this acquire's own transaction (I5). Costs
-            # 1 GSI3 KEYS_ONLY query + 1 BatchGetItem, paid only here — once
-            # per shard creation or seed, for a resource that actually
-            # carries a quota, and never on the speculative fast path. The
-            # count is the largest of the cached one and the item's own
-            # (`seed_shard_count` already folds in the item's); the planner
-            # raises it further to any sibling's.
+            # 1 GSI3 KEYS_ONLY query + 1 BatchGetItem, plus a strongly
+            # consistent read of every slot below the count before a fresh
+            # grant (#878), paid only here — once per shard creation or seed,
+            # for a resource that actually carries a quota, and never on the
+            # speculative fast path. The count is the largest of the cached
+            # one and the item's own (`seed_shard_count` already folds in the
+            # item's); the planner raises it further to any sibling's, and
+            # makes no plan above the count shard 0 stores (#877).
             quota_needing = (
                 [limit for limit in missing if limit.is_quota]
                 if any_existing
@@ -4131,18 +4177,21 @@ class RateLimiter:
                     else (plan_count, {}, [])
                 )
             except Exception as exc:
-                if not _is_transaction_conflict(exc):
+                lost = exc if isinstance(exc, QuotaPlanLostError) else None
+                if lost is None and not _is_transaction_conflict(exc):
                     raise
                 # The grant-size freeze on a lagging sibling kept conflicting
-                # (#729): the table is busy, nothing was debited. A short 429,
-                # never `on_unavailable`, which under ALLOW admits unlimited.
-                # A real violation already found (the child's, when this is
-                # the parent) outranks "busy": its wait is the true one, and a
-                # 0.1 s retry would only re-pay this planning at 10 Hz. Stop
-                # here and let the ordinary rejection below report it.
+                # (#729), or the bucket kept changing generation while the
+                # plan read it (#880): the table is busy, nothing was debited.
+                # A short 429, never `on_unavailable`, which under ALLOW
+                # admits unlimited. A real violation already found (the
+                # child's, when this is the parent) outranks "busy": its wait
+                # is the true one, and a 0.1 s retry would only re-pay this
+                # planning at 10 Hz. Stop here and let the ordinary rejection
+                # below report it.
                 if any(status.exceeded for status in statuses):
                     break
-                raise self._planning_contention(
+                contention = self._planning_contention(
                     eid,
                     resource,
                     entity_limits[eid],
@@ -4151,7 +4200,14 @@ class RateLimiter:
                     now_ms,
                     statuses,
                     plan_count,
-                ) from exc
+                )
+                if lost is not None and not lost.contended:
+                    # Planned at a count above the one shard 0 stores (#877:
+                    # a collapse this process had not seen). The cache now
+                    # holds shard 0's answer: a lost shard guard, so the pass
+                    # is planned again on a shard drawn from it.
+                    raise ShardGuardLostError(contention.statuses, contended=True) from exc
+                raise contention from exc
             if disable_moves:
                 # Only a slot whose donor held tokens to move: one whose donor
                 # was already empty gets 0 because the quota is spent, and its
@@ -4171,6 +4227,15 @@ class RateLimiter:
                 }
                 donor_debits = []
             debit_for = {debit.limit_name: debit for debit in donor_debits}
+            # The generation the plan kept or left out siblings by (ADR-157,
+            # #858), read as the plan returns, before this pass awaits again:
+            # the commit plans again when it is no longer the one known, or
+            # not the one shard 0 was read at.
+            plan_generation = (
+                known_generation(self._repository, eid, resource)
+                if quota_needing and plan_count > 1
+                else None
+            )
             if any_existing:
                 seed_shard_count = grant_count
             else:
@@ -4495,6 +4560,7 @@ class RateLimiter:
                         # it carries `gc` at the count it was sized at.
                         _granted=granted or (is_new and limit.is_quota),
                         _donor_debit=donor,
+                        _plan_generation=plan_generation,
                         _created_empty=created_empty and state.fill_instant is not None,
                         _soft_trusted=soft_authority[eid] != _SOFT_FROM_ITEM or restamp_soft,
                         _soft_restamp=soft_authority[eid] == _SOFT_FROM_CONFIG or restamp_soft,
@@ -4560,6 +4626,36 @@ class RateLimiter:
                 anchor=not violations,
             )
         if violations:
+            stray: set[str] = set()
+            try:
+                # A short sibling of another generation than shard 0's quotes
+                # a balance that is not this bucket's (#863): contended, or
+                # planned again, as its commit would have been.
+                stray = await settle_rejected_siblings(
+                    self._repository, entries, {v.entity_id for v in violations}, now_ms
+                )
+                if stray:
+                    # Another entity's rejection stands: the 429 quotes no
+                    # balance read off a shard that is not its bucket's.
+                    statuses = [s for s in statuses if s.entity_id not in stray]
+                    violations = [v for v in violations if v.entity_id not in stray]
+            except RateLimitExceeded:
+                raise
+            except Exception as exc:
+                refusal = _refusal_in(exc)
+                if refusal is not None:
+                    # A missing permission does not heal: acquire() refuses
+                    # it under every mode (#751).
+                    raise refusal
+                # The rejection stands: a backend error here would let
+                # on_unavailable=ALLOW admit a request that was rejected.
+                # Never the entity id: it is routinely an API key. Nor the
+                # error itself, whose text can quote the item (#893).
+                logger.warning(
+                    "A rejected pass's shards on resource %r could not be checked (%s)",
+                    resource,
+                    _failure_codes(exc),
+                )
             if _commits_when_rejected(entries):
                 # The move's rf-locked write carries this pass's stamps too.
                 await self._commit_rejected_moves(entries, carriers)
@@ -4567,8 +4663,11 @@ class RateLimiter:
                 await self._fix_rejected_stamps(entries, now_ms)
             if moves_contended and all((v.entity_id, v.limit_name) in zeroed for v in violations):
                 # Short only because a busy donor's move was given up (#724):
-                # nothing is debited, and the quota is not spent.
-                raise _contention_rejection(entries, now_ms, consume)
+                # nothing is debited, and the quota is not spent. Nothing of
+                # a shard that is not its bucket's is quoted here either.
+                raise _contention_rejection(
+                    [e for e in entries if e.entity_id not in stray], now_ms, consume
+                )
             raise RateLimitExceeded(statuses)
 
         return Lease(
@@ -4736,11 +4835,12 @@ class RateLimiter:
             raise
         except Exception as exc:
             # Never the entity id: it is routinely an API key
-            # (py/clear-text-logging-sensitive-data).
+            # (py/clear-text-logging-sensitive-data). Nor the error itself,
+            # whose text can quote the item (#893): its type and codes.
             logger.warning(
-                "A rejected pass's quota move on resource %r was not written: %r",
+                "A rejected pass's quota move on resource %r was not written (%s)",
                 entries[0].resource,
-                exc,
+                _failure_codes(exc),
             )
 
     async def _fix_rejected_stamps(self, entries: list[LeaseEntry], now_ms: int) -> None:
@@ -4777,6 +4877,8 @@ class RateLimiter:
         for entry in entries:
             if entry._is_new or entry._seed:
                 continue  # nothing on the item to correct
+            if read_off_another_generation(self._repository, entry):
+                continue  # not shard 0's bucket's (#863): never written
             key = (entry.entity_id, entry.resource, entry._shard_id)
             bypass, soft = plans.get(key, (None, {}))
             if entry._bypass:
@@ -4802,11 +4904,12 @@ class RateLimiter:
                     logger.debug("A stamp correction on resource %r lost its pin", resource)
             except Exception as exc:
                 # Never the entity id: it is routinely an API key
-                # (py/clear-text-logging-sensitive-data).
+                # (py/clear-text-logging-sensitive-data). Nor the error
+                # itself, whose text can quote the item (#893).
                 logger.warning(
-                    "A rejected pass's stamp correction on resource %r was not written: %r",
+                    "A rejected pass's stamp correction on resource %r was not written (%s)",
                     resource,
-                    exc,
+                    _failure_codes(exc),
                 )
 
     @staticmethod
