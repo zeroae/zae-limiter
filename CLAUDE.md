@@ -24,6 +24,8 @@ Plan, build and review with the skills of the `zae` plugin, which `.claude/setti
 
 The coding rules are the files in `.claude/rules/` and this file.
 
+A session that lists no `zae:` skills runs where the plugin is enabled but not installed. Ask the person to run `claude plugin install zae@zeroae --scope project` once in their clone, which covers its worktrees too, and to start a new session.
+
 ## Build & Development
 
 ### Using uv (preferred)
