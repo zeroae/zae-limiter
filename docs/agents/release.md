@@ -9,7 +9,7 @@ How zae-limiter releases, for the `release` skill. One release goes through one 
 - **Release notes**: `GITHUB_TOKEN=$(gh auth token) git-cliff <previous tag>..<candidate> --tag v<version> --strip header`. `cliff.toml` reads pull request data from GitHub, so `git-cliff` needs the token (without it: a 403), and the range ends in the full SHA (with `origin/main`: a 404). Use `uvx git-cliff` where `git-cliff` is not installed. The `Release` workflow builds the same notes from the tag, so they go in no file.
 - **Publish**: `git tag -a v<version> <candidate> -m "v<version>: <theme>"`, then `git push origin v<version>`. `<theme>` is the release issue's title after the version. The tag starts the `Release` workflow, which refuses a tag that is not annotated, builds the package, uploads it to PyPI and opens the GitHub release with the notes, and the `Docs` workflow, which publishes the version's docs.
 - **Watch**: `gh run list --branch v<version>` lists both workflows' runs.
-- **Follow-ups**: a bot opens the version's pull request on `conda-forge/zae-limiter-feedstock`. One ticket follows it until it merges, in the milestone `.claude/rules/release-planning.md` picks.
+- **Follow-ups**: a bot opens the version's pull request on `conda-forge/zae-limiter-feedstock`. One ticket follows it until it merges. It goes in no milestone, because this release's is about to close.
 
 ## Gates
 
@@ -41,10 +41,10 @@ This repo's own:
 
 ## Tracker operations
 
-Used by `/release`. `R` is `repos/zeroae/zae-limiter`. Issues the skill opens follow `.claude/skills/issue/conventions.md`, whose "Creating Issues via CLI" sets the type.
+Used by `/release`. `R` is `repos/zeroae/zae-limiter`. Issues the skill opens follow [zae's conventions](https://github.com/zeroae/skills/blob/main/plugins/zae/references/conventions.md), whose "Issue types and milestones" says how to set the type.
 
 - **Release milestone**: find it with `gh api $R/milestones --jq '.[] | select(.title=="v<version>") | "\(.number) \(.description)"'`. Open it with `gh api $R/milestones -f title="v<version>" -f description="<what the release is for>"`.
-- **Release issue**: the milestone's open Epic, `gh api "$R/issues?milestone=<milestone number>&state=open&per_page=100" --jq '.[] | select(.type.name=="Epic") | "\(.number) \(.title)"'`. A new one is an Epic titled `🎯 v<version>: <theme>`.
+- **Release issue**: the milestone's open Epic, `gh api "$R/issues?milestone=<milestone number>&state=open&per_page=100" --jq '.[] | select(.type.name=="Epic") | "\(.number) \(.title)"'`. A new one is an Epic titled `v<version>: <theme>`.
 - **First-parent commits of the range**: `git log --first-parent --format=%H <previous tag>..<candidate>`.
 - **Pull request behind a commit**: `gh api $R/commits/<sha>/pulls --jq '.[] | "\(.number) \(.milestone.title // "none")"'`.
 - **What a pull request closed**: `gh pr view <n> --json closingIssuesReferences --jq '.closingIssuesReferences[].number'`.
