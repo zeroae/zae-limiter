@@ -39,9 +39,9 @@ filter_unconventional = true
 split_commits = false
 # regex for preprocessing the commit messages
 commit_preprocessors = [
-  # Strip emoji prefix and normalize to conventional commit format
+  # Strip emoji prefix and normalize to conventional commit format, keeping the `!` of a breaking change
   # Uses [^a-zA-Z]* instead of [^\w\s]+ because Rust regex doesn't reliably match Unicode emojis with \w
-  { pattern = '^[^a-zA-Z]*(feat|fix|docs|refactor|test|perf|chore|revert|style|ci)(\([^)]*\))?!?:\s*', replace = "${1}${2}: " },
+  { pattern = '^[^a-zA-Z]*(feat|fix|docs|refactor|test|perf|chore|revert|style|ci)(\([^)]*\))?(!?):\s*', replace = "${1}${2}${3}: " },
   # Convert GitHub auto-generated revert format: Revert "type(scope): msg" -> revert: msg
   { pattern = '^Revert "([^"]+)"', replace = "revert: ${1}" },
 ]
@@ -75,12 +75,16 @@ commit_parsers = [
 protect_breaking_commits = false
 # filter out the commits that are not matched by commit parsers
 filter_commits = false
-# regex for matching git tags
-tag_pattern = "v[0-9].*"
+# regex for matching git tags, anchored so that `crate-v*` is not taken for a release
+tag_pattern = "^v[0-9].*"
 # sort the tags topologically
 topo_order = false
 # sort the commits inside sections by oldest/newest order
 sort_commits = "oldest"
+
+[bump]
+# Before 1.0.0 a breaking change bumps the minor. Releasing 1.0.0 is the owner's call.
+breaking_always_bump_major = false
 
 [remote.github]
 # Enables `commit.github.*` in the template: pr_number, pr_title, pr_labels,
