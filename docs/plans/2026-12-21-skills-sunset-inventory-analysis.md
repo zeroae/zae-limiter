@@ -506,7 +506,7 @@ spec is new: nothing local records user stories or the decisions a feature puts 
 |---|---|---|---|
 | Example | [zae-limiter#833](https://github.com/zeroae/zae-limiter/pull/833) | [zae-tunnel#448](https://github.com/zeroae/zae-tunnel/pull/448) | [ci-runner#67](https://github.com/zeroae/ci-runner/pull/67) |
 | Title | `✨ feat(limiter): raise dripping buckets with a marker and one transaction` | `docs(cognito): The own pool's token lifetime and renewal after a person loses access are measured` | `feat(artifacts): A job saves and fetches its run's artifacts through the stack's own artifact store` |
-| Sections | Summary, Deviations from the issue text, Follow-up commits, Acceptance criteria, Test plan | `Closes #427`, Summary, Ticket, Evidence, Tracking | `Closes #64 #65 #66`, Evidence, Ticket, Council review, Also built |
+| Sections | Summary, Deviations from the issue text, Follow-up commits, Acceptance criteria, Test plan | `Closes #NNN`, Summary, Ticket, Evidence, Tracking | `Closes #NNN #NNN #NNN`, Evidence, Ticket, Council review, Also built |
 | Size | 2,282 words; 32 commits, history kept | 383 words | 1,154 words |
 | Opens as | Draft | Ready for review | Draft while tickets land, ready after the review |
 
