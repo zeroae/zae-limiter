@@ -44,7 +44,7 @@ AWS_PROFILE=zeroae-code/AWSPowerUserAccess uv run pytest -m aws --run-aws -v
 
 ## Project Scopes
 
-The `area` of a title is one of these scopes. Those in the table have an `area:` label. A new label goes in `docs/agents/labels.json` too, where zae's labels script reads it:
+The `area` of a title is one of these scopes. Those in the table have an `area:` label. A new label goes in `docs/agents/labels.json` too, where zae's labels script reads it, and in the bug, feature and task forms (`.github/ISSUE_TEMPLATE/`):
 
 | Scope | Area Label | Description |
 |-------|------------|-------------|
