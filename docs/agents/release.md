@@ -4,10 +4,11 @@ How zae-limiter releases, for the `release` skill. One release goes through one 
 
 ## Conventions
 
-- **Previous tag**: `git describe --tags --abbrev=0 --match 'v*' <candidate>`. When `git ls-remote --tags origin <tag>` prints nothing for it, the tag is only local and was never published: delete it (`git tag -d <tag>`) and run this again. Do this before the version and the notes, which read local tags too.
+- **Tags**: `git fetch origin --prune '+refs/tags/v*:refs/tags/v*'` makes the local `v*` tags the same as the remote's. Run it at the start of every run, and again right before you publish. A failed push leaves a tag that is only local and was never published; the version, the previous tag and the notes would all take it for a release. After the fetch, `git tag -l v<version>` prints the tag only when it is on the remote.
 - **Version**: the tag is the version (`hatch-vcs`), so no file is edited. Tags are `v<major>.<minor>.<patch>`. `GITHUB_TOKEN=$(gh auth token) git-cliff --bumped-version` works out the next one from what merged since the last tag.
+- **Previous tag**: `git describe --tags --abbrev=0 --match 'v*' <candidate>`.
 - **Release notes**: `GITHUB_TOKEN=$(gh auth token) git-cliff <previous tag>..<candidate> --tag v<version> --strip header`. `cliff.toml` reads pull request data from GitHub, so `git-cliff` needs the token (without it: a 403), and the range ends in the full SHA (with `origin/main`: a 404). Use `uvx git-cliff` where `git-cliff` is not installed. The `Release` workflow builds the same notes from the tag, so they go in no file.
-- **Publish**: `git tag -a v<version> <candidate> -m "v<version>: <theme>"`, then `git push origin v<version>`. `<theme>` is the release issue's title after the version. The tag starts the `Release` workflow, which refuses a tag that is not annotated, builds the package, uploads it to PyPI and opens the GitHub release with the notes, and the `Docs` workflow, which publishes the version's docs.
+- **Publish**: run the fetch from **Tags**, then `git tag -a v<version> <candidate> -m "v<version>: <theme>"`, then `git push origin v<version>`. `<theme>` is the release issue's title after the version. The tag starts the `Release` workflow, which refuses a tag that is not annotated, builds the package, uploads it to PyPI and opens the GitHub release with the notes, and the `Docs` workflow, which publishes the version's docs.
 - **Watch**: `gh run list --branch v<version>` lists both workflows' runs.
 - **Follow-ups**: a bot opens the version's pull request on `conda-forge/zae-limiter-feedstock`. One ticket follows it until it merges. It goes in no milestone, because this release's is about to close.
 
