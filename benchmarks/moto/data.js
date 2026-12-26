@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798144119565,
+  "lastUpdate": 1798327981242,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -75779,6 +75779,240 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.005707224324253426",
             "extra": "mean: 322.07853560000785 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "patrick@zero-ae.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "01a122ff79bf1a73387bc951e5d79462819daf1a",
+          "message": "chore(claude): Issues, labels and pull requests follow zae's conventions (#946)\n\nCloses #943\nCloses #944\nCloses #945\n\nRefs #901\n\n## Summary\n\nA person or agent working in this repo was told two ways to file an\nissue, title a pull request and start a worktree, and the two disagreed.\nThe repo now turns on the zae plugin from its own settings and follows\nzae's conventions, and `CLAUDE.md` lists the few places where it\ndiffers.\n\n```diff\n .claude/\n-├── skills/issue/        # zae files issues\n-├── skills/worktree/     # scripts/new-worktree.sh is what remains\n ├── skills/pr/           # only `/pr release` is left, until #902\n └── settings.json        # zae on, foresight off\n docs/agents/\n+└── labels.json          # area/cli becomes area:cli, and seven more\n```\n\n- [x] #943 zae is on for anyone who opens this repo, and CLAUDE.md says\nwhere the repo differs\n- [x] #944 Issues, labels and milestones follow zae's conventions,\nwithout the local issue skill\n- [x] #945 Titles, pull requests and worktrees follow zae's conventions,\nwithout the local skills\n\n## Evidence\n\n- **Before:** a new session in a clean clone listed 27 `zae:` skills and\n27 `foresight:` ones.\n  **After:** 27 `zae:` and no `foresight:`.\n\nThe unit, integration and e2e suites did not run, here or in CI: no\nprogram code changed. The full outputs (retired names, labels,\nchangelog, new sessions) and the review reports are in the comments.\n\n## Tracking\n\n- Milestone: Skills move to zae\n- Spec: #901 zae is on for this repo, and issues, labels and pull\nrequests follow its conventions\n- Ticket: #943, #944, #945\n\n## Also built\n\n- `CLAUDE.md` says how to install zae in a new clone, which the project\nsettings alone do not do (story 1, now in #943).\n\n## Also fixed\n\n- The changelog config took the tag `crate-v0.19.0-alpha.1` for a\nrelease, missed a break marked only by `!`, and proposed v1.0.0 as the\nnext version instead of v0.19.0. It is fixed here because the release\ndoc this branch adds promises what those lines broke.\n\n## New issues\n\n- #948: this repo and zae disagree on whether a small old bug gets its\nown pull request. It needs the owner's decision.\n\n## Council review\n\nRounds: 4. The owner turned GPT off after round 1.\n\n| Delegate | Round scores |\n|---|---|\n| Claude Opus 5.6 | 8, 9, 9, 9.5 |\n| Gemini 4 Neon | 9, 9.5, 8, 9 |\n| GPT-6.3 Astra | 8, no score, no score, no score |\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-26T18:26:07-05:00",
+          "tree_id": "ab2e74c1befff392dfd2750dc86f39c0689a3a15",
+          "url": "https://github.com/zeroae/zae-limiter/commit/01a122ff79bf1a73387bc951e5d79462819daf1a"
+        },
+        "date": 1798327979851,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_single_limit_latency",
+            "value": 122.81060275163998,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004127256450195358",
+            "extra": "mean: 8.142619428570848 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_two_limits_latency",
+            "value": 103.70476277258243,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010927256882499396",
+            "extra": "mean: 9.642758666667342 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_cascade_latency",
+            "value": 64.31495103554563,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005993663665128981",
+            "extra": "mean: 15.5484842000007 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_available_check_latency",
+            "value": 194.98749226588507,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001065238227526797",
+            "extra": "mean: 5.128534083798561 msec\nrounds: 179"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyBenchmarks::test_acquire_with_stored_limits_latency",
+            "value": 126.55543431124556,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00022389452547592277",
+            "extra": "mean: 7.901675699999089 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_baseline_no_cascade",
+            "value": 128.14553550579694,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00017641928502448004",
+            "extra": "mean: 7.803627305882715 msec\nrounds: 85"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_with_cascade",
+            "value": 66.13404940320959,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000208179401001624",
+            "extra": "mean: 15.120804018866995 msec\nrounds: 53"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_one_limit",
+            "value": 125.33154894631168,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003964719998533768",
+            "extra": "mean: 7.978836999998861 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_two_limits",
+            "value": 104.83992024031473,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00032317541221089366",
+            "extra": "mean: 9.538351399999101 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_latency.py::TestLatencyComparison::test_five_limits",
+            "value": 71.34536235166775,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003773714881951234",
+            "extra": "mean: 14.016328000002432 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_single_limit",
+            "value": 125.91978330569454,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003341422179356709",
+            "extra": "mean: 7.941563857144729 msec\nrounds: 7"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestAcquireReleaseBenchmarks::test_acquire_release_multiple_limits",
+            "value": 107.467524802014,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008222896700843764",
+            "extra": "mean: 9.30513661538485 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_available_check",
+            "value": 195.084974964299,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010330549434447272",
+            "extra": "mean: 5.1259713885346745 msec\nrounds: 157"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestTransactionOverheadBenchmarks::test_transactional_acquire",
+            "value": 127.29014326437185,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001455803305707817",
+            "extra": "mean: 7.856067833336292 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_without_cascade",
+            "value": 126.93810688315628,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001839411414745361",
+            "extra": "mean: 7.877854999999944 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_acquire_with_cascade",
+            "value": 61.54001108436627,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002671898586398826",
+            "extra": "mean: 16.249590833337397 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestCascadeOverheadBenchmarks::test_cascade_with_stored_limits",
+            "value": 55.13275664570034,
+            "unit": "iter/sec",
+            "range": "stddev: 0.018802677272554733",
+            "extra": "mean: 18.13803736363666 msec\nrounds: 44"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_with_cached_config",
+            "value": 131.76440299165185,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001437723708052579",
+            "extra": "mean: 7.589303159999568 msec\nrounds: 75"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cold_config",
+            "value": 14.943348123495827,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003090140155959464",
+            "extra": "mean: 66.91940733333203 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConfigLookupBenchmarks::test_acquire_cascade_with_cached_config",
+            "value": 46.23456245297522,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004168796250593847",
+            "extra": "mean: 21.628841000000627 msec\nrounds: 41"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_sequential_acquisitions",
+            "value": 12.572740217163753,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000701568722828651",
+            "extra": "mean: 79.53715599999782 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestConcurrentThroughputBenchmarks::test_same_entity_sequential",
+            "value": 12.836553486619977,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008651981446156548",
+            "extra": "mean: 77.90253053846094 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_disabled",
+            "value": 60.787096552807824,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002668441392350509",
+            "extra": "mean: 16.450859750000824 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_cache_enabled",
+            "value": 46.141997425646345,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000658123731459155",
+            "extra": "mean: 21.672230414632775 msec\nrounds: 41"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_sequential",
+            "value": 24.440258724266606,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0022368145701044803",
+            "extra": "mean: 40.916097136365636 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_config_resolution_batched",
+            "value": 21.586520870107986,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0027732383968449366",
+            "extra": "mean: 46.32520478947368 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_cold",
+            "value": 64.83734944322525,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001745976415231181",
+            "extra": "mean: 15.423209131576991 msec\nrounds: 38"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_cascade_speculative_cache_warm",
+            "value": 46.21247317628459,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0007130639181053128",
+            "extra": "mean: 21.639179452381743 msec\nrounds: 42"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_disabled",
+            "value": 9.967393345767373,
+            "unit": "iter/sec",
+            "range": "stddev: 0.09990838041521262",
+            "extra": "mean: 100.32713321428689 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_operations.py::TestOptimizationComparison::test_stored_limits_cache_enabled",
+            "value": 2.596660469142672,
+            "unit": "iter/sec",
+            "range": "stddev: 0.1781522356542032",
+            "extra": "mean: 385.1100334000023 msec\nrounds: 5"
           }
         ]
       }
