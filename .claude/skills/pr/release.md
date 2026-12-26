@@ -112,8 +112,8 @@ Once `/release-prep` reports it ready and the owner says to merge, mark it ready
 gh pr ready <number>
 ```
 
-That starts a new round of checks. Wait for it to end (`.claude/rules/ci-signals.md` says how to read
-it), then merge. Other pull requests are squash-merged. This one is not:
+That starts a new round of checks. Wait for it to pass (`.claude/rules/ci-signals.md` says how to
+read it), then merge. Other pull requests are squash-merged. This one is not:
 
 ```bash
 gh pr merge <number> --merge
