@@ -44,10 +44,10 @@ gh api repos/zeroae/zae-limiter/milestones --jq '.[] | select(.title == "VERSION
 
 **Step 2:** List all issues:
 ```bash
-gh issue list --milestone "VERSION" --state all --json number,title,state,labels --jq '.[] | "\(.state)\t#\(.number)\t\(.title)"'
+gh issue list --milestone "VERSION" --state all --limit 500 --json number,title,state,labels,issueType --jq '.[] | "\(.state)\t#\(.number)\t\(.issueType.name)\t\(.title)"'
 ```
 
-**Step 3:** If any issue title starts with "🎯", get its body:
+**Step 3:** If any issue's type is `Epic`, get its body:
 ```bash
 gh issue view <number> --json title,body
 ```

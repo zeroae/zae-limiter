@@ -5,12 +5,12 @@ Create release preparation PRs for version milestones.
 ## Triggers
 
 - `/pr release <version>` - Create release PR for specified version
-- Branch name `release/X.X.X` or `release/vX.X.X` - Auto-detected as release PR
+- `/pr release` on a branch named `release/X.X.X` or `release/vX.X.X` - Take the version from the branch
 - "release prep", "prepare release"
 
 ## Branch Detection
 
-When `/pr` is invoked without arguments, check if current branch is a release branch:
+Without a version, take it from the current branch. On any other branch, ask for the version:
 
 ```bash
 branch=$(git rev-parse --abbrev-ref HEAD)
@@ -90,7 +90,8 @@ Use template from [release-template.md](release-template.md).
 ```bash
 gh pr create \
   --draft \
-  --title "🔖 chore: release prep v<version>" \
+  --assignee @me \
+  --title "chore(adr): Release prep v<version>" \
   --body "<generated-body>" \
   --milestone "v<version>"
 ```
@@ -102,6 +103,25 @@ After creating the PR, suggest running the `release-prep` skill for full verific
 ```
 Run `/release-prep <version>` for complete milestone verification.
 ```
+
+### 8. Merge It with a Merge Commit
+
+Once `/release-prep` reports it ready and the owner says to merge, mark it ready:
+
+```bash
+gh pr ready <number>
+```
+
+That starts a new round of checks. Wait for it to pass (`.claude/rules/ci-signals.md` says how to
+read it), then merge. Other pull requests are squash-merged. This one is not:
+
+```bash
+gh pr merge <number> --merge
+```
+
+The release tag goes on this PR's head, the commit the AWS e2e run covered. A squash puts a new
+commit on `main` and leaves the head outside `main`'s history. Builds of `main` would then be
+numbered below the release, and the next release's notes would repeat this PR.
 
 ## Output
 

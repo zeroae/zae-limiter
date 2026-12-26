@@ -27,7 +27,7 @@ pytest
 For comprehensive development instructions including:
 
 - Build commands and linting
-- Commit message conventions
+- Pull request titles
 - Code review guidelines
 - Release process
 

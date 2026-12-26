@@ -41,7 +41,6 @@
       "Bash(uv run zae-limiter:*)",
       "Bash(zae-limiter local status:*)",
       "Bash(zae-limiter local up:*)",
-      "Skill(issue)",
       "Skill(milestone)"
     ],
     "ask": [
@@ -84,7 +83,17 @@
       }
     ]
   },
+  "extraKnownMarketplaces": {
+    "zeroae": {
+      "source": {
+        "source": "github",
+        "repo": "zeroae/skills"
+      }
+    }
+  },
   "enabledPlugins": {
-    "dynamodb@zeroae": true
+    "dynamodb@zeroae": true,
+    "foresight@foresight-vendored": false,
+    "zae@zeroae": true
   }
 }

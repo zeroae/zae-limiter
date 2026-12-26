@@ -5,7 +5,7 @@ Full template for release preparation pull requests.
 ## PR Title
 
 ```
-🔧 chore: release prep v<version>
+chore(adr): Release prep v<version>
 ```
 
 ## PR Body
@@ -108,6 +108,9 @@ new_way()
 ---
 
 ## Next Steps
+
+Merge this PR with a **merge commit** (`gh pr merge <number> --merge`), not a squash: the tag goes
+on this PR's head, and a squash leaves that commit outside `main`.
 
 After this PR is merged:
 

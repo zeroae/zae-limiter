@@ -10,7 +10,19 @@ zae-limiter is a rate limiting library backed by DynamoDB using the token bucket
 - Hierarchical limits exist (API key → project, tenant → user)
 - Cost matters (~$0.75/1M requests)
 
-**Project scopes:** `limiter`, `bucket`, `cli`, `infra`, `ci`, `aggregator`, `provisioner`, `models`, `schema`, `repository`, `lease`, `exceptions`, `cache`, `test`, `benchmark`, `local`, `loadtest`. See `release-planning.md` for area labels.
+## Agent skills
+
+Plan, build and review with the skills of the `zae` plugin, which `.claude/settings.json` turns on. Follow [zae's conventions](https://github.com/zeroae/skills/blob/main/plugins/zae/references/conventions.md), except where this repo differs:
+
+- **Titles**: `type` may also be `ci`, `style` or `revert`.
+- **Areas**: `area` is one of the scopes `.claude/rules/release-planning.md` lists under "Project Scopes".
+- **Branches**: bring a branch that is behind `main` up to date by merging `origin/main` into it, not by rebasing.
+- **Milestones**: version milestones (`v1.0.0`) stay beside effort milestones.
+- **Worktrees**: a worktree needs its own environment. See [Worktrees need their own venv](#worktrees-need-their-own-venv).
+
+The coding rules are the files in `.claude/rules/` and this file.
+
+A session that lists no `zae:` skills runs where the plugin is enabled but not installed. Ask the person to run `claude plugin install zae@zeroae --scope project` once in their clone, which covers its worktrees too, and to start a new session.
 
 ## Build & Development
 
@@ -1531,9 +1543,9 @@ uv run mkdocs serve --livereload --dirty
 
 Use **Mermaid** for all diagrams (MkDocs Material has built-in support).
 
-### Planning Artifacts
+### Planning Notes
 
-Store superpowers artifacts (brainstorming design specs and writing-plans implementation plans) under `docs/plans/`, named `<YYYY-MM-DD>-<topic>-design.md` / `<YYYY-MM-DD>-<topic>-plan.md`. This overrides the skill default of `docs/superpowers/specs/`.
+Save planning notes under `docs/plans/`, named `<YYYY-MM-DD>-<topic>-design.md` for a design, `<YYYY-MM-DD>-<topic>-plan.md` for an implementation plan and `<YYYY-MM-DD>-<topic>-analysis.md` for research.
 
 ### Docs Structure
 

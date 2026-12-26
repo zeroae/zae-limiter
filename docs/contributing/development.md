@@ -70,19 +70,18 @@ formatter you run locally and the one the commit hook runs agree byte for byte. 
 `ruff format .` over the whole tree is therefore safe: on a clean tree it reformats nothing.
 The `check-ruff-pin` hook fails the commit if those declarations ever drift apart.
 
-## Commit Messages
+## Pull Request Titles
 
-Follow the ZeroAE [commit conventions](https://github.com/zeroae/.claude/blob/main/commits.md):
+Pull requests are squash-merged, so a pull request's title becomes the commit subject on `main`
+and its line in the release notes. Title it like this:
 
-```bash
-# Examples
-feat(limiter): add hierarchical rate limiting support
-fix(bucket): prevent integer overflow in refill calculation
-docs(readme): add CloudFormation deployment guide
-refactor(schema): simplify DynamoDB key structure
+```text
+fix(bucket): A refill never overflows its capacity
 ```
 
-**Project scopes:** `limiter`, `bucket`, `cli`, `infra`, `ci`, `aggregator`, `models`, `schema`, `repository`, `lease`, `exceptions`, `test`, `benchmark`
+The format is in [zae's conventions](https://github.com/zeroae/skills/blob/main/plugins/zae/references/conventions.md).
+The type may also be `ci`, `style` or `revert`, and the area in brackets is one of the
+[project scopes](https://github.com/zeroae/zae-limiter/blob/main/.claude/rules/release-planning.md#project-scopes).
 
 ## Documentation
 

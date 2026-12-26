@@ -39,21 +39,22 @@ filter_unconventional = true
 split_commits = false
 # regex for preprocessing the commit messages
 commit_preprocessors = [
-  # Strip emoji prefix and normalize to conventional commit format
+  # Strip emoji prefix and normalize to conventional commit format, keeping the `!` of a breaking change
   # Uses [^a-zA-Z]* instead of [^\w\s]+ because Rust regex doesn't reliably match Unicode emojis with \w
-  { pattern = '^[^a-zA-Z]*(feat|fix|docs|refactor|test|perf|chore|revert|style|ci)(\([^)]*\))?!?:\s*', replace = "${1}${2}: " },
+  { pattern = '^[^a-zA-Z]*(feat|fix|docs|refactor|test|perf|chore|revert|style|ci)(\([^)]*\))?(!?):\s*', replace = "${1}${2}${3}: " },
   # Convert GitHub auto-generated revert format: Revert "type(scope): msg" -> revert: msg
   { pattern = '^Revert "([^"]+)"', replace = "revert: ${1}" },
 ]
 # regex for parsing and grouping commits
 commit_parsers = [
-  # Skip PR merge commits. Squash is disabled repo-wide, so every PR contributes
-  # both its branch commits and a merge commit — and GitHub writes the PR title
-  # as the merge subject, so `feat(x): thing (#N)` parses as a valid conventional
-  # commit and duplicates the entry beside the commit it merges (#459). Keyed on
-  # the trailing `(#N)`, since the subject carries no "Merge" marker. Must stay
-  # first: git-cliff uses the first matching parser.
-  { message = "(?m)^.*\\(#[0-9]+\\)$", skip = true },
+  # Skip merge commits, by what they are and not by their subject. A pull request
+  # merged with a merge commit contributes its branch commits and the merge, and
+  # GitHub writes the PR title as the merge subject, so `feat(x): thing (#N)`
+  # parses as a valid conventional commit and duplicates the entry beside the
+  # commit it merges (#459). A squash commit carries the same `(#N)` subject and
+  # is its pull request's only entry, so a rule keyed on the trailing `(#N)`
+  # dropped every one. Must stay first: git-cliff uses the first matching parser.
+  { field = "merge_commit", pattern = "true", skip = true },
   { message = "^feat", group = "<!-- 0 -->Features" },
   { message = "^fix", group = "<!-- 1 -->Bug Fixes" },
   { message = "^docs", group = "<!-- 2 -->Documentation" },
@@ -74,12 +75,16 @@ commit_parsers = [
 protect_breaking_commits = false
 # filter out the commits that are not matched by commit parsers
 filter_commits = false
-# regex for matching git tags
-tag_pattern = "v[0-9].*"
+# regex for matching git tags, anchored so that `crate-v*` is not taken for a release
+tag_pattern = "^v[0-9].*"
 # sort the tags topologically
 topo_order = false
 # sort the commits inside sections by oldest/newest order
 sort_commits = "oldest"
+
+[bump]
+# Before 1.0.0 a breaking change bumps the minor. Releasing 1.0.0 is the owner's call.
+breaking_always_bump_major = false
 
 [remote.github]
 # Enables `commit.github.*` in the template: pr_number, pr_title, pr_labels,
@@ -90,7 +95,7 @@ sort_commits = "oldest"
 # issues. Verified against 2.13.1 — `release.github` exposes only `contributors`,
 # and there is no issues collection at any level. git-cliff is a commit-log tool;
 # an issue with no commit of its own is invisible to it. The consequence is in
-# `.claude/rules/commits.md`: a fix to pre-existing behaviour must be its own
-# `fix(scope):` commit, because that is the only thing the changelog keys on.
+# `.claude/rules/commits.md`: a fix to pre-existing behaviour gets its
+# own pull request, because its title is the only thing the changelog keys on.
 owner = "zeroae"
 repo = "zae-limiter"
