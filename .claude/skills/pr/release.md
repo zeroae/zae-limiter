@@ -90,6 +90,7 @@ Use template from [release-template.md](release-template.md).
 ```bash
 gh pr create \
   --draft \
+  --assignee @me \
   --title "chore(adr): Release prep v<version>" \
   --body "<generated-body>" \
   --milestone "v<version>"
@@ -105,7 +106,14 @@ Run `/release-prep <version>` for complete milestone verification.
 
 ### 8. Merge It with a Merge Commit
 
-Other pull requests are squash-merged. This one is not:
+Once `/release-prep` reports it ready and the owner says to merge, mark it ready:
+
+```bash
+gh pr ready <number>
+```
+
+That starts a new round of checks. Wait for it to end (`.claude/rules/ci-signals.md` says how to read
+it), then merge. Other pull requests are squash-merged. This one is not:
 
 ```bash
 gh pr merge <number> --merge
