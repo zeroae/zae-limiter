@@ -1618,10 +1618,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#commit-messages" class="md-nav__link">
+  <a href="#pull-request-titles" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Commit Messages
+        Pull Request Titles
       
     </span>
   </a>
@@ -3882,10 +3882,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#commit-messages" class="md-nav__link">
+  <a href="#pull-request-titles" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Commit Messages
+        Pull Request Titles
       
     </span>
   </a>
@@ -3996,15 +3996,14 @@ extra, and the hatch default env), <code>.pre-commit-config.yaml</code> and the 
 formatter you run locally and the one the commit hook runs agree byte for byte. Running
 <code>ruff format .</code> over the whole tree is therefore safe: on a clean tree it reformats nothing.
 The <code>check-ruff-pin</code> hook fails the commit if those declarations ever drift apart.</p>
-<h2 id="commit-messages">Commit Messages<a class="headerlink" href="#commit-messages" title="Permanent link">&para;</a></h2>
-<p>Follow the ZeroAE <a href="https://github.com/zeroae/.claude/blob/main/commits.md">commit conventions</a>:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Examples</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>feat<span class="o">(</span>limiter<span class="o">)</span>:<span class="w"> </span>add<span class="w"> </span>hierarchical<span class="w"> </span>rate<span class="w"> </span>limiting<span class="w"> </span>support
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>fix<span class="o">(</span>bucket<span class="o">)</span>:<span class="w"> </span>prevent<span class="w"> </span>integer<span class="w"> </span>overflow<span class="w"> </span><span class="k">in</span><span class="w"> </span>refill<span class="w"> </span>calculation
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>docs<span class="o">(</span>readme<span class="o">)</span>:<span class="w"> </span>add<span class="w"> </span>CloudFormation<span class="w"> </span>deployment<span class="w"> </span>guide
-</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>refactor<span class="o">(</span>schema<span class="o">)</span>:<span class="w"> </span>simplify<span class="w"> </span>DynamoDB<span class="w"> </span>key<span class="w"> </span>structure
+<h2 id="pull-request-titles">Pull Request Titles<a class="headerlink" href="#pull-request-titles" title="Permanent link">&para;</a></h2>
+<p>Pull requests are squash-merged, so a pull request's title becomes the commit subject on <code>main</code>
+and its line in the release notes. Title it like this:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>fix(bucket): A refill never overflows its capacity
 </span></code></pre></div>
-<p><strong>Project scopes:</strong> <code>limiter</code>, <code>bucket</code>, <code>cli</code>, <code>infra</code>, <code>ci</code>, <code>aggregator</code>, <code>models</code>, <code>schema</code>, <code>repository</code>, <code>lease</code>, <code>exceptions</code>, <code>test</code>, <code>benchmark</code></p>
+<p>The format is in <a href="https://github.com/zeroae/skills/blob/main/plugins/zae/references/conventions.md">zae's conventions</a>.
+The type may also be <code>ci</code>, <code>style</code> or <code>revert</code>, and the area in brackets is one of the
+<a href="https://github.com/zeroae/zae-limiter/blob/main/.claude/rules/release-planning.md#project-scopes">project scopes</a>.</p>
 <h2 id="documentation">Documentation<a class="headerlink" href="#documentation" title="Permanent link">&para;</a></h2>
 <p>To preview documentation locally:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>uv<span class="w"> </span>run<span class="w"> </span>mkdocs<span class="w"> </span>serve<span class="w"> </span>--livereload<span class="w"> </span>--dirty
