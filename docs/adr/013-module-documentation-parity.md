@@ -5,7 +5,8 @@ Status: Accepted
 Code and docs drift apart. A new option is missing from the reference, or a page describes an API
 that was never built, and users find out when an example fails. So whoever changes the code updates
 the docs that describe it, and whoever changes the docs checks them against the code. The rule covers
-the whole project, and `.claude/rules/docs-parity.md` says which changes need it.
+the whole project. `.claude/rules/docs-parity.md` says which changes need it, and
+`.claude/agents/docs-updater.md` says which pages go with each kind of change.
 
 ## Considered Options
 

@@ -9,11 +9,15 @@ a bucket that is deleted while the entity still owes tokens comes back full.
 
 Every other bucket gets a TTL of seven times the time that its slowest limit needs to recover. For a
 limit that drips, that is its time to fill from empty, at the slowest point of its schedule. For a
-quota, which does not drip, it is the longest wait for the next reset. A limit that neither drips nor
-resets cannot be created ([ADR-137](137-reset-replaces-drip.md)), so every limit has a time to
-recover. Any estimate in it rounds up, because a bucket deleted too late costs a little storage and
-one deleted too early comes back full. Seven is a balance between the two. `bucket_ttl_multiplier`
-changes it, and 0 turns the TTL off.
+calendar quota, it is the period over which the resets repeat, such as a day or a month. For a
+session quota, it is the length of the window. A limit that neither drips nor resets cannot be
+created ([ADR-137](137-reset-replaces-drip.md)), so every limit has a time to recover.
+
+A month counts as 31 days and a year as 366, because a bucket deleted too late costs a little storage
+and one deleted too early comes back full. Seven is a balance between the two. It also leaves room
+for a quota that can wait longer than one period, such as one that resets on the 31st.
+`bucket_ttl_multiplier` changes the seven for the buckets that the repository writes, and 0 turns
+their TTL off. The provisioner always uses seven.
 
 ## Considered Options
 
@@ -32,4 +36,6 @@ changes it, and 0 turns the TTL off.
 
 - A bucket on an entity's own limits stays in the table when the entity never comes back. Deleting
   the entity removes it.
-- Each shard of a bucket has its own TTL, so DynamoDB can delete one shard and keep the others.
+- Each shard of a bucket has its own TTL, so DynamoDB can delete one shard and keep the others. When
+  that shard is created again, a limit that drips starts empty on it, not full
+  ([ADR-156](156-dripping-shard-raises.md)).

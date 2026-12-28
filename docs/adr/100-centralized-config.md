@@ -19,7 +19,8 @@ Each part of the design has its own ADR, so that one part can change without the
 - [ADR-153](153-admission-contract-for-dripping-limits.md): how a changed default reaches the
   buckets in use
 - [ADR-136](136-entity-config-bucket-ttl.md): which buckets expire
-- [ADR-101](101-flat-schema-config.md): how a config item is laid out
+- [ADR-101](101-flat-schema-config.md): why the one item that holds a level's limits is flat, with no
+  nested map
 - [ADR-125](125-resource-disable.md), [ADR-146](146-per-resource-cascade-policy.md) and
   [ADR-151](151-non-enforcing-limits.md): the disable, cascade, bypass and soft settings that are
   stored beside the limits
