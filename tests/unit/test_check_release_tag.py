@@ -264,8 +264,8 @@ class TestStartedByHand:
     def test_a_trigger_the_check_does_not_know(self, release, capsys, title):
         """A push and a label take no arguments. A trigger added later might.
 
-        Only a run started by hand gets its title from ``run-name``. Any other is titled after
-        a commit or a pull request, which can say anything.
+        Only a run started by hand gets its title from ``run-name``. GitHub titles any other,
+        often after a commit or a pull request, which can say anything.
         """
         release.tag(release.main)
         release.lists([run(release.main, event="schedule", display_title=title)])
