@@ -1367,9 +1367,9 @@ def calculate_bucket_ttl_seconds(
     ADR-136 confines the exposure — a bucket resolving its limits from *entity*
     configuration carries no TTL at all — so only resource- and system-level
     quotas reach here, but "no TTL for a quota" is not an available answer for
-    exactly those levels: ADR-136 makes TTL the **propagation mechanism** for
-    resource and system limits, which do not fan out on change and pick up new
-    parameters only by expiring and being recreated. A quota with no TTL would
+    exactly those levels: a change to resource or system limits fans out to the
+    buckets in use (ADR-153), and the TTL is what replaces a bucket that the
+    fan-out missed (ADR-136). A quota with no TTL would
     enforce its original allowance forever.
 
     The reset **period** rather than the wait to the next edge, because this

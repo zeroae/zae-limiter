@@ -3,7 +3,7 @@
 This module provides in-memory caching for config data (system defaults,
 resource defaults, entity limits) to reduce DynamoDB reads during acquire().
 
-See ADR-103 for design rationale.
+See ADR-122 for design rationale.
 """
 
 import asyncio

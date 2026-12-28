@@ -1,44 +1,25 @@
-# ADR-118: Four-Level Configuration Hierarchy
+# ADR-118: Limits resolve at four levels, one of them an entity-wide default
 
-**Status:** Accepted
-**Date:** 2026-02-02
-**Issue:** [#297](https://github.com/zeroae/zae-limiter/issues/297)
-**Supersedes:** ADR-102
+Status: Accepted
 
-## Context
+An operator often gives one entity, such as a premium customer, higher limits on every resource.
+Without a level for that, the operator would have to repeat the same limits for each resource. So an
+entity can have limits under the name `_default_`, which apply to every resource it has no limits of
+its own for. `acquire(entity_id, resource)` looks for limits in this order:
 
-ADR-102 established a three-level configuration hierarchy (Entity > Resource > System). However, this design lacks a way to set entity-wide defaults that apply to all resources for that entity without duplicating configuration for each resource.
+1. the entity, for that resource
+2. the entity, for every resource (`_default_`)
+3. the resource
+4. the system
 
-Operators need to set per-entity defaults (e.g., premium tier limits) that apply across all resources, while still allowing resource-specific entity overrides for edge cases.
+The first level that has any limits supplies all of them. The levels are not merged, so an entity
+whose own config has only `rpm` has no `tpm` limit, even when the resource has one.
 
-## Decision
+## Considered Options
 
-Extend the hierarchy to **four levels**: Entity (resource-specific) > Entity (`_default_`) > Resource > System > Constructor defaults.
-
-When resolving limits for `acquire(entity_id, resource)`:
-1. Check entity config for the specific resource
-2. Check entity config for `_default_` (fallback for all resources)
-3. Check resource-level defaults
-4. Check system-level defaults
-5. Use constructor override parameter
-
-~~Entity `_default_` config is treated as a default for TTL purposes (TTL applied), distinguishing it from resource-specific entity config (no TTL).~~ **Superseded by [ADR-136](136-entity-config-bucket-ttl.md):** entity configuration at either level is custom, and those buckets persist. The rest of this ADR stands.
-
-## Consequences
-
-**Positive:**
-- Premium users can have elevated limits on all resources with a single config entry
-- Resource-specific entity overrides still take precedence when needed
-- Backward compatible—existing three-level configs work unchanged
-
-**Negative:**
-- One additional cache lookup per resolution when entity+resource config misses
-- Slightly more complex resolution logic
-
-## Alternatives Considered
-
-### Keep three-level hierarchy
-Rejected because: Operators would need to duplicate entity config for every resource, which is error-prone and tedious.
-
-### Treat entity `_default_` as custom config (no TTL)
-~~Rejected because: Entity `_default_` is semantically a default, not a resource-specific customization; TTL should apply.~~ **This rejection was reversed by [ADR-136](136-entity-config-bucket-ttl.md)**, which adopts this alternative.
+- **Three levels, with no entity-wide default.** We did this, and dropped it because an operator had
+  to repeat an entity's limits for every resource.
+- **Only the system and the entity.** Limits that differ by model are common. Without a resource
+  level, every entity would have to repeat them.
+- **A system level keyed by resource.** It would say the same thing as the resource level. The system
+  level is the one default for everything.

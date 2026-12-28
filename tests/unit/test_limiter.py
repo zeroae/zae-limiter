@@ -5609,7 +5609,7 @@ class TestLeaseCommitTTL:
         per-resource one and the entity-wide `_default_` one — so a bucket born
         from `_default_` limits must persist indefinitely, exactly like one born
         from resource-specific entity limits. Only the resource and system levels
-        make a bucket ephemeral. (Inverts the ADR-119 behaviour, issue #489.)
+        make a bucket ephemeral (issue #489).
         """
         # Set entity _default_ config (applies to all resources for this entity)
         await limiter.set_limits("user-1", [Limit.per_minute("rpm", 100)])  # resource="_default_"
