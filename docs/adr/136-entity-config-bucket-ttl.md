@@ -2,10 +2,10 @@
 
 Status: Accepted
 
-Most buckets have a TTL, so that DynamoDB deletes the buckets of entities that never come back. A
-bucket whose limits come from the entity's own config has none, whether that config is for one
-resource or for every resource (`_default_`). An operator chose those limits for that entity, and a
-bucket that is deleted while the entity still owes tokens comes back full.
+DynamoDB deletes a bucket when its TTL runs out, which frees the storage of entities that never come
+back. A bucket whose limits come from the entity's own config has no TTL, whether that config is for
+one resource or for every resource (`_default_`). An operator chose those limits for that entity, and
+a bucket that is deleted while the entity still owes tokens comes back full.
 
 Every other bucket gets a TTL of seven times the time that its slowest limit needs to recover. For a
 limit that drips, that is its time to fill from empty, at the slowest point of its schedule. For a

@@ -2,7 +2,7 @@
 
 Status: Accepted
 
-An operator often gives one entity, such as a premium customer, higher limits on every resource.
+An operator may give one entity, such as a premium customer, higher limits on every resource.
 Without a level for that, the operator would have to repeat the same limits for each resource. So an
 entity can have limits under the name `_default_`, which apply to every resource it has no limits of
 its own for. `acquire(entity_id, resource)` looks for limits in this order:
