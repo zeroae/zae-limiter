@@ -64,6 +64,11 @@
           },
           {
             "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/install_zae.py\"",
+            "timeout": 60
+          },
+          {
+            "type": "command",
             "command": "command -v docker >/dev/null 2>&1 && docker compose -f \"$CLAUDE_PROJECT_DIR/docker-compose.yml\" up -d || true"
           }
         ]
