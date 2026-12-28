@@ -19,9 +19,9 @@ run-name: >-
 #
 # Runs on:
 # - workflow_dispatch, from any branch
-# - every push to main (each merge), and to a release branch, so main's and a
-#   release's AWS coverage come from CI. No paths filter: it would also skip a
-#   docs-only release-prep commit, which the release rules require a run on.
+# - every push to main (each merge) and to release/*, so main's AWS coverage comes
+#   from CI. No paths filter: it would also skip a docs-only commit of main, which
+#   may be the commit a release tags, and the Release workflow requires a run on it.
 # - a same-repository pull request labelled `aws-e2e` (the label is removed when
 #   the run ends; label it again to re-run). Fork PRs get no OIDC token.
 
