@@ -16,7 +16,7 @@ Plan, build and review with the skills of the `zae` plugin, which `.claude/setti
 
 - **Titles**: `type` may also be `ci`, `style` or `revert`.
 - **Areas**: `area` is one of the scopes `.claude/rules/release-planning.md` lists under "Project Scopes".
-- **Branches**: bring a branch that is behind `main` up to date by merging `origin/main` into it, not by rebasing.
+- **Branches**: bring a branch that is behind `main` up to date by merging `origin/main` into it, not by rebasing. The one exception is a pull request stacked on another: once the one below it is squash-merged, rebase its own commits onto `main` (`git rebase --onto origin/main <head of the one below>`).
 - **Milestones**: version milestones (`v1.0.0`) stay beside effort milestones.
 - **Worktrees**: a worktree needs its own environment. See [Worktrees need their own venv](#worktrees-need-their-own-venv).
 
@@ -2383,13 +2383,9 @@ limiter = RateLimiter(
 
 ## Releasing
 
-Releases are fully automated via GitHub Actions (`release.yml`). No manual build or publish steps required.
+A release is an annotated tag `v<major>.<minor>.<patch>` on a commit of `main` that has a green `AWS E2E` run of the whole suite. The `Release` workflow (`release.yml`) refuses a tag that is not annotated, is not on `main` or has no such run, before it builds anything. Then it builds the package, uploads it to PyPI and opens the GitHub release with its notes.
 
-**Process:** Tag the release-prep commit — the release PR's head, whose tree the AWS e2e run covered, not the merge commit — with an **annotated** tag (`git tag -a v0.1.0 <release-prep-commit> -m "v0.1.0: <theme>" && git push origin v0.1.0`), and GitHub Actions builds, generates changelog (git-cliff), creates a GitHub Release, and publishes to PyPI via OIDC. `release.yml`'s first job refuses a lightweight tag before building anything (v0.16.0 shipped lightweight because nothing checked; v0.14.0–v0.15.1 are annotated).
-
-**Version management:** Versions are automatically generated from git tags using `hatch-vcs`. No manual version updates needed. Tag format: `v{major}.{minor}.{patch}`.
-
-**Changelog:** Uses `git-cliff` with `cliff.toml` config. Parses conventional commits since the last tag.
+The `release` skill prepares a release and publishes it. Only a person can start it: when you are asked for a release, tell them to type `/release`. [`docs/agents/release.md`](docs/agents/release.md) says how this repo releases: its versions, notes, gates and checks.
 
 ### Replying to PR Review Comments
 

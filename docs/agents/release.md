@@ -1,6 +1,6 @@
 # Releases: an annotated tag on `main`, published by the `Release` workflow
 
-How zae-limiter releases, for the `release` skill. One release goes through one flow. A release run through the skill has no release branch and no release pull request. `CLAUDE.md` ("Releasing"), `.claude/rules/release-planning.md`, `/pr release` and `/release-prep` describe the older flow: where they say "release PR" or "release commit", read the release issue and the candidate.
+How zae-limiter releases, for the `release` skill.
 
 ## Conventions
 

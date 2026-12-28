@@ -47,7 +47,7 @@ So: **Proposed while the release it describes is in development; Accepted as par
 
 A Proposed ADR is **not used for enforcement** (see the status table). During a development cycle the design record is therefore advisory: `/adr audit` skips it, and no PR can be rejected for contradicting it. That is the price of letting the record follow the code, and it is the cheaper half of the trade—a binding record that is wrong is worse than an advisory one that is right.
 
-The mitigation is that acceptance must be a release checklist item rather than an afterthought. It is stated in `.claude/rules/release-planning.md` and executed as a step in the `/pr release` flow (`.claude/skills/pr/release.md`): a release PR that leaves a Proposed ADR describing shipped work is not ready.
+The mitigation is that acceptance must be a release checklist item rather than an afterthought. It is stated in `.claude/rules/release-planning.md` and checked by the ADRs gate in `docs/agents/release.md`: a release that leaves a Proposed ADR describing shipped work is not ready.
 
 ### Not retroactive
 
