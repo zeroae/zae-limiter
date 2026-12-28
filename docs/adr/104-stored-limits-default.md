@@ -13,6 +13,7 @@ level has any. So limits must be stored before that call.
 
 ## Consequences
 
-- A bucket already in use keeps its own capacity and refill, whatever limits a call passes (#972). A
-  call that passes 10 a minute can still take 50 tokens from a bucket created at 1000 a minute. The
-  passed numbers count when the call creates the bucket, or adds a limit to it.
+- On a bucket already in use, a limit that refills over time keeps its own capacity and refill,
+  whatever limits a call passes (#972). A call that passes 10 a minute can still take 50 tokens from
+  a bucket created at 1000 a minute. The passed numbers count when the call creates the bucket, or
+  adds a limit to it.
