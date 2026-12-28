@@ -19,6 +19,7 @@ Plan, build and review with the skills of the `zae` plugin, which `.claude/setti
 - **Branches**: bring a branch that is behind `main` up to date by merging `origin/main` into it, not by rebasing.
 - **Milestones**: version milestones (`v1.0.0`) stay beside effort milestones.
 - **Worktrees**: a worktree needs its own environment. See [Worktrees need their own venv](#worktrees-need-their-own-venv).
+- **Old bugs**: a fix to a bug that was already on `main` gets its own pull request, including the one-shot fixes `zae:review` makes. See `.claude/rules/commits.md`.
 
 The coding rules are the files in `.claude/rules/` and this file.
 
