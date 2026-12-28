@@ -22,7 +22,7 @@ Plan, build and review with the skills of the `zae` plugin, which `.claude/setti
 
 The coding rules are the files in `.claude/rules/` and this file.
 
-A session that lists no `zae:` skills runs where the plugin is enabled but not installed. Ask the person to run `claude plugin install zae@zeroae --scope project` once in their clone, which covers its worktrees too, and to start a new session.
+The plugin has to be installed once in each clone, which covers the clone's worktrees too. A session start hook (`scripts/install_zae.py`) does it when zae is missing, and tells the person to start a new session. If a session still lists no `zae:` skills, ask the person to run `claude plugin marketplace add zeroae/skills --scope project && claude plugin install zae@zeroae --scope project` in their clone, and to start a new session.
 
 ## Build & Development
 

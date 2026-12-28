@@ -36,6 +36,16 @@ pip install hatch  # Required for sync code generation
     git submodule update --init --recursive
     ```
 
+## Claude Code
+
+This repo plans, builds and reviews with the [zae](https://github.com/zeroae/skills) plugin for
+Claude Code. The first session you start in a clone installs it for that clone and tells you to
+start a new session. To work without it, turn it off in your clone:
+
+```bash
+claude plugin disable zae@zeroae --scope local
+```
+
 ## Running Tests
 
 ```bash
