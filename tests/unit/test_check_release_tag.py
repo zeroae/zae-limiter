@@ -169,6 +169,14 @@ class TestNotOnMain:
         release.git("update-ref", "refs/remotes/origin/main", f"{release.main}^")
         assert gate.main([TAG]) == 0
 
+    def test_a_local_branch_named_origin_main_is_not_main(self, release, capsys):
+        """Git reads a bare ``origin/main`` as that branch before the remote's main."""
+        release.tag(release.side)
+        release.lists([run(release.side)])
+        release.git("branch", "origin/main", release.side)
+        assert gate.main([TAG]) == 1
+        assert "not on main" in capsys.readouterr().out
+
     def test_a_shallow_clone_cannot_tell(self, release, capsys, monkeypatch, tmp_path):
         """Its history is cut off, so an older commit of main only looks unreachable."""
         release.tag(f"{release.main}^")
@@ -250,10 +258,17 @@ class TestStartedByHand:
         assert "does not show whether it had pytest-args" in out
         assert f"gh workflow run aws-e2e.yml --ref {TAG}" in out
 
-    def test_a_trigger_the_check_does_not_know(self, release, capsys):
-        """A push and a label take no arguments. A trigger added later might."""
+    @pytest.mark.parametrize(
+        "title", ["chore: Something", "AWS E2E (whole suite)", "AWS E2E (partial: -x)"]
+    )
+    def test_a_trigger_the_check_does_not_know(self, release, capsys, title):
+        """A push and a label take no arguments. A trigger added later might.
+
+        Only a run started by hand gets its title from ``run-name``. Any other is titled after
+        a commit or a pull request, which can say anything.
+        """
         release.tag(release.main)
-        release.lists([run(release.main, event="schedule")])
+        release.lists([run(release.main, event="schedule", display_title=title)])
         assert gate.main([TAG]) == 1
         assert "42713424972: started by schedule" in capsys.readouterr().out
 
@@ -292,7 +307,15 @@ class TestGitHubCannotBeAsked:
         assert "connection refused" in out
         assert "gh workflow run" not in out
 
-    @pytest.mark.parametrize("answer", ["<html>502</html>", '{"message": "Bad gateway"}', "[{}]"])
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "<html>502</html>",
+            '{"message": "Bad gateway"}',
+            "[{}]",
+            '[{"workflow_runs": [{}]}]',
+        ],
+    )
     def test_an_answer_that_is_not_a_list_of_runs(self, release, capsys, answer):
         release.tag(release.main)
         release.answers(answer)
@@ -363,5 +386,7 @@ class TestTheWorkflowTheCheckReads:
 
     def test_no_run_ends_green_without_the_suite(self, workflow):
         """A label other than ``aws-e2e`` skips the suite. Any job left would end the run green."""
-        others = {name: job for name, job in workflow["jobs"].items() if name != "e2e"}
-        assert all("e2e" in job.get("needs", []) for job in others.values()), others.keys()
+        for name, job in workflow["jobs"].items():
+            needs = job.get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            assert name == "e2e" or "e2e" in needs, f"{name} needs {needs}"

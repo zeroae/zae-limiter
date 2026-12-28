@@ -18,7 +18,7 @@ run-name: >-
 # `zci-*`, so every test resource is named through tests/fixtures/names.py.
 #
 # Runs on:
-# - workflow_dispatch, from any branch
+# - workflow_dispatch, from any branch or tag
 # - every push to main (each merge) and to release/*, so main's AWS coverage comes
 #   from CI. No paths filter: it would also skip a docs-only commit of main, which
 #   may be the commit a release tags, and the Release workflow requires a run on it.

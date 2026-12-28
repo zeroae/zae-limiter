@@ -22,8 +22,9 @@ Known limits:
 
 - GitHub runs the workflow file from the tagged commit. A tag on a commit older than this
   script, such as an old branch, starts the old ``Release`` workflow and skips both checks. A
-  run started by hand on such a commit never counts, because its title says nothing.
-  ``/release`` tags a commit of ``main``, so it is not affected.
+  run started by hand on such a commit never counts, because its title says nothing. A commit
+  off ``main`` that changes these checks runs its own version of them. ``/release`` tags a
+  commit of ``main``, so it is not affected.
 - A labelled pull request's run is listed under the pull request's head, but it tests that head
   merged into its base. The two hold the same files only when the head was up to date. A squash
   merge leaves the head out of ``main``, so the first check refuses a tag on it.
@@ -39,7 +40,7 @@ import sys
 from typing import Any
 
 RUNS = "repos/zeroae/zae-limiter/actions/workflows/aws-e2e.yml/runs"
-MAIN = "+refs/heads/main:refs/remotes/origin/main"
+MAIN_REFSPEC = "+refs/heads/main:refs/remotes/origin/main"
 
 TAKE_NO_ARGUMENTS = {"push", "pull_request"}
 """The triggers of ``AWS E2E`` that always run the whole suite."""
@@ -70,13 +71,13 @@ def run(*command: str) -> str:
 def on_main(tag: str, commit: str) -> str:
     """Pass a commit that ``main`` reaches. Any other is refused."""
     try:
-        run("git", "fetch", "--quiet", "--no-tags", "origin", MAIN)
+        run("git", "fetch", "--quiet", "--no-tags", "origin", MAIN_REFSPEC)
     except CommandError as failed:
         raise RefusedError(
             f"GitHub cannot be asked for main, so it is not known whether {tag} (commit {commit}) "
             f"is on it. Check again once it answers. It said: {failed}"
         ) from failed
-    if not run("git", "rev-list", "--max-count=1", commit, "^origin/main"):
+    if not run("git", "rev-list", "--max-count=1", commit, "^refs/remotes/origin/main"):
         return f"{tag} (commit {commit}) is on main."
     if run("git", "rev-parse", "--is-shallow-repository").strip() == "true":
         raise RefusedError(
@@ -94,7 +95,7 @@ def aws_passed(tag: str, commit: str) -> str:
     going = False
     others = []
     for aws_run in aws_runs(tag, commit):
-        reason = not_whole(aws_run)
+        reason = why_not_whole(aws_run)
         if reason is None and aws_run["status"] != "completed":
             going = True
             reason = f"still going ({aws_run['status']})"
@@ -122,21 +123,25 @@ def aws_runs(tag: str, commit: str) -> list[dict[str, Any]]:
     try:
         pages = json.loads(run("gh", "api", "--paginate", "--slurp", query))
         listed = [aws_run for page in pages for aws_run in page["workflow_runs"]]
+        return [aws_run for aws_run in listed if aws_run["head_sha"] == commit]
     except CommandError as failed:
         raise RefusedError(f"{asked} Check again once it answers. It said: {failed}") from failed
     except (ValueError, KeyError, TypeError) as error:
         raise RefusedError(f"{asked} Its answer is not a list of runs: {error!r}") from error
-    return [aws_run for aws_run in listed if aws_run["head_sha"] == commit]
 
 
-def not_whole(aws_run: dict[str, Any]) -> str | None:
+def why_not_whole(aws_run: dict[str, Any]) -> str | None:
     """Why ``aws_run`` is not known to have run the whole suite, or None when it is."""
     title, event = aws_run["display_title"], aws_run["event"]
-    if event in TAKE_NO_ARGUMENTS or title == WHOLE_SUITE:
+    if event in TAKE_NO_ARGUMENTS:
         return None
-    if title.startswith(PARTIAL):
-        return f"partial, its title is {title!r}"
-    by = "hand" if event == "workflow_dispatch" else event
+    by = event
+    if event == "workflow_dispatch":
+        if title == WHOLE_SUITE:
+            return None
+        if title.startswith(PARTIAL):
+            return f"partial, its title is {title!r}"
+        by = "hand"
     return f"started by {by}, and GitHub does not show whether it had pytest-args"
 
 
