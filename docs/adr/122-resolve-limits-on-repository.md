@@ -7,8 +7,8 @@ has any ([ADR-118](118-four-level-config-hierarchy.md)). Each storage backend ha
 that in one round trip and to cache the result. SQL can use one `UNION ALL` query, and Redis can use
 a Lua script. So `resolve_limits()` is a method of the repository, the class that each backend
 provides, and so are the methods that clear the cache and report on it. `RateLimiter` holds no config
-cache. When a call passes its own `limits`, `RateLimiter` enforces those in place of the stored ones,
-and resolves nothing to choose them.
+cache. When a call passes its own `limits`, `RateLimiter` reads no stored config to choose the
+limits.
 
 Limits rarely change, so the DynamoDB repository keeps what it read in memory for 60 seconds by
 default. It also caches that a level has no config, because most entities have no limits of their own
