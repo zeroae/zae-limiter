@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798327878577,
+  "lastUpdate": 1798469958253,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -43581,6 +43581,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0052834837432262655",
             "extra": "mean: 1.0741507009999964 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "patrick@zero-ae.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "39118e2aee6fef280fa66a68481f1f40163effed",
+          "message": "feat(claude): The first session in a clone installs the zae plugin (#956)\n\nCloses #949\n\n## Summary\n\nSomeone who cloned this repo worked without the zae plugin, and nothing\ntold them it was missing. The first Claude Code session in a clone now\ninstalls it and says to start a new session, and a clone that has zae\nhears nothing.\n\n```text\nsession start (scripts/install_zae.py, at most 30 s)\n  in a CI job, or turned off by the person  -> silent\n  installed for the person or this clone    -> silent\n  missing -> install for the main checkout, which covers its worktrees\n    done    -> \"now installed for this clone. Start a new session …\"\n    failed  -> \"could not be installed. Check your network connection …\" and the commands\n```\n\nTo work without zae: `claude plugin disable zae@zeroae --scope local`.\n\n## Evidence\n\nReal Claude Code 2.1.358 sessions in new clones, each with an empty user\nconfiguration:\n\n- **Before:** nothing on the screen names zae; 0 `zae:` skills, also in\nthe next session.\n**After:** `SessionStart:startup says: zae, the plugin this repo plans,\nbuilds and reviews with, was missing and is now installed for this\nclone. Start a new session …`; the next session lists 27 `zae:` skills\nand says nothing.\n- No network: the session starts in 2 s and shows the commands. A\nnetwork that never answers: 32 s.\n- 19 new tests run the hook as the settings declare it. Not tried: a\nsigned-in session, a cloud session.\n\nTicket #949:\n\n- [x] In a new clone with an empty user configuration, the first session\ntells the person about zae before they ask, and names what to do next.\n- [x] After that step, a new session lists the `zae:` skills.\n- [x] A session in a clone that already has zae says nothing about it,\nand a session start without a network connection still works.\n\n## New issues\n\n- #954: the first session in a new clone or worktree can leave the git\nhooks uninstalled (older, not under the spec)\n- #955: the dynamodb plugin has the same gap (not under the spec)\n\n## Tracking\n\n- Milestone: Skills move to zae\n- Spec: Refs #901, zae is on for this repo, and issues, labels and pull\nrequests follow its conventions\n- Ticket: #949, Someone who opens this repo for the first time gets zae,\nor is offered it, before they start work\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-28T09:52:51-05:00",
+          "tree_id": "08a49fb5ad688768a0ad149491a7c9a875084f56",
+          "url": "https://github.com/zeroae/zae-limiter/commit/39118e2aee6fef280fa66a68481f1f40163effed"
+        },
+        "date": 1798469957159,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 34.67270899182418,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0055503209816814905",
+            "extra": "mean: 28.841126900000802 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 25.637447039624597,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009452616364791638",
+            "extra": "mean: 39.00544381249915 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 51.680739030431965,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004624252363401663",
+            "extra": "mean: 19.34956850000064 msec\nrounds: 26"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 32.33282541374338,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06203077800362079",
+            "extra": "mean: 30.92832090000215 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 34.85597873251726,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004326997839738162",
+            "extra": "mean: 28.689482733333683 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 150.91004453708274,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001277802026764965",
+            "extra": "mean: 6.62646415000078 msec\nrounds: 60"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 40.60762433594166,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004879295609360217",
+            "extra": "mean: 24.62591733333446 msec\nrounds: 21"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 24.81767414664589,
+            "unit": "iter/sec",
+            "range": "stddev: 0.057194697488620196",
+            "extra": "mean: 40.29386452941039 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 40.28326215476098,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004034191819371041",
+            "extra": "mean: 24.824206047618027 msec\nrounds: 42"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 40.05452846421986,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011560457499342282",
+            "extra": "mean: 24.965966105262876 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 45.586037982625285,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0027826956931969312",
+            "extra": "mean: 21.936541192308514 msec\nrounds: 26"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 43.145396622217305,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004422100266967333",
+            "extra": "mean: 23.177443673911196 msec\nrounds: 46"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 42.43441618267866,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006424262155984948",
+            "extra": "mean: 23.565777261905414 msec\nrounds: 42"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.949814328755039,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00113794685523177",
+            "extra": "mean: 512.8693462000058 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9526568070533927,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002891457533443084",
+            "extra": "mean: 512.1227633999979 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9624234600670621,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01048723377218662",
+            "extra": "mean: 1.0390436658 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9462893758437646,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005649390148453218",
+            "extra": "mean: 1.0567591960000016 sec\nrounds: 5"
           }
         ]
       }
