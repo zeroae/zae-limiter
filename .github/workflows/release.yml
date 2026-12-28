@@ -10,9 +10,18 @@ jobs:
     # Release tags are annotated (they record who tagged, when and why, and
     # plain `git describe` sees only annotated tags). v0.16.0 went out as a
     # lightweight tag because nothing checked; refuse before building.
+    #
+    # They sit on a commit of main that passed the whole AWS E2E suite (#951).
+    # scripts/check_release_tag.py makes both checks, and its docstring says what
+    # they cannot catch. Every later job waits on this one, and nothing skips it.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # list the AWS E2E runs on the tagged commit
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # main's whole history, to tell whether the commit is on it
       - name: Require an annotated tag
         env:
           TAG: ${{ github.ref_name }}
@@ -21,10 +30,15 @@ jobs:
           type="$(git cat-file -t "refs/tags/${TAG}")"
           if [ "${type}" != "tag" ]; then
             echo "::error::${TAG} is a ${type}, not an annotated tag. Delete it and re-tag with:"
-            echo "::error::git tag -a ${TAG} <release-prep-commit> -m \"${TAG}: <theme>\""
+            echo "::error::git tag -a ${TAG} <candidate> -m \"${TAG}: <theme>\""
             exit 1
           fi
           echo "${TAG} is an annotated tag."
+      - name: Require a commit of main that passed AWS E2E
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/check_release_tag.py "$TAG"
 
   build:
     needs: verify-tag

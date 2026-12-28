@@ -40,8 +40,7 @@
       "Bash(uv run ruff:*)",
       "Bash(uv run zae-limiter:*)",
       "Bash(zae-limiter local status:*)",
-      "Bash(zae-limiter local up:*)",
-      "Skill(milestone)"
+      "Bash(zae-limiter local up:*)"
     ],
     "ask": [
       "Bash(AWS_PROFILE=* uv run zae-limiter delete:*)",

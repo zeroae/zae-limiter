@@ -12,7 +12,7 @@ All changes must go through pull requests. Direct commits to `main` are not allo
    ```
 
 2. Make changes following project conventions:
-   - Follow commit message conventions (see commits.md)
+   - Title the pull request as `commits.md` says
    - Add tests for new functionality
    - Update documentation as needed
 
@@ -28,7 +28,9 @@ All changes must go through pull requests. Direct commits to `main` are not allo
 
 5. Address review feedback if needed
 
-6. Once approved and CI passes, the PR will be merged to main
+6. Once approved and CI passes, squash-merge the PR (`gh pr merge <n> --squash`). Its title
+   becomes the subject of its one commit on `main`, and its description becomes that commit's
+   body, so write both for someone reading `git log`
 
 **Important:** Never force-push to main or bypass CI checks.
 
@@ -44,7 +46,9 @@ registers `#NNN` in `closingIssuesReferences` and **closes that issue on merge**
 not" is invisible to it.
 
 **This applies to commit messages landing on the default branch exactly as it does to PR
-bodies.** That half is what bites, because the usual check only inspects the PR:
+bodies.** A pull request is squash-merged, so its description is both: the PR body, and the commit
+body on `main`. A keyword in one of the branch's own commits reaches `main` too, when someone
+copies it into the description or the squash message. The usual check reads only the description:
 
 ```bash
 gh pr view <n> --json closingIssuesReferences   # PR body only — does NOT see commit messages
@@ -63,14 +67,16 @@ So:
 - **Write documentation about closing keywords with a placeholder** (`#NNN`), never a live issue
   number. An example containing a real number is a live directive that propagates into every
   commit message and PR body that quotes it.
-- Check the commits, not just the PR body, before merging anything that references an epic:
+- Before merging, read every closing keyword in the title, the description and the commits. Each
+  one must name an issue this pull request closes:
 
 ```bash
-git log <base>..<head> --format='%B' | grep -inE '(clos|fix|resolv)[a-z]*[[:space:]]+#[0-9]+'
+{ gh pr view <n> --json title,body --jq '.title, .body'; git log <base>..<head> --format='%B'; } |
+  grep -inE '(clos|fix|resolv)[a-z]*[[:space:]]+#[0-9]+'
 ```
 
-Verify the epic is still open **after** the merge as well. A reopen is cheap; a silently closed
-epic is not.
+When the pull request references an epic, verify that it is still open **after** the merge as
+well. A reopen is cheap; a silently closed epic is not.
 
 ## Reading CI before you merge
 

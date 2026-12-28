@@ -19,27 +19,35 @@ For each Proposed ADR whose work ships in this release, run `/adr accept <number
 
 ## AWS End-to-End Run
 
-**A release is not ready until the AWS e2e suite passes on the exact commit being tagged.**
-LocalStack and moto emulate DynamoDB, Lambda and CloudFormation; they do not prove IAM
-boundaries, real transaction semantics, stream timing or deploy behaviour.
+**A release ships only a commit that the whole AWS e2e suite passed on.** LocalStack and moto
+emulate DynamoDB, Lambda and CloudFormation; they do not prove IAM boundaries, real transaction
+semantics, stream timing or deploy behaviour.
 
-The `AWS E2E` workflow (`.github/workflows/aws-e2e.yml`, #189) runs the suite through GitHub
-OIDC on every push to `main` and to a `release/*` branch, so the release branch's push gives the
-run. For any other commit, dispatch the workflow on it, or label its PR `aws-e2e`. The local run
-still works:
+The `Release` workflow enforces it: it refuses a tag whose commit has no successful `AWS E2E` run
+of the whole suite, and its error says what to do. The gate is `scripts/check_release_tag.py`.
+
+The `AWS E2E` workflow (`.github/workflows/aws-e2e.yml`, #189) runs the suite through GitHub OIDC
+on every push to `main`. Start it by hand on any other branch or tag, or label a pull request
+`aws-e2e`:
+
+```bash
+gh workflow run aws-e2e.yml --ref <branch or tag>
+```
+
+The suite also runs from your machine. Use that while you work on a test: the gate reads only the
+workflow's runs.
 
 ```bash
 aws sso login --profile zeroae-code/AWSPowerUserAccess   # if the session expired
 AWS_PROFILE=zeroae-code/AWSPowerUserAccess uv run pytest -m aws --run-aws -v
 ```
 
-- Run it on the release commit (the SHA to be tagged), never on a branch that will be merged or
-  rebased afterwards. A run on `main` does not count for a release commit that is not `main`.
-- Record the result in the release PR body: commit SHA, date, pass/fail counts, and the run link.
-- A failure blocks the tag. An infrastructure blip (throttling, a stack timeout) may be re-run
-  once; a second failure is investigated, not retried.
-- It costs real money and takes ~20 minutes, which is why it runs on merges and release pushes
-  but not on every PR push (label the PR to opt in).
+- A run counts for the commit it ran on and for no other. A squash merge puts a new commit on
+  `main`, so a pull request's run does not count for it.
+- An infrastructure blip (throttling, a stack timeout) may be re-run once. A second failure is
+  investigated, not retried.
+- It costs real money and takes ~20 minutes, which is why it runs on every merge but not on every
+  push to a pull request (label the pull request to opt in).
   See `aws-testing.md` for the profile and IAM flags.
 
 ## Project Scopes

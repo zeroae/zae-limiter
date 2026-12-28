@@ -1,15 +1,27 @@
 name: AWS E2E
 
+# A run started by hand says in its title whether it had pytest-args, and which, because
+# GitHub's API does not return a run's inputs. scripts/check_release_tag.py reads these two
+# titles to decide whether the run counts for a release (#951), so change both together. Any
+# other run gets an empty run-name, for which GitHub uses the commit message or the pull
+# request's title.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+  && (inputs.pytest-args == ''
+  && 'AWS E2E (whole suite)'
+  || format('AWS E2E (partial: {0})', inputs.pytest-args))
+  || '' }}
+
 # The real-AWS suite (`pytest -m aws --run-aws`), authenticated through GitHub OIDC
 # (#189). The role it assumes is defined in .github/aws-e2e/cfn_template.yaml: it
 # trusts only jobs in the `aws-e2e` environment and can touch only stacks named
 # `zci-*`, so every test resource is named through tests/fixtures/names.py.
 #
 # Runs on:
-# - workflow_dispatch, from any branch
-# - every push to main (each merge), and to a release branch, so main's and a
-#   release's AWS coverage come from CI. No paths filter: it would also skip a
-#   docs-only release-prep commit, which the release rules require a run on.
+# - workflow_dispatch, from any branch or tag
+# - every push to main (each merge) and to release/*, so main's AWS coverage comes
+#   from CI. No paths filter: it would also skip a docs-only commit of main, which
+#   may be the commit a release tags, and the Release workflow requires a run on it.
 # - a same-repository pull request labelled `aws-e2e` (the label is removed when
 #   the run ends; label it again to re-run). Fork PRs get no OIDC token.
 
@@ -17,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       pytest-args:
-        description: 'Extra pytest arguments, e.g. -k TestE2EAWSRateLimiting'
+        description: 'Extra pytest arguments, e.g. -k TestE2EAWSRateLimiting. The run then does not count for a release'
         type: string
         default: ''
       run-benchmarks:
@@ -51,6 +63,8 @@ env:
   ZAEL_E2E_IAM_NAME_PREFIX: ''
 
 jobs:
+  # Every other job needs this one. A label other than aws-e2e skips it, and a job that ran
+  # without it would end the run green, which a release would take for a passed suite.
   e2e:
     if: >-
       github.event_name != 'pull_request' ||
