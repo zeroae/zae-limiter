@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-import runpy
+import re
 import shutil
 import subprocess
 import sys
@@ -35,12 +35,14 @@ if args[:2] == ["plugin", "list"]:
 elif args[:3] == ["plugin", "marketplace", "add"]:
     settings = json.loads(Path(".claude/settings.json").read_text())
     known = settings["extraKnownMarketplaces"]["zeroae"]["source"]["repo"]
+    if data["marketplace"] not in (None, args[3]):
+        sys.exit("Marketplace 'zeroae': its source doesn't match its extraKnownMarketplaces entry")
     if data["network"] == "down":
         sys.exit("Failed to add marketplace: Could not resolve host: github.com")
     if data["network"] == "stalled":
         # git keeps the pipe open after claude itself is killed
         subprocess.run(["sleep", "20"])
-    data["marketplace"] = args[3] == known
+    data["marketplace"] = args[3] if args[3] == known else None
 elif args[:3] == ["plugin", "install", "zae@zeroae"] and data["marketplace"]:
     scope = args[args.index("--scope") + 1]
     data["plugins"].append(
@@ -62,7 +64,7 @@ class Machine:
         self.config = root / "config"
         self.config.mkdir()
         self.state = self.config / "state.json"
-        self.state.write_text(json.dumps({"network": "up", "marketplace": False, "plugins": []}))
+        self.state.write_text(json.dumps({"network": "up", "marketplace": None, "plugins": []}))
         bin_dir = root / "bin"
         bin_dir.mkdir()
         (bin_dir / "claude").write_text(_FAKE_CLAUDE)
@@ -88,9 +90,13 @@ class Machine:
         self.git("commit", "-q", "-m", "c", cwd=clone)
         return clone
 
-    def start_session(self, checkout: Path | None = None) -> dict[str, Any]:
-        """Run the hook as Claude Code does, and return what it told the session."""
-        checkout = checkout or self.clone
+    def new_worktree(self) -> Path:
+        worktree = self.root / "worktree"
+        self.git("worktree", "add", "-q", str(worktree), "-b", "topic", cwd=self.clone)
+        return worktree
+
+    def hook(self, checkout: Path) -> dict[str, Any]:
+        """The hook as the checkout's settings declare it."""
         settings = json.loads((checkout / ".claude/settings.json").read_text())
         [hook] = [
             hook
@@ -98,10 +104,20 @@ class Machine:
             for hook in group["hooks"]
             if "install_zae" in hook["command"]
         ]
+        return dict(hook)
+
+    def start_session(
+        self, checkout: Path | None = None, *, folder: Path | None = None
+    ) -> dict[str, Any]:
+        """Run the hook as Claude Code does, and return what it told the session.
+
+        ``folder`` is the session's current one, when it left the root of its checkout.
+        """
+        checkout = checkout or self.clone
         done = subprocess.run(
-            ["bash", "-c", hook["command"]],
+            ["bash", "-c", self.hook(checkout)["command"]],
             input='{"hook_event_name": "SessionStart", "source": "startup"}',
-            cwd=checkout,
+            cwd=folder or checkout,
             env={**self.env, "CLAUDE_PROJECT_DIR": str(checkout)},
             capture_output=True,
             text=True,
@@ -110,10 +126,18 @@ class Machine:
         )
         return json.loads(done.stdout) if done.stdout else {}
 
-    def set_network(self, network: str) -> None:
-        """``up``, ``down`` (fails at once) or ``stalled`` (connects, then never answers)."""
+    def set(self, **state: str) -> None:
+        """``network``: ``up``, ``down`` (fails at once) or ``stalled`` (never answers).
+
+        ``marketplace``: where the person added ``zeroae`` from.
+        """
         data = json.loads(self.state.read_text())
-        self.state.write_text(json.dumps({**data, "network": network}))
+        self.state.write_text(json.dumps({**data, **state}))
+
+    def set_zae(self, checkout: Path, value: bool) -> None:
+        """What ``claude plugin enable|disable --scope local`` writes in a checkout."""
+        settings = checkout / ".claude/settings.local.json"
+        settings.write_text(json.dumps({"enabledPlugins": {"zae@zeroae": value}}))
 
     def already_has(self, **plugin: Any) -> None:
         """Record an install made before the session."""
@@ -158,6 +182,16 @@ def test_an_install_in_another_clone_does_not_count(machine: Machine) -> None:
     assert machine.installs()[-1] == ("project", str(other))
 
 
+@pytest.mark.parametrize("source", ["https://github.com/zeroae/skills", "/home/me/skills"])
+def test_a_marketplace_added_from_another_source_serves_as_well(
+    machine: Machine, source: str
+) -> None:
+    machine.set(marketplace=source)
+
+    assert "now installed" in machine.start_session()["systemMessage"]
+    assert machine.installs() == [("project", str(machine.clone))]
+
+
 def test_a_person_who_installed_zae_for_themselves_is_told_nothing(machine: Machine) -> None:
     machine.already_has(scope="user")
 
@@ -166,17 +200,42 @@ def test_a_person_who_installed_zae_for_themselves_is_told_nothing(machine: Mach
 
 
 def test_an_install_covers_every_worktree_of_the_clone(machine: Machine) -> None:
-    worktree = machine.root / "worktree"
-    machine.git("worktree", "add", "-q", str(worktree), "-b", "topic", cwd=machine.clone)
+    worktree = machine.new_worktree()
     machine.already_has(scope="project", projectPath=str(worktree))
 
     assert machine.start_session(machine.clone) == {}
     assert machine.start_session(worktree) == {}
 
 
+def test_a_first_session_in_a_worktree_installs_for_the_main_checkout(machine: Machine) -> None:
+    worktree = machine.new_worktree()
+
+    assert "now installed" in machine.start_session(worktree)["systemMessage"]
+
+    assert machine.installs() == [("project", str(machine.clone))]
+    shutil.rmtree(worktree)
+    assert machine.start_session() == {}
+
+
+def test_a_main_checkout_that_does_not_turn_zae_on_is_left_as_it_is(machine: Machine) -> None:
+    # an install there would add zae to its tracked settings
+    worktree = machine.new_worktree()
+    (machine.clone / ".claude/settings.json").write_text("{}")
+
+    machine.start_session(worktree)
+
+    assert machine.installs() == [("project", str(worktree))]
+
+
+def test_a_session_that_moved_to_a_subfolder_installs_for_the_clone(machine: Machine) -> None:
+    assert (
+        "now installed" in machine.start_session(folder=machine.clone / "scripts")["systemMessage"]
+    )
+    assert machine.installs() == [("project", str(machine.clone))]
+
+
 def test_an_install_from_a_deleted_worktree_does_not_count(machine: Machine) -> None:
-    worktree = machine.root / "worktree"
-    machine.git("worktree", "add", "-q", str(worktree), "-b", "topic", cwd=machine.clone)
+    worktree = machine.new_worktree()
     machine.already_has(scope="project", projectPath=str(worktree))
     shutil.rmtree(worktree)
 
@@ -184,12 +243,12 @@ def test_an_install_from_a_deleted_worktree_does_not_count(machine: Machine) -> 
 
 
 def test_without_a_network_the_person_gets_the_commands_to_run(machine: Machine) -> None:
-    machine.set_network("down")
+    machine.set(network="down")
 
     told = machine.start_session()
 
     commands = (
-        "claude plugin marketplace add zeroae/skills --scope project && "
+        "claude plugin marketplace add zeroae/skills --scope project; "
         "claude plugin install zae@zeroae --scope project"
     )
     assert commands in told["systemMessage"]
@@ -198,30 +257,32 @@ def test_without_a_network_the_person_gets_the_commands_to_run(machine: Machine)
 
 def test_without_a_network_a_session_that_has_zae_says_nothing(machine: Machine) -> None:
     machine.start_session()
-    machine.set_network("down")
+    machine.set(network="down")
 
     assert machine.start_session() == {}
 
 
-def test_a_stalled_network_does_not_hold_the_session(
-    machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    machine.set_network("stalled")
-    for name, value in {**machine.env, "CLAUDE_PROJECT_DIR": str(machine.clone)}.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.delenv("CI", raising=False)
-    hook = runpy.run_path(str(machine.clone / "scripts/install_zae.py"))
-    monkeypatch.setitem(hook["main"].__globals__, "LIMIT_SECONDS", 1)
+def test_a_stalled_network_does_not_hold_the_session(machine: Machine) -> None:
+    machine.set(network="stalled")
+    script = machine.clone / "scripts/install_zae.py"
+    source, limit = script.read_text(), re.compile(r"^LIMIT_SECONDS = (\d+)$", re.MULTILINE)
+    [seconds] = limit.findall(source)
+    assert int(seconds) < machine.hook(machine.clone)["timeout"]  # past it, nobody is told
+    script.write_text(limit.sub("LIMIT_SECONDS = 1", source))
 
     started = time.monotonic()
-    hook["main"]()
+    told = machine.start_session()
 
     assert time.monotonic() - started < 10
-    assert "claude plugin install" in json.loads(capsys.readouterr().out)["systemMessage"]
+    assert "claude plugin install" in told["systemMessage"]
 
 
 def test_without_a_claude_command_only_claude_is_asked_to_look(machine: Machine) -> None:
-    (machine.root / "bin" / "claude").write_text("#!/bin/sh\nexit 127\n")
+    tools = machine.root / "tools"
+    tools.mkdir()
+    for tool in ("bash", "git", "python3"):
+        (tools / tool).symlink_to(shutil.which(tool) or tool)
+    machine.env["PATH"] = str(tools)
 
     told = machine.start_session()
 
@@ -230,21 +291,18 @@ def test_without_a_claude_command_only_claude_is_asked_to_look(machine: Machine)
 
 
 def test_a_person_who_turned_zae_off_here_is_left_alone(machine: Machine) -> None:
-    (machine.clone / ".claude/settings.local.json").write_text(
-        json.dumps({"enabledPlugins": {"zae@zeroae": False}})
-    )
+    machine.set_zae(machine.clone, False)
 
     assert machine.start_session() == {}
     assert machine.installs() == []
 
 
 def test_turning_zae_off_in_the_main_checkout_covers_its_worktrees(machine: Machine) -> None:
-    # `claude plugin disable --scope local` writes there, whichever checkout it runs in
-    worktree = machine.root / "worktree"
-    machine.git("worktree", "add", "-q", str(worktree), "-b", "topic", cwd=machine.clone)
-    (machine.clone / ".claude/settings.local.json").write_text(
-        json.dumps({"enabledPlugins": {"zae@zeroae": False}})
-    )
+    # `claude plugin disable --scope local` writes there, whichever checkout it runs in, and
+    # Claude Code reads that file before the worktree's own
+    worktree = machine.new_worktree()
+    machine.set_zae(machine.clone, False)
+    machine.set_zae(worktree, True)
 
     assert machine.start_session(worktree) == {}
     assert machine.installs() == []
