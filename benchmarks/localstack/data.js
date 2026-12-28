@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798473207158,
+  "lastUpdate": 1798474624840,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -43867,6 +43867,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.009734704820816504",
             "extra": "mean: 1.1105866098000092 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "patrick@zero-ae.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "323924b81b5b5e816de1ed4df5a27ae3d8518261",
+          "message": "fix(ci): The Release workflow passes the tag's name to the shell as data (#958)\n\nRefs #951\n\n## Summary\n\nThe step that opens the release page put the tag's name into its script\nas text, so a tag whose name holds shell characters could run a command\nthere, with a token that writes to the repository. The name now reaches\nthe shell as data, the way the job that checks the tag already does it.\n\n## Evidence\n\nThe step was run before and after with a stand-in for `gh`:\n\n- **Before:** the tag `v1;echo${IFS}INJECTED`, a name git accepts, runs\nthe injected command.\n  **After:** the same tag is passed on as text.\n- For `v0.19.0` the arguments are the same before and after.\n- `actionlint` passes on the file. No test starts the `Release`\nworkflow: the step first runs for real on the next tag.\n\nPushing a tag already takes write access to this repo, so this closes a\ngap and answers no known attack.\n\nIt has its own pull request because the bug is older than the work that\nfound it (`.claude/rules/commits.md`).\n\n## Tracking\n\n- Milestone: none\n- Spec: none\n- Ticket: none. Found in the review of #953\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-28T11:11:31-05:00",
+          "tree_id": "28b0d58f608b2134d4b30552f58eb06e0a96f421",
+          "url": "https://github.com/zeroae/zae-limiter/commit/323924b81b5b5e816de1ed4df5a27ae3d8518261"
+        },
+        "date": 1798474623658,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 33.16931307035821,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006191899746527873",
+            "extra": "mean: 30.148348200000896 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 23.013428944762175,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009294823693787918",
+            "extra": "mean: 43.45289015384205 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 50.12350138353676,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0038144458297499494",
+            "extra": "mean: 19.950721166667208 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 52.27499279963693,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004394697835265488",
+            "extra": "mean: 19.129605695650053 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 27.546811726157575,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00784596092870289",
+            "extra": "mean: 36.3018417499994 msec\nrounds: 16"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 116.7969547905058,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015069255885928497",
+            "extra": "mean: 8.561867060606687 msec\nrounds: 66"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 39.706399762361286,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004959184080924282",
+            "extra": "mean: 25.18485700000244 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 25.56279207852945,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04166408405912906",
+            "extra": "mean: 39.119357421050815 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 36.89970199110776,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0047215488385238275",
+            "extra": "mean: 27.100489869565454 msec\nrounds: 46"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 42.64889197325143,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002453457921973977",
+            "extra": "mean: 23.447268000002925 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 43.23239415775437,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0025751610898890028",
+            "extra": "mean: 23.130803173912014 msec\nrounds: 46"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 38.0343132398987,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006354496142375008",
+            "extra": "mean: 26.292048279998426 msec\nrounds: 25"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 42.87437465231757,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0031303864792136442",
+            "extra": "mean: 23.323955348837842 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9319287389430266,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020102654125451545",
+            "extra": "mean: 517.6174357999912 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9391912698837241,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000928810746868623",
+            "extra": "mean: 515.6788892000122 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9573004917093716,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020413764115055984",
+            "extra": "mean: 1.044604080600004 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9298732686025133,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0028919643776501905",
+            "extra": "mean: 1.0754153644000097 sec\nrounds: 5"
           }
         ]
       }
