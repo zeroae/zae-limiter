@@ -313,3 +313,9 @@ def test_a_ci_job_is_left_alone(machine: Machine) -> None:
 
     assert machine.start_session() == {}
     assert machine.installs() == []
+
+
+def test_a_person_with_ci_set_to_false_is_not_a_ci_job(machine: Machine) -> None:
+    machine.env["CI"] = "false"
+
+    assert "now installed" in machine.start_session()["systemMessage"]
