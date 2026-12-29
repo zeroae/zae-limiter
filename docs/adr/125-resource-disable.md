@@ -18,14 +18,14 @@ off for everyone else, which is called a carve-out. There is no system level. It
 bucket of a namespace, and that needs a decision of its own (#759).
 
 Most requests are admitted by one conditional write that reads no config. So the result of the walk
-is stamped on the bucket, and that write fails on a bucket stamped as disabled. A request that does
-read config makes the walk too, and it does not trust the config cache for it.
+is stamped on the bucket, and that write fails on a bucket stamped as disabled. Before a bucket
+exists there is no stamp, so the request that creates it makes the walk itself, as most requests on
+the slow path do. It does not trust the config cache for that.
 
-The stamps are written at once. A call that changes the setting stores it, fans out to the buckets
-it concerns, and returns the number of buckets it wrote. The same fan-out follows when the setting
-is cleared, when `set_limits()` or `set_resource_defaults()` is given `disabled`, and when a level
-that had a value is deleted. In a fan-out for a resource, an entity with a value of its own keeps
-it.
+The stamps are written at once. The calls that disable, enable, bypass or clear store the setting,
+fan out to the buckets it concerns, and return the number of buckets they wrote. The same fan-out
+follows when `set_limits()` or `set_resource_defaults()` is given `disabled`, and when a level that
+had a value is deleted. In a fan-out for a resource, an entity with a value of its own keeps it.
 
 `acquire()` raises `ResourceDisabled`, which is not a rate limit error. A service should answer it
 with 403 and not with 429, because waiting does not help. It is raised even when `on_unavailable` is
@@ -54,3 +54,5 @@ with 403 and not with 429, because waiting does not help. It is raised even when
   that they can keep a `disabled` that the caller did not mention.
 - A request that cascades is refused when the parent is disabled, even if the entity has a carve-out
   of its own. The error names the parent.
+- Under `on_unavailable=allow`, a request can be admitted although its parent is disabled, when the
+  write to the child's own bucket fails with an error (#924).

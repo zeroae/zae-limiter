@@ -9,10 +9,11 @@ again.
 
 So `set_limits()` stores the limits and then writes them to each bucket the entity already has for
 that resource, on every shard. Limits set for all of an entity's resources reach its buckets on
-every resource, and each bucket gets the limits that apply to its own resource. A bucket keeps its
-balance, or is cut to the new capacity when that is lower. A higher limit adds no tokens at once.
+every resource, and each bucket gets the limits that apply to its own resource. Each shard keeps its
+balance, or is cut to its new ceiling when that is lower. A higher limit adds no tokens at once.
 
-`RateLimiter.delete_limits()` does the same with the limits the entity falls back to.
+`RateLimiter.delete_limits()` does the same with the limits the entity falls back to, if it has any.
+The last two consequences below name the exceptions.
 
 Two later decisions build on this one. [ADR-153](153-admission-contract-for-dripping-limits.md) does
 the same for the limits of a resource and of the system. The first version wrote the new limits to a
@@ -33,5 +34,8 @@ changed ([ADR-155](155-fill-instant-writers.md)).
   completes the rest.
 - A request in flight can create a bucket from the old limits just after the sync has looked for
   buckets. That bucket can keep the old limits until the entity's limits are set again.
-- `Repository.delete_limits()` and `zae-limiter entity delete-limits` do not reach the buckets
-  (#984).
+- `Repository.delete_limits()` and `zae-limiter entity delete-limits` leave the deleted limits on
+  the buckets (#984). So does `RateLimiter.delete_limits()` for all of an entity's resources, when
+  the system has no default limits (#921).
+- The limits that a bucket falls back to are read through the config cache. So a call can write ones
+  that another process has just replaced (#989).

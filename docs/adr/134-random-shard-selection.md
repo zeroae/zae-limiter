@@ -14,8 +14,8 @@ the resource.
 
 Nobody can work out later which shard was drawn. So when the slow path has to work on the shard that
 the fast path tried, for example to create it ([ADR-133](133-client-shard-creation.md)), it is told
-which one that was. When that shard was only out of tokens, another one may be tried, because each
-shard holds its own share of the limit.
+which one that was. When that shard was only out of tokens and the client knows of others, another
+one may be tried, because each shard holds its own share of the limit.
 
 ## Considered Options
 

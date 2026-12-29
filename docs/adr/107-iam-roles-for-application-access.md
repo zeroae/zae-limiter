@@ -9,8 +9,9 @@ app, admin and read-only. Each has the managed policy that fits it, which the st
 ([ADR-117](117-managed-policies-by-default.md)): acquire-only, full access or read-only
 ([ADR-124](124-policy-rename-clarity.md)).
 
-The roles are created only on request, with `create_iam_roles=True` or `--create-iam-roles`. They
-give access to the whole table. There is no role for the policies that are limited to one namespace.
+The library and the CLI create the roles only on request, with `create_iam_roles=True` or
+`--create-iam-roles`. The exported template creates them by default (#993). The roles give access to
+the whole table. There is no role for the policies that are limited to one namespace.
 
 ## Considered Options
 

@@ -10,15 +10,16 @@ could not create one (#750).
 
 So an acquire policy grants every item action that `acquire()` uses. These are the reads,
 `ConditionCheckItem` for the owner check of [ADR-150](150-move-entity-to-new-parent.md), and
-`PutItem` and `UpdateItem`. The two write actions are granted on bucket items only (#756). Every
-item that `acquire()` writes is a bucket item, and a condition on the partition key can single those
-out, also in a policy that covers all namespaces. So an application's role cannot write config,
-entity records, audit events or the version record.
+`PutItem` and `UpdateItem`. The two write actions are granted only under the partition key of a
+bucket (#756). Every item that `acquire()` writes is a bucket item, and a condition on the partition
+key works also in a policy that covers all namespaces. So an application's role cannot write config,
+entity records, audit events or the version record, with one exception below (#995).
 
 Each namespace policy grants the item actions of its table-wide counterpart inside the principal's
-namespace, without the table-wide `Scan` and `DescribeTable`. No policy lists `TransactWriteItems`.
-The policy names are those of [ADR-124](124-policy-rename-clarity.md), and the CloudFormation
-template has the actions of each.
+namespace, without the table-wide `Scan` and `DescribeTable`. All three can also read the shared
+prefix `_/`, and the full-access one can write there. No policy lists `TransactWriteItems`. The
+policy names are those of [ADR-124](124-policy-rename-clarity.md), and the CloudFormation template
+has the actions of each.
 
 ## Considered Options
 
@@ -38,5 +39,7 @@ template has the actions of each.
 - The operation records of [ADR-149](149-reset-and-top-up.md) share a bucket's partition key, so the
   grant reaches them too. A principal can write a false one, and a later reset or top-up with that
   key then does nothing.
+- The table-wide policy matches every key with `/BUCKET#` in it. So an entity ID that contains this
+  puts that entity's limits and audit events within reach (#995).
 - moto and LocalStack do not evaluate IAM. Only a test on real AWS shows that a policy grants too
   little.

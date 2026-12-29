@@ -20,17 +20,17 @@ undo a move:
 - A stamp of the parent on an existing bucket carries the entity's parent generation, which every
   move raises. It also carries a token that names this creation of the entity. A stamp with a lower
   generation than the stored one is refused, when both belong to the same creation.
-- A write that creates a bucket carries an owner check. This is a `ConditionCheck` in the same
-  transaction, and it fails when the entity's generation or its token is not the one that the writer
-  read.
+- When the library creates a bucket, the write carries an owner check. This is a `ConditionCheck` in
+  the same transaction, and it fails when the entity's generation or its token is not the one that
+  the writer read.
 
 What was charged to the old parent stays there, and so do the later adjustments and refunds of a
 lease that was open during the move. A move is refused unless the stack's Lambdas are at v0.17.0 or
 later, and it raises the minimum client version ([ADR-141](141-reset-after-version-gate.md)),
 because an older version stamps the parent with no generation.
 
-The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-move-entity-design.md) has the race and the decisions D1 to D7
-that code and tests cite.
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-move-entity-design.md)
+has the race and the decisions D1 to D7 that code and tests cite.
 
 ## Considered Options
 
@@ -49,9 +49,9 @@ that code and tests cite.
 
 - A move writes to every bucket of the entity. Until the fan-out reaches a bucket, a request on it
   may still charge the old parent.
-- Every bucket creation is a transaction that holds the owner check. It costs more than a plain
-  write, and it needs the permission `dynamodb:ConditionCheckItem`, which a custom IAM policy must
-  grant.
+- The library creates a bucket in a transaction that holds the owner check. That costs more than a
+  plain write, and it needs the permission `dynamodb:ConditionCheckItem`, which a custom IAM policy
+  must grant.
 - The index that lists the buckets lags. A bucket that was created just before the move can be
   missed, and it keeps the old parent until its next slow pass or until the move is repeated.
 - Deleting an entity and creating it again has the same gap. A bucket that the delete missed, or

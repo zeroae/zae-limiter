@@ -14,17 +14,16 @@ see.
 
 The request that opens a window restores the share of its own shard in the same write. Then it
 writes the new start to the other shards. It does not write a balance there, because it does not
-know what they hold. A shard takes the new start only if its own window was over by then. So when
-two requests open a window at almost the same time on two shards, neither makes the other's shard
+know what they hold. A shard whose own window is still open does not take the new start. So when two
+requests open a window at almost the same time on two shards, neither makes the other's shard
 restore its share twice.
 
-Each of the other shards restores its own share the next time that a slow-path request or the
-aggregator writes it. It does so once, however many windows have passed. The marker `wa` on the
-shard says which window its balance belongs to, and a start newer than the marker means that the
-share is still to be restored. The new start arrives together with a copy of the shard's counter of
-consumed tokens (`wtc`). Tokens spent between then and the restore are taken off the share, so they
-count against the new window. The aggregator restores a share in the same way, but it never opens a
-window.
+Each shard that takes the new start restores its own share when its balance is next brought up to
+date. It does so once, however many windows have passed. The marker `wa` on the shard says which
+window its balance belongs to, and a start newer than the marker means that the share is still to be
+restored. The new start arrives together with a copy of the shard's counter of consumed tokens
+(`wtc`). Tokens spent between then and the restore are taken off the share, so they count against
+the new window. The aggregator restores a share in the same way, but it never opens a window.
 
 The marker is needed because `rf`, the time at which the shard's balance was last brought up to
 date, cannot say which window was applied. A client older than v0.15 sets `rf` from its own clock.
@@ -32,11 +31,11 @@ An item without the marker is still judged by `rf`. For its sake, no writer from
 backward, or sets it before the start of the window that the item is in. Otherwise a client with a
 slow clock would restore the share again on each request (#635).
 
-A client that creates a shard later reads the window of shard 0 first. When that window is still
-open, the new shard joins it. When it is over, or shard 0 has none, the new shard opens a window,
-and the client tells the others. The read is strongly consistent, because an older copy could show
-the window before, and the new shard would then get a full share on top of the open window. What a
-shard that joins a window holds at first is decided in
+When an enforced request creates another shard later, the client reads the window of shard 0 first.
+When that window is still open, the new shard joins it. When it is over, or shard 0 has none, the
+new shard opens a window, and the client tells the others. The read is strongly consistent, because
+an older copy could show the window before, and the new shard would then get a full share on top of
+the open window. What a shard that joins a window holds at first is decided in
 [ADR-145](145-sharded-quota-conserves-allowance.md).
 
 ## Considered Options

@@ -10,21 +10,20 @@ charged.
 
 The fast path reads no config, so both are stamped on the bucket, as `disabled` is
 ([ADR-125](125-resource-disable.md)). A stamp that is left behind after enforcement is restored
-would admit without limit, so every stamp expires.
+would admit without limit, so both of these stamps expire.
 
 1. **Soft-ness belongs to the limit.** It is stored with the limit's other values and resolved with
-   them, and each bucket carries a stamp per soft limit. An acquire that sees the stamp does not
-   reject because of a soft limit. The rejection cache
-   ([ADR-147](147-client-side-rejection-cache.md)) and the reported wait leave the limit out too.
-   The request is still debited. On the fast path, a dripping soft limit is debited by a second
-   write after the admission ([ADR-154](154-fill-instant-fast-path.md)).
+   them, and each bucket carries a stamp per soft limit. On the fast path, a limit whose stamp is
+   live does not reject a request. The rejection cache
+   ([ADR-147](147-client-side-rejection-cache.md)) and the reported wait leave it out too. The limit
+   is still debited. If it drips, the fast path debits it with a second write after the admission
+   ([ADR-154](154-fill-instant-fast-path.md)).
 2. **Bypass is a fourth value of the config field `disabled`,** beside `true`, `false` and no value.
    It resolves by the same walk, in which the first level with a value wins and system config cannot
    set one. On the bucket it is a separate stamp, `bypass`, which clients older than v0.17.0 ignore.
    A bypassed write debits none of the entity's limits, and it adds the request to the usage
    counters of the limits that the bucket holds. On the fast path it still debits and obeys the
-   reserved write limit `wcu`. A limit that is added to the config under a bypass is not counted
-   until the bypass is lifted (#988).
+   reserved write limit `wcu`.
 3. **A process learns bypass from the items that its writes return.** It must know before it builds
    a write, because a bypassed write has another shape. On the fast path, a bypassed write needs a
    live stamp. So it fails after the bypass is lifted, and the request is sent again as an enforced
@@ -45,15 +44,16 @@ would admit without limit, so every stamp expires.
 7. **Storing either one is behind a version gate.** The Lambdas must be at v0.17.0 or later, and the
    minimum client version is raised to it ([ADR-141](141-reset-after-version-gate.md)), because an
    older limits provisioner can erase the setting on its next apply.
-8. **Every stamp has a deadline, at most T after the config read that justified it.** T is the
-   writer's `stamp_ttl`, 60 seconds by default. The fast path honours a stamp only before its
+8. **Each of the two stamps has a deadline, at most T after the config read that justified it.** T
+   is the writer's `stamp_ttl`, 60 seconds by default. The fast path honours a stamp only before its
    deadline. After it, the request takes the slow path, which renews or removes the stamp from
-   config that it reads from the table. Only a write built from config that did not come from the
-   config cache sets or extends a deadline. The aggregator, and the raise of a shard count
+   config that it reads from the table. A write that sets or extends a deadline must be built from
+   config that did not come from the config cache. A change of an entity's limits for all its
+   resources can still break this (#989). The aggregator, and the raise of a shard count
    ([ADR-156](156-dripping-shard-raises.md)), copy a stamp with the deadline that it has.
 
-The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-non-enforcing-limits-design.md) has the sections that code and
-tests cite. Its own decisions D1 to D12 are not the eight above.
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-non-enforcing-limits-design.md)
+has the sections that code and tests cite. Its own decisions D1 to D12 are not the eight above.
 
 ## Considered Options
 
@@ -79,6 +79,7 @@ tests cite. Its own decisions D1 to D12 are not the eight above.
 - A bucket with no stamp enforces, until a fan-out or a slow pass that reads config from the table
   sets one.
 - A soft limit's debt is per shard. One shard can be overdrawn while others hold tokens.
+- A limit that an existing bucket does not hold yet is not counted under a bypass (#988).
 - The second write of a soft limit is given up after a few failed attempts. That request is then
   neither debited nor counted on that limit.
 - A client older than v0.17.0 ignores both stamps and enforces. The minimum version stops it only

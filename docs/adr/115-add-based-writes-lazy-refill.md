@@ -12,8 +12,8 @@ condition that `rf` is still what it read. Of two writers that saw the same refi
 and the other's write fails.
 
 Most requests are admitted by a single conditional write, with no read before it. A request that
-this write cannot decide takes one of the first three paths below. A lease that changes its use
-later takes the fourth:
+this write cannot express takes one of the first three paths below. A lease that later corrects its
+use or gives tokens back takes the fourth:
 
 - Path 1, create. The first request on a bucket writes the whole item, on the condition that there
   is none yet. A check of the entity's own record is in the same transaction
@@ -23,14 +23,18 @@ later takes the fourth:
 - Path 3, retry. When path 2 fails because another writer was first, a second write takes the tokens
   and leaves the refill out. It needs no new read. Its condition is that the balance covers the
   request.
-- Path 4, adjust. A correction or a refund changes the balance of an item that must exist. A
-  correction may take the balance below zero. A refund that would lift it above the limit's ceiling
-  also marks the item, and the next write of path 2 then trims the balance.
+- Path 4, adjust. A correction or a refund is an `ADD` to an item that must exist. A correction may
+  take the balance below zero. A refund that would lift it above the limit's ceiling also marks the
+  item, and the next write of path 2 then trims the balance.
 
 Two later decisions changed parts of this. A dripping limit stores a fill instant in place of a
 balance ([ADR-154](154-fill-instant-fast-path.md)), and the writers of a fill instant follow
 [ADR-155](155-fill-instant-writers.md). A soft limit is debited without a condition on its balance
 ([ADR-151](151-non-enforcing-limits.md)), so a request can take it below zero too.
+
+What is said above about the balance, `rf` and path 3 now holds for quotas, where a reset takes the
+place of refill. A request that loses path 2 on a dripping limit is decided again from the item as
+it is now.
 
 ## Considered Options
 
@@ -40,7 +44,3 @@ balance ([ADR-154](154-fill-instant-fast-path.md)), and the writers of a fill in
   limits. One time is enough, because path 2 writes the refill of all the bucket's limits at once.
 - **`ADD` with no condition on `rf`.** Writers that read the same state would each add the same
   refill.
-
-## Consequences
-
-- Path 3 can reject a request that the refill it leaves out would have covered.

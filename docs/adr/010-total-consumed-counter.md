@@ -7,9 +7,9 @@ the new one as the consumption. That is wrong when the bucket refills between th
 million tokens a minute refills about 16,667 tokens in 100 ms, so a request for 1,000 tokens showed
 up as minus 15,667 (#179).
 
-So a bucket item has a counter of consumed tokens for each limit. A debit adds to it, and a release
-or a refund subtracts from it. Refill does not change it. The aggregator takes the difference
-between the counter in the new and in the old version of the item.
+So a bucket item has a counter of consumed tokens for each limit. Consumption adds to it, and a
+release or a rollback subtracts from it. Refill does not change it. The aggregator takes the
+difference between the counter in the new and in the old version of the item.
 
 The counter is a top-level attribute and not in a map, so that one update can set the bucket's other
 fields and add to the counter. In a map, the two document paths would overlap

@@ -12,8 +12,9 @@ the whole table, named `<stack>-acq`, `<stack>-full` and `<stack>-read`. Three m
 `policy_name_format` can change the names. [ADR-124](124-policy-rename-clarity.md) says what the
 three kinds allow.
 
-The roles are still there for a simple deployment. The stack creates them with `--create-iam-roles`,
-or with `create_iam_roles` in Python, and each attaches one of the policies for the whole table
+The roles are still there for a simple deployment. The library and the CLI create them only on
+request, with `create_iam_roles` or `--create-iam-roles`. The exported template creates them by
+default (#993). Each role attaches one of the policies for the whole table
 ([ADR-107](107-iam-roles-for-application-access.md)).
 
 Some accounts do not let an operator create IAM resources. With `--no-iam` the stack creates no

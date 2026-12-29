@@ -13,8 +13,8 @@ the provisioner, and `app`, `admin` and `read` for the roles that people and app
 deployed.
 
 A component has at most eight characters. The name of a stack has at most 55, so with a hyphen
-between them the two always fit in 64. A component that a later release adds will fit too, for every
-stack that exists by then.
+between them the two always fit in 64. With the default role names, a component that a later release
+adds will fit too, for every stack that exists by then.
 
 ## Considered Options
 

@@ -7,11 +7,11 @@ first use, and left the balances of the old shards alone. A bucket could then ad
 limit for a while, which the bound of [ADR-153](153-admission-contract-for-dripping-limits.md) makes
 a defect. So a bucket that holds a dripping limit is raised in one step. One transaction splits
 every shard in two. The old shard keeps at most its new, smaller share, and the shard split from it
-starts with the rest. The new shard copies the stamps of the old one, with the deadlines they have.
-The total balance stays the same, except that a shard still at an older count is first cut to the
-share it should have ([proofs](../contributing/fill-instant-proofs.md), section 8). A refund whose
-shard was split after its debit goes to that shard first, and what does not fit goes to the shards
-split from it (#857).
+starts with the rest. The new shard copies the stamps of the old one, and those of
+[ADR-151](151-non-enforcing-limits.md) keep their deadlines. The total balance stays the same,
+except that a shard still at an older count is first cut to the share it should have
+([proofs](../contributing/fill-instant-proofs.md), section 8). A refund whose shard was split after
+its debit goes to that shard first, and what does not fit goes to the shards split from it (#857).
 
 The transaction is pinned on what the raise read. A raise happens when a shard takes about 1000
 writes a second, and those writes would keep breaking the pins. The raise therefore first puts a

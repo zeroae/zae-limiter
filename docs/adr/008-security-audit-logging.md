@@ -19,9 +19,9 @@ bucket.
 
 ## Consequences
 
-- Most events are written after the change, in a separate request. When that request fails, the
-  change stands without an event. A reset and a top-up write both in one transaction
-  ([ADR-149](149-reset-and-top-up.md)).
+- Most events are written after the change, in a separate request. When that request fails, or the
+  call raises between the two (#990), the change stands without an event. A reset and a top-up write
+  both in one transaction ([ADR-149](149-reset-and-top-up.md)).
 - Limits applied from a manifest write no event (#980).
 - A retention period other than 90 days reaches only the process that sets it (#981).
 - Nothing sends an alert when an event is written.

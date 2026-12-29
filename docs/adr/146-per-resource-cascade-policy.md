@@ -16,18 +16,19 @@ supplies the limits. When none sets one, the entity's own flag decides, so nothi
 stack that has no policy. An entity with no parent never cascades. System config cannot hold a
 policy.
 
-The fast path reads no config, so each bucket carries the policy that applies to its entity and
-resource. A bucket in constant use may never leave the fast path, so changing a policy also writes
-to every bucket that it can reach. This fan-out resolves the policy for each bucket's own entity and
-resource, so a change on a resource does not overwrite an entity's own policy. A bucket is also
-stamped when it is created, and again by most slow-path writes.
+The fast path reads no config, so the policy that applies to a bucket's entity and resource is
+stamped on the bucket. A bucket in constant use may never leave the fast path, so changing a policy
+also writes to the buckets that it can reach. This fan-out resolves the policy for each bucket's own
+entity and resource, so a change on a resource does not overwrite an entity's own policy. A bucket
+is also stamped when it is created, and again by most slow-path writes.
 
 Storing a policy is refused unless the stack's Lambdas are known to understand it (v0.16.0 or
 later), and it raises the minimum client version of the stack
 ([ADR-141](141-reset-after-version-gate.md)). An older provisioner would erase the policy on its
 next apply, and an older client would ignore it.
 
-The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-05-cascade-policy-design.md) has the decisions in detail.
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-05-cascade-policy-design.md)
+has the decisions in detail.
 
 ## Considered Options
 

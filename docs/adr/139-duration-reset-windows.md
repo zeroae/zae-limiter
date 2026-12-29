@@ -9,11 +9,12 @@ that, because it names the same instants for every entity
 place of a reset schedule, and is then called a session quota. The duration is a whole number of
 seconds. A quota has one of the two, never both ([ADR-137](137-reset-replaces-drip.md)).
 
-A window opens at the entity's first admitted request for the resource, and it is over when the
-duration has passed. The next admitted request after that opens a new window, and the whole
-allowance is back. So an entity that was idle for a while starts a new window when it returns, and
-not in the middle of one. A refused request normally writes nothing, so a caller who keeps trying on
-an empty quota does not move the window.
+A window opens at the entity's first admitted request that spends the quota, and it is over when the
+duration has passed. Once it is over, the next admitted request that spends the quota opens a new
+window, and the whole allowance is back. A request for the resource's other limits can open one too,
+when it takes the slow path. So an entity that comes back after its window is over gets a whole new
+window, and not the rest of one. A refused request normally writes nothing, so a caller who keeps
+trying on an empty quota does not move the window.
 
 Each entity has a window of its own. When a request also debits the entity's parent, the parent's
 window opens at the first use of the parent, and it ends at a time of its own.
@@ -30,8 +31,9 @@ their own, and the end is worked out from the two. Changing the limit does not m
 [ADR-140](140-duration-window-shard-coherence.md) says how the shards of a bucket agree on one
 window, and [ADR-141](141-reset-after-version-gate.md) says when a session quota may be stored.
 
-The plan of the work is `docs/plans/2026-09-15-session-quotas-plan.md`, and the study before it is
-`docs/plans/2026-09-15-rolling-session-windows-analysis.md`.
+The [plan of the work](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-session-quotas-plan.md)
+and the [study before it](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-rolling-session-windows-analysis.md)
+are in `docs/plans/`.
 
 ## Considered Options
 

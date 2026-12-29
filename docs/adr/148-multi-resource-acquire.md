@@ -12,17 +12,17 @@ this acquire is known to have made are refunded before the caller gets its answe
 resolved as in an acquire of its own: its limits, `disabled`, cascade policy, shard and quota
 grants.
 
-The fast path writes to all the resources at the same time. A resource that it admits keeps its
-debit. Those that it cannot settle are planned together and committed in one transaction. DynamoDB
-allows 100 items in a transaction, so an acquire names at most 16 resources, and a plan that is
-still too large is made again without quota moves
+The fast path writes to all the resources at the same time, except in the sync library's serial
+mode. A resource that it admits keeps its debit. Those that it cannot settle are planned together
+and committed in one transaction. DynamoDB allows 100 items in a transaction, so an acquire names at
+most 16 resources, and a plan that is still too large is made again without quota moves
 ([ADR-145](145-sharded-quota-conserves-allowance.md)).
 
 `ResourceDisabled` on one resource outranks `RateLimitExceeded` on another, because waiting does not
 help. The lease's own methods act on the resource named first, as they do on any lease, and
 `lease.resource(name)` reaches each of the others. The
-[design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-multi-resource-acquire-design.md) has the decisions D1 to D8 that
-code and tests cite.
+[design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-multi-resource-acquire-design.md)
+has the decisions D1 to D8 that code and tests cite.
 
 ## Considered Options
 

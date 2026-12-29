@@ -42,8 +42,8 @@ bucket used at least once per TTL ([ADR-136](136-entity-config-bucket-ttl.md)).
 
 Four rules follow from the bound:
 
-- After a schedule boundary, a limit refills at the new rate from the boundary on. It does not start
-  the new window full.
+- After a schedule boundary, a limit refills at the new rate from the boundary on. The boundary
+  itself does not fill it.
 - `lease.consume()` is a request of its own, admitted as `acquire()` admits one and debited at the
   call. So it can raise `RateLimitExceeded` inside the caller's block (#822).
 - A change of a resource's or the system's limits is written to the existing buckets that take their

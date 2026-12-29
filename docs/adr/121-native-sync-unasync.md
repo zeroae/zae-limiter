@@ -6,7 +6,7 @@ Status: Accepted
 failed under gevent and eventlet. They switch between tasks when a task waits for the network, and
 an event loop inside one task blocks all the others or does not run at all.
 
-So the async code is the only source, and a script generates the sync code from it. The script,
+So the async code is the source, and a script generates the sync code from it. The script,
 `scripts/generate_sync.py`, reads the async source as a syntax tree (AST), changes the tree and
 writes it out as Python. `await` goes away, and `boto3` takes the place of `aiobotocore`. A call of
 `boto3` is an ordinary blocking call, and once gevent has patched the standard library it can run

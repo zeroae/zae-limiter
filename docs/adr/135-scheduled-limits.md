@@ -17,12 +17,12 @@ entry that matches wins, and when none matches the base values are in force. A l
 reset schedule, which says when its whole allowance comes back.
 [ADR-137](137-reset-replaces-drip.md) and [ADR-138](138-fixed-reset-windows-only.md) cover those.
 
-The fast path reads no config for this, because the item has the schedule. The first request that
-reaches a shard after a window opens or closes takes the slow path, which brings the shard up to
-date. A limit that drips refills at the rate of each window it passed through. On the slow path,
-such a limit uses the schedule on its item, and a quota uses the one in the config. A changed
-schedule is written to the buckets in use, as any other change of a limit is
-([ADR-153](153-admission-contract-for-dripping-limits.md)).
+The fast path reads no config for this, because the item has the schedule. When a window has opened
+or closed since a shard was last brought up to date, an enforced request that spends the scheduled
+limit there is sent to the slow path, which brings the shard up to date. A limit that drips refills
+at the rate of each window it passed through. On the slow path, such a limit uses the schedule on
+its item, and a quota uses the one in the config. A changed schedule is written to the buckets in
+use, as any other change of a limit is ([ADR-153](153-admission-contract-for-dripping-limits.md)).
 
 ## Considered Options
 

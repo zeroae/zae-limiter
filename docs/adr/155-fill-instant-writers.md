@@ -12,9 +12,10 @@ item takes one of three forms ([proofs](../contributing/fill-instant-proofs.md),
   can. A positive adjustment uses them without the upper bound, as the debit pair.
 - **A write that is exact on every item.** Moving the fill instant earlier returns tokens, and it
   cannot lift the balance above the capacity. Refunds, releases and negative adjustments do that.
-  Setting the fill instant to the clock reading is an operator reset, which forgives debt.
+  Setting the fill instant to the clock reading, as an operator reset does, is such a write too. It
+  forgives debt.
 - **A write computed from a read and pinned on the fill instants it read.** A top-up, a limit change
-  and the conversion of an old balance need this.
+  and the conversion of an old balance need this. An operator reset is pinned like this too.
 
 A fill instant has a meaning only under the capacity, refill, schedule and shard count it was
 computed with. So each of these writes is also pinned on the stored capacity and refill, and on the

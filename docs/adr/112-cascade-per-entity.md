@@ -19,4 +19,4 @@ of these policies is set. `create_entity()` sets it once, and only a policy can 
 - **Store the setting on the parent.** The child decides, so one parent can have children that
   cascade and children that do not.
 - **More choices than on and off, such as "all ancestors".** An `acquire()` reaches the entity and
-  its parent. It does not reach the parent of that parent, so there is no third case to name.
+  its parent, and no ancestor above the parent. So on and off cover every case.

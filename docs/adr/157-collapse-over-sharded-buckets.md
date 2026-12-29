@@ -22,9 +22,10 @@ item without one is generation 0, the oldest. Two rules make it safe to lower a 
 `Repository.collapse_shards` lowers a bucket to one shard in three steps:
 
 1. **Close.** Shard 0, and then the other shards, get a fence. It is a raise marker
-   ([ADR-156](156-dripping-shard-raises.md)) that never lapses. A closed shard admits nothing, so
-   what it holds can be read once. A limit change still passes the fence. On shard 0 the refunds and
-   debits of open leases pass it too.
+   ([ADR-156](156-dripping-shard-raises.md)) that never lapses. A closed shard admits no enforced
+   request, so the flip can read once what its dripping limits hold. On an item from before v0.18, a
+   lease's refund or debit can still land after that read (#896). A limit change still passes the
+   fence. On shard 0 the refunds and debits of open leases pass it too.
 2. **Flip.** One write gives shard 0 a count of one and a new generation, adds to its dripping
    limits what the closed shards held or owed, and reopens it. Quotas are reset, as an operator
    reset does ([ADR-149](149-reset-and-top-up.md)).
@@ -33,8 +34,8 @@ item without one is generation 0, the oldest. Two rules make it safe to lower a 
 What the flip has added does not move again. So a collapse that stops part-way can be run again
 without losing that balance or adding it twice (#859, #874). A lease that was open on a closed shard
 settles on shard 0, apart from the cases in section 9.4 of the
-[collapse plan](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-12-14-collapse-over-sharded-buckets-plan.md). The count cannot be
-raised until the closed shards are deleted.
+[collapse plan](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-12-14-collapse-over-sharded-buckets-plan.md).
+The count cannot be raised until the closed shards are deleted.
 
 A write planned on one bucket must not land on another bucket that took over its key. So most writes
 of an acquire and its lease also check the generation they were planned in (#858), and so does a

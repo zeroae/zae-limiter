@@ -9,21 +9,21 @@ without the aggregator (`--no-aggregator`). So the client splits a busy bucket a
 missing shards itself. When the stack has an aggregator, it may do either one first.
 
 When the fast path draws a shard that does not exist yet, the slow path creates that same shard. The
-create costs several times an ordinary request, but it is paid once per shard, unless the TTL
-deletes the shard later. Each create requires that the item does not exist, so when two writers
-create one shard, one of them wins. A request that loses is decided on the item that won.
+create costs several times an ordinary request, but it is paid once per shard, unless the shard is
+deleted later. Each create requires that the item does not exist, so when two writers create one
+shard, one of them wins. A request that loses is decided on the item that won.
 
 Every shard carries a write budget, the reserved `wcu` limit. When it is spent and the shard's
 writes arrive at a high rate, a request that its own limits would admit splits the bucket. When the
 budget has refilled by the time of the request, or the rate is not high, the bucket is not split,
-and the slow path handles the request on the same shard. On a bucket written before v0.18, that pass
-also records the refilled budget, so that an idle shard does not look busy. A newer bucket needs no
-such write, because it stores the instant at which the budget is full again
-([ADR-154](154-fill-instant-fast-path.md)).
+and the slow path handles the request on the same shard. On a bucket that still stores the budget as
+a balance, as before v0.18, that pass also records the refilled budget, so that an idle shard does
+not look busy. A bucket that stores the instant at which the budget is full again needs no such
+write ([ADR-154](154-fill-instant-fast-path.md)).
 
-A bucket that holds only quotas doubles its shard count, and each new shard is created when a
-request first draws it. A bucket with a limit that drips gets all its new shards at once, in the
-write that splits it ([ADR-156](156-dripping-shard-raises.md)).
+A bucket that holds only quotas doubles its shard count, and each new shard is created afterwards,
+by the aggregator or by the first request that draws it. A bucket with a limit that drips gets all
+its new shards at once, in the write that splits it ([ADR-156](156-dripping-shard-raises.md)).
 
 A shard stores each limit's full capacity and refill, and its share is worked out from the shard
 count. `wcu` is not divided, because each partition has a budget of its own. What a new shard holds

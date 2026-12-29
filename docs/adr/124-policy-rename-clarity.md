@@ -16,8 +16,9 @@ So each policy is named for what it allows:
 The policies for a single namespace come in the same three kinds, named `-ns-acq`, `-ns-full` and
 `-ns-read`. They do not allow a scan, which reads the whole table.
 
-[ADR-152](152-acquire-policies-grant-item-actions.md) later changed what acquire-only allows. It can
-now write a bucket, and only a bucket.
+[ADR-152](152-acquire-policies-grant-item-actions.md) later changed what acquire-only allows. It now
+allows writes under the partition key of a bucket, and none to config, entity, audit or version
+records, with one exception that ADR-152 names.
 
 ## Considered Options
 
