@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798474624840,
+  "lastUpdate": 1798519024761,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -44010,6 +44010,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0028919643776501905",
             "extra": "mean: 1.0754153644000097 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "patrick@zero-ae.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b4d275ce45131ec461a0fc1531aeb513fc98a8f6",
+          "message": "docs(adr): ADRs follow zae's rules, and the five retired ones are gone (#964)\n\nCloses #962\nCloses #963\n\n## Summary\n\nAn agent that recorded a decision here met two sets of ADR rules that\nsaid opposite things, and the docs site still listed five ADRs that no\nlonger hold. This repo now follows zae's ADR rules, and the seven ADRs\nthat named those five read on their own.\n\nA release no longer waits on an ADR's status. #904 rewrites the other 51\nADRs.\n\n```diff\n .claude/\n   rules/adr-rules.md            # only this repo's own facts, links zae's format\n-  skills/adr/                   # nine files\n-  agents/adr-consistency.md\n-.github/workflows/claude-adr-enforcer.yml.disabled\n docs/adr/\n-  000, 012, 102, 103, 119       # retired\n   013, 100, 104, 105, 118, 122, 136   # rewritten in zae's format\n   157                           # Accepted\n```\n\n## Evidence\n\n- **Before** (`main` at `323924b8`): a search finds the ADR skill, agent\nand workflow on 19 lines, and the five retired ADRs on 43.\n  **After**: both searches find nothing.\n- Both searches with their output, where each citation into the seven\nADRs lands, the old statements that the code contradicts, and the six in\nADR-157 that it has moved past:\n[comment](https://github.com/zeroae/zae-limiter/pull/964#issuecomment-8157776358).\n- The tests, the linters and the docs build ran in CI only. The AWS e2e\nsuite did not run, because only comments and docstrings change in the\ncode.\n\n## Ticket\n\n#962:\n\n- [x] The rule says when an ADR is Accepted, that the code is the source\nof truth, and that a new ADR replaces an old one, which is deleted\n- [x] The rule says that existing names and numbers stay, how a new ADR\nis named, and that every cited label stays findable\n- [x] It links zae's ADR format and does not repeat it\n- [x] The status table, the rule against editing an Accepted ADR,\n\"accepted at release time\" and the supersede steps are gone\n- [x] The skill, the agent and the workflow are deleted, and one search\nfinds no mention of them\n- [x] The release doc has no ADRs gate, and the release planning rule\nhas no ADR Acceptance section\n- [x] ADR-157 was checked against the code and is Accepted, with nothing\nelse in it changed\n- [x] The statements in ADR-157 that the code has moved past are listed\nhere and on #904\n- [x] The docs build and the linters pass\n\n#963:\n\n- [x] The five ADRs and their nav lines are gone\n- [x] Each of the seven meets \"When a rewritten ADR is done\"\n- [x] 013, 118, 122 and 136 say what they replaced and why, and carry\nwhat the ticket lists\n- [x] The citation list and the list of contradicted statements are here\n- [x] One search finds no mention of the five\n- [x] The bucket TTL section of `CLAUDE.md` no longer says what ADR-136\nsupersedes\n- [x] The `calculate_bucket_ttl_seconds` docstring says that resource\nand system changes fan out. The start of the next sentence, which\nassumed the old claim, changes with it, and no other line of `schema.py`\ndoes\n- [x] Only comments and docstrings change under the source and test\nfolders, and the sync generator leaves no diff\n- [x] The docs build, the unit tests and the linters pass\n\n## New issues\n\nOlder bugs found while checking the ADRs against the code. None is under\nthe spec.\n\n- #965 Disabling a resource can miss a bucket, because its fan-out reads\nconfig with eventual consistency\n- #966 An acquire on the fast path does not renew the bucket's TTL\n- #967 Usage snapshots leave out the request that creates a bucket\n- #968 The CloudFormation page lists parameters that the template does\nnot have\n- #969 A quota that resets on day 29, 30 or 31 can miss a reset\n- #970 The provisioner stamps a TTL of seven times the recovery,\nwhatever bucket_ttl_multiplier says\n- #971 Changing or removing only on_unavailable leaves the old value in\nuse\n- #972 Limits passed to acquire() are not enforced on a bucket that\nalready exists\n\n**Minor, no issue**: stale comments and docstrings, and a line of\n`CLAUDE.md`, which the ticket leaves out of scope.\n\n- Changes to resource and system defaults \"do not fan out\". They do\nsince #823. In `src/zae_limiter/`: `limiter.py:158`, `297` and `4403`,\n`repository.py:4675`, `4686` and `10522`, the\n`_resolved_bucket_param_update` docstring, `lease.py:183` and `1449`,\n`schema.py:1383`. In `tests/unit/`: `test_limiter.py:5637`, `11930` and\n`12240`, `test_repository.py:1282`, `test_lease.py:130`,\n`test_window_reporting.py:463`.\n- `tests/e2e/test_multi_stack_isolation.py:495` says that a\nresource-level write does not clear the writer's own cache. It does.\n- `limiter.py:5053` puts limits passed to `acquire()` last in the order.\nThey are used first.\n- `schema.py:1311`, `schema.py:1375` and `CLAUDE.md:2330` count three\ncallers of `calculate_bucket_ttl_seconds`. There are four.\n\n## Tracking\n\n- Milestone: Skills move to zae\n- Spec: Refs #903, ADRs follow zae's rules, without the adr skill or the\nfive retired ADRs\n- Ticket: #962, ADRs follow one set of rules, zae's, and the local adr\nskill, agent and workflow are gone\n- Ticket: #963, The five retired ADRs are gone, and the seven that named\nthem are in zae's format\n\n## Council review\n\nRounds: 3\n\n| Delegate | Round 1 | Round 2 | Round 3 |\n| --- | --- | --- | --- |\n| Claude Opus | 8/10 | 8/10 | 9/10 |\n| Gemini Neon | 8/10 | 9/10 | 9/10 |\n\nGPT was left out on the owner's instruction.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-28T23:29:46-05:00",
+          "tree_id": "bd779f0e9311ce942dd9a27db570863876ef490b",
+          "url": "https://github.com/zeroae/zae-limiter/commit/b4d275ce45131ec461a0fc1531aeb513fc98a8f6"
+        },
+        "date": 1798519023379,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 22.016724658123103,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006567029761245688",
+            "extra": "mean: 45.42001662500006 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 15.969214293178004,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012121387319858372",
+            "extra": "mean: 62.62048850000071 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 39.32892850033303,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0028625846604105557",
+            "extra": "mean: 25.426576266666718 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 34.69548905533651,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0034872385263415",
+            "extra": "mean: 28.822190642855055 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 24.369141934333406,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0069514232278274505",
+            "extra": "mean: 41.035503125003814 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 78.13355537296478,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0021015397938422657",
+            "extra": "mean: 12.79859844117644 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 24.285735910692562,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004917958598943519",
+            "extra": "mean: 41.17643392307986 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 25.775985883173792,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00615053439990217",
+            "extra": "mean: 38.7958002666655 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 23.083104451632945,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03671848066554571",
+            "extra": "mean: 43.32172919354692 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 23.35255415900617,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004873083924018534",
+            "extra": "mean: 42.82186835714238 msec\nrounds: 14"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 29.017968599184847,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004004621376009159",
+            "extra": "mean: 34.46140609677589 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 24.919301496551046,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007912379005279063",
+            "extra": "mean: 40.129535739129956 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 31.24114751113285,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002990211676380634",
+            "extra": "mean: 32.00906751724301 msec\nrounds: 29"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9268793356015783,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0023318994361508165",
+            "extra": "mean: 518.9738566000017 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9328475634089237,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001479465923216069",
+            "extra": "mean: 517.3713742000018 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.942999904906,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00587459396583637",
+            "extra": "mean: 1.0604454940000039 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.9191066860357775,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007395247484605729",
+            "extra": "mean: 1.0880129752000016 sec\nrounds: 5"
           }
         ]
       }
