@@ -8,9 +8,9 @@ written together in a transaction, and a transaction costs twice as much as plai
 
 Now one item holds all the limits an entity has on a resource. It is called a composite item. Each
 limit has attributes named `b_<limit>_<field>`, for example for its capacity and its consumption.
-The time of the last refill is one attribute that the limits share. A further limit makes the item
-larger, but it adds no item to read or to write. Stored limits are kept the same way: the limits of
-one config level are one composite item.
+The time of the last refill, `rf`, is one attribute that the limits share. A further limit makes the
+item larger, but it adds no item to read or to write. Stored limits are kept the same way: the
+limits of one config level are one composite item.
 
 Two later decisions changed what is around this one and left it in place. A bucket that is split
 into shards has one composite item for each shard ([ADR-133](133-client-shard-creation.md)). A
