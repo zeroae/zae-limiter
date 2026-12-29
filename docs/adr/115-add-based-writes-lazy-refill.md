@@ -25,7 +25,7 @@ later takes the fourth:
   request.
 - Path 4, adjust. A correction or a refund changes the balance of an item that must exist. A
   correction may take the balance below zero. A refund that would lift it above the limit's ceiling
-  makes the next request trim it first.
+  also marks the item, and the next write of path 2 then trims the balance.
 
 Two later decisions changed parts of this. A dripping limit stores a fill instant in place of a
 balance ([ADR-154](154-fill-instant-fast-path.md)), and the writers of a fill instant follow

@@ -22,7 +22,7 @@ dripping limit stores a fill instant in place of its balance
 - **One item for each limit, changed with `UpdateItem` in place of `PutItem`.** That prevents lost
   updates, but the number of items stays the same.
 - **The entity's own record inside the bucket item.** An entity has a bucket for each resource it
-  uses, so its record would exist many times. The index that lists a parent's children would list a
-  child once for each copy.
+  uses, so its record would exist many times. A change to the record would have to be written to
+  each copy, and the index that lists a parent's children would list a child once for each copy.
 - **A nested map for each limit.** One update cannot set a map and add to a value in it
   ([ADR-111](111-flatten-all-records.md)).
