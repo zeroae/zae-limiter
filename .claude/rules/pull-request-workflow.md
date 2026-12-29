@@ -63,7 +63,8 @@ So:
 - To reference an issue without closing it, write **`Refs #NNN`** or **`Part of #NNN`**.
 - Never place `close`/`closes`/`closed`/`fix`/`fixes`/`fixed`/`resolve`/`resolves`/`resolved`
   next to an issue number you do not intend to close — **including inside a denial, a quotation,
-  or an example**.
+  or an example**. GitHub closes on `owner/repo#NNN`, `GH-NNN` and the issue's full URL too, and
+  on a keyword with a colon after it.
 - **Write documentation about closing keywords with a placeholder** (`#NNN`), never a live issue
   number. An example containing a real number is a live directive that propagates into every
   commit message and PR body that quotes it.
@@ -72,7 +73,7 @@ So:
 
 ```bash
 { gh pr view <n> --json title,body --jq '.title, .body'; git log <base>..<head> --format='%B'; } |
-  grep -inE '(clos|fix|resolv)[a-z]*[[:space:]]+#[0-9]+'
+  grep -inE '(clos|fix|resolv)[a-z]*[:[:space:]]+([a-z0-9._/-]*#|gh-|https?://[^[:space:]]+/issues/)[0-9]+'
 ```
 
 When the pull request references an epic, verify that it is still open **after** the merge as

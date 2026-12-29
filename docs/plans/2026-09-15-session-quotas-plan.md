@@ -66,7 +66,7 @@ plan's; the analysis records the name as settled and the type as open.
 - **No closing keywords** (`Closes`, `Fixes`, `Resolves` + `#NNN`) for **#222** anywhere — it is
   an epic and has been closed twice by accident, once from a PR body and once from a commit
   message quoting an example. Use `Refs #222`. Verify before every push:
-  `git log origin/main..HEAD --format='%B' | grep -inE '(clos|fix|resolv)[a-z]*[[:space:]]+#[0-9]+'`
+  `git log origin/main..HEAD --format='%B' | grep -inE '(clos|fix|resolv)[a-z]*[:[:space:]]+([a-z0-9._/-]*#|gh-|https?://[^[:space:]]+/issues/)[0-9]+'`
 
 ## Decisions taken in this plan (and why)
 
