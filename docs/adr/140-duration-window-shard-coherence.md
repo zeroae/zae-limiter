@@ -12,17 +12,19 @@ The shards of a bucket share one window. If each shard had its own, no single an
 get my allowance back" would be right, and for a session cap that answer is what a caller wants to
 see.
 
-The request that opens a window on one shard writes the new start to the other shards. It does not
-write a balance, because it does not know what they hold. A shard takes the new start only if its
-own window was over by then. So when two requests open a window at almost the same time on two
-shards, neither makes the other's shard restore its share twice.
+The request that opens a window restores the share of its own shard in the same write. Then it
+writes the new start to the other shards. It does not write a balance there, because it does not
+know what they hold. A shard takes the new start only if its own window was over by then. So when
+two requests open a window at almost the same time on two shards, neither makes the other's shard
+restore its share twice.
 
-Each shard restores its own share the next time that a slow-path request or the aggregator writes
-it. It does so once, however many windows have passed. The marker `wa` on the shard says which
-window its balance belongs to, and a start newer than the marker means that the share is still to be
-restored. The new start arrives together with a copy of the shard's counter of consumed tokens
-(`wtc`). Tokens spent between then and the restore are taken off the share, so they count against
-the new window. The aggregator restores a share in the same way, but it never opens a window.
+Each of the other shards restores its own share the next time that a slow-path request or the
+aggregator writes it. It does so once, however many windows have passed. The marker `wa` on the
+shard says which window its balance belongs to, and a start newer than the marker means that the
+share is still to be restored. The new start arrives together with a copy of the shard's counter of
+consumed tokens (`wtc`). Tokens spent between then and the restore are taken off the share, so they
+count against the new window. The aggregator restores a share in the same way, but it never opens a
+window.
 
 The marker is needed because `rf`, the time at which the shard's balance was last brought up to
 date, cannot say which window was applied. A client older than v0.15 sets `rf` from its own clock.
@@ -54,8 +56,9 @@ shard that joins a window holds at first is decided in
 
 ## Consequences
 
-- Opening a window costs one more write for each other shard and session quota. A bucket with one
-  shard pays nothing for it.
+- Opening a window costs one more write for each other shard and session quota, and the next request
+  on each of those shards can take the slow path. After that, a request inside the window costs what
+  it costs on any other bucket. A bucket with one shard has no other shards to write to.
 - Shards can have windows that start some milliseconds apart, after two requests opened one at
   almost the same time. A shard that the write did not reach opens its own window when it is next
   used. `check_availability()` reports the latest end.

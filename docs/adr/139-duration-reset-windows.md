@@ -25,10 +25,10 @@ through by a bypass opens none ([ADR-151](151-non-enforcing-limits.md)). A refus
 still has to write, because it creates a shard or moves quota tokens to one, can open a window too
 ([ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-156](156-dripping-shard-raises.md)).
 
-The start of the window is stored on the bucket for each limit, in an attribute of its own. The end
-is worked out from the start and the duration. [ADR-140](140-duration-window-shard-coherence.md)
-says how the shards of a bucket agree on one window, and [ADR-141](141-reset-after-version-gate.md)
-says when a session quota may be stored.
+The start of the window and the duration are stored on the bucket for each limit, in attributes of
+their own, and the end is worked out from the two. Changing the limit does not move the start.
+[ADR-140](140-duration-window-shard-coherence.md) says how the shards of a bucket agree on one
+window, and [ADR-141](141-reset-after-version-gate.md) says when a session quota may be stored.
 
 The plan of the work is `docs/plans/2026-09-15-session-quotas-plan.md`, and the study before it is
 `docs/plans/2026-09-15-rolling-session-windows-analysis.md`.

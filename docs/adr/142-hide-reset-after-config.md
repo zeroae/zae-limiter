@@ -46,3 +46,6 @@ client was left running by mistake.
   second time.
 - An old client that changes an entity's limits also writes the schedule that the limits of a bucket
   share. That can change the schedule of a session quota on that bucket.
+- A shard that an old client creates does not have the session quota. The next slow-path request
+  from a newer client adds it under the rules of
+  [ADR-145](145-sharded-quota-conserves-allowance.md), so the entity's allowance does not grow.
