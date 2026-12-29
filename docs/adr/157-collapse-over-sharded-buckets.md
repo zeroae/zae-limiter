@@ -15,9 +15,9 @@ item without one is generation 0, the oldest. Two rules make it safe to lower a 
   sees a newer generation on it takes its count, even a lower one. A client that knows shard 0's
   generation admits nothing on a shard of another generation. With shard 0 gone, a request that
   creates it again can take both from the highest shard left.
-- **The guard.** A request creates any other shard in a transaction that also checks shard 0. Shard 0
-  must have the generation the client knows and a count above the number of the new shard. So a
-  client with the old count cannot bring back a deleted shard.
+- **The guard.** When the client or the aggregator creates another shard that is missing, the same
+  transaction checks shard 0. Shard 0 must have the generation the writer knows and a count above
+  the number of the new shard. So a writer with the old count cannot bring back a deleted shard.
 
 `Repository.collapse_shards` lowers a bucket to one shard in three steps:
 
