@@ -23,7 +23,8 @@ would admit without limit, so every stamp expires.
    set one. On the bucket it is a separate stamp, `bypass`, which clients older than v0.17.0 ignore.
    A bypassed write debits none of the entity's limits, and it adds the request to the usage
    counters of the limits that the bucket holds. On the fast path it still debits and obeys the
-   reserved write limit `wcu`.
+   reserved write limit `wcu`. A limit that is added to the config under a bypass is not counted
+   until the bypass is lifted (#988).
 3. **A process learns bypass from the items that its writes return.** It must know before it builds
    a write, because a bypassed write has another shape. On the fast path, a bypassed write needs a
    live stamp. So it fails after the bypass is lifted, and the request is sent again as an enforced
