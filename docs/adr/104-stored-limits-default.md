@@ -1,54 +1,19 @@
-# ADR-104: Stored Limits as Default Behavior
+# ADR-104: acquire() uses stored limits unless the call passes its own
 
-**Status:** Accepted
-**Date:** 2026-01-18
-**Issue:** [#130](https://github.com/zeroae/zae-limiter/issues/130)
+Status: Accepted
 
-## Context
+`acquire()` takes its limits from stored config ([ADR-100](100-centralized-config.md)) by default.
+This used to be an option, `use_stored_limits=True`, so each caller had to remember it or pass
+`limits` on every call. Stored config is the better default because an operator can change a limit in
+one place and every client enforces it.
 
-Currently, `acquire()` requires explicit limits or opt-in via `use_stored_limits=True`:
-
-```{.python .lint-only}
-async with limiter.acquire(
-    entity_id="user-123",
-    resource="gpt-4",
-    limits=[Limit.per_minute("tpm", 10000)],  # Required
-    use_stored_limits=False,  # Default
-):
-    pass
-```
-
-This creates friction: users must pass limits on every call or remember to opt-in. With centralized config (ADR-102), stored limits become the natural default.
-
-## Decision
-
-Change the default behavior: **always resolve limits from stored config** (System > Resource > Entity hierarchy).
-
-**Resolution order:**
-1. Entity config → if exists, use it
-2. Resource config → if exists, use it
-3. System config → fallback
-4. Error if no config found anywhere
-
-**Backward compatibility:**
-- `limits` parameter accepted as override (useful for testing, migration)
-- `use_stored_limits=False` deprecated with warning in v0.5.0, removed in v1.0
+The `limits` parameter stays as an override, for tests and for a gradual move to stored config. The
+first call for an entity on a resource raises `ValidationError` when it passes no `limits` and no
+level has any. So limits must be stored before that call.
 
 ## Consequences
 
-**Positive:**
-- Simpler API: no limits parameter needed in common case
-- Centralized control: ops can change limits without code deployment
-- Consistent behavior: all clients use same stored config
-
-**Negative:**
-- Breaking change for users relying on explicit limits only
-- Requires config to be set up before use (or `limits` override)
-
-## Alternatives Considered
-
-### Keep Opt-In (`use_stored_limits=True`)
-Rejected: Adds friction; stored config is the better default now that hierarchy exists.
-
-### Remove `limits` Parameter Entirely
-Rejected: Useful for testing and gradual migration; keep as override option.
+- On a bucket already in use, a limit that refills over time keeps its own capacity and refill,
+  whatever limits a call passes (#972). A call that passes 10 a minute can still take 50 tokens from
+  a bucket created at 1000 a minute. The passed numbers count when the call creates the bucket, or
+  adds a limit to it.

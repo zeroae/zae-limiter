@@ -6,17 +6,6 @@
 - **A version milestone** (`v1.0.0`) is one release's home: its release issue, its blockers and, at release, every merged pull request of its range. Work that already has a milestone stays in it.
 - **An issue that belongs to no effort** may have no milestone. The release that ships it places it.
 
-## ADR Acceptance
-
-ADRs are accepted **at release time**, not at design time (see `.claude/rules/adr-rules.md`). Every ADR describing work in the release being shipped must be transitioned from Proposed to Accepted before the release tag is pushed:
-
-```bash
-gh api repos/zeroae/zae-limiter/milestones --jq '.[] | select(.title == "v<version>")'
-rg -l '^\*\*Status:\*\* Proposed' docs/adr/
-```
-
-For each Proposed ADR whose work ships in this release, run `/adr accept <number>`. A release that leaves a Proposed ADR describing shipped code is not ready: the design record stays advisory and `/adr audit` keeps skipping it.
-
 ## AWS End-to-End Run
 
 **A release ships only a commit that the whole AWS e2e suite passed on.** LocalStack and moto

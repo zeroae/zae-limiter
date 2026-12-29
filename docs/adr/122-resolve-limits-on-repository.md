@@ -1,41 +1,28 @@
-# ADR-122: Move Limit Resolution to Repository Protocol
+# ADR-122: Each storage backend resolves and caches limits itself
 
-**Status:** Accepted
-**Date:** 2026-02-08
-**Supersedes:** ADR-103
+Status: Accepted
 
-## Context
+Finding the limits for a request means looking at four levels of config and taking the first that
+has any ([ADR-118](118-four-level-config-hierarchy.md)). Each storage backend has its own way to do
+that in one round trip and to cache the result. SQL can use one `UNION ALL` query, and Redis can use
+a Lua script. So `resolve_limits()` is a method of the repository, the class that each backend
+provides, and so are the methods that clear the cache and report on it. `RateLimiter` holds no config
+cache. When a call passes its own `limits`, `RateLimiter` reads no stored config to choose the
+limits.
 
-ADR-103 introduced client-side config caching as a `ConfigCache` class owned by `RateLimiter`. ADR-108 established the `RepositoryProtocol` for backend abstraction. Currently, `RateLimiter` orchestrates the 4-level hierarchy resolution (ADR-118) by threading repository fetch methods as callbacks into `ConfigCache`. This places data access orchestration logic — "fetch up to 4 keys, return the first hit" — in the business logic layer.
+Limits rarely change, so the DynamoDB repository keeps what it read in memory for 60 seconds by
+default. It also caches that a level has no config, because most entities have no limits of their own
+and would otherwise be looked up each time.
 
-Analysis of how other backends would implement this resolution reveals it is a universal data access pattern: SQL solves it with `UNION ALL + ORDER BY + LIMIT 1` in one query, Redis with a Lua script evaluating multiple keys server-side, Cosmos DB with a stored procedure, and Firestore with `getAll()` + priority scan. Every backend resolves it in one round-trip using native caching (query cache, DAX, built-in TTL, offline persistence). The current design forces all backends to share a Python-side `ConfigCache` that only makes sense for DynamoDB.
+A call that changes or deletes limits evicts the old ones from the cache of the repository object it
+was made on. No other repository object is told, in the same process or in another one. Each of them
+sees the change when its own cache entry expires.
 
-## Decision
+## Considered Options
 
-Add `resolve_limits()` to `RepositoryProtocol`. Each backend implementation must resolve the 4-level config hierarchy (ADR-118) and manage its own caching strategy. `ConfigCache` becomes an internal implementation detail of the DynamoDB `Repository`, not a limiter-owned component. Cache management methods (`invalidate_config_cache()`, `get_cache_stats()`) move to the repository protocol.
-
-`RateLimiter` must not implement config resolution logic or own caching state. It calls `repository.resolve_limits(entity_id, resource)` and receives the effective limits, the `on_unavailable` action, and the config source.
-
-## Consequences
-
-**Positive:**
-- Backends use native resolution and caching (SQL query cache, Redis TTL, DAX, Firestore offline persistence)
-- `RateLimiter` loses ~100 lines of orchestration code and the `config_cache_ttl` constructor parameter
-- New backends implement one method instead of understanding the `ConfigCache` callback protocol
-- Caching strategy becomes a backend concern — DynamoDB uses in-memory TTL, Redis needs none
-
-**Negative:**
-- Every backend must implement the 4-level hierarchy correctly (testable via protocol conformance tests)
-- `config_cache_ttl` moves from `RateLimiter` to `Repository` constructor (breaking change)
-- `invalidate_config_cache()` semantics vary by backend (no-op for Redis, meaningful for DynamoDB)
-
-## Alternatives Considered
-
-### CachingRepository decorator (composition pattern)
-Rejected because: Forces a Python-side cache on all backends, even those with native caching; adds an abstraction layer that most backends don't need.
-
-### Separate ConfigResolverProtocol
-Rejected because: Introduces a second protocol for users to understand; resolution is fundamentally a data access operation that belongs on the repository.
-
-### Keep caching in RateLimiter
-Rejected because: Forces every backend to expose 4 individual fetch methods and accept the Python-side caching strategy, preventing use of native backend capabilities.
+- **A config cache owned by `RateLimiter`.** We did this, and dropped it because every backend had to
+  offer one fetch method per level and use the same cache in Python, even a backend with a better
+  cache of its own. A caching wrapper around the repository has the same problem.
+- **Telling other processes about a change**, through DynamoDB Streams, a message topic or a shared
+  cache such as Redis. It needs more infrastructure, and a delay of 60 seconds is acceptable for a
+  change this rare.

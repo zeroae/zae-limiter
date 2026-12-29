@@ -29,7 +29,6 @@ This repo's own:
 
 - **AWS E2E**: passes when the `AWS E2E` workflow has a successful run of the whole suite whose head SHA is the candidate. A run started by hand is the whole suite only when its title is `AWS E2E (whole suite)`: one started with `pytest-args` is titled `AWS E2E (partial: <arguments>)`. A candidate without one fails the gate, which is never "not run". Evidence: the run's link. A push to `main` starts a run, but a burst of merges tests only the newest commit. `gh workflow run aws-e2e.yml --ref main` starts one on `main`'s head: when that head is past the candidate, pin it as the candidate first.
 - **conda-forge**: passes when `uv run python scripts/check_conda_forge.py` exits 0 in a checkout of the candidate. Evidence: the command and its exit code.
-- **ADRs**: passes when no ADR that `rg -l '^\*\*Status:\*\* Proposed' docs/adr/` lists describes work in the range. Evidence: each one listed, with why it does not ship. One that ships fails the gate, and its ticket asks for `/adr accept <number>`. The rule is `.claude/rules/adr-rules.md` ("When to Accept"); the gate goes when that rule does.
 - **Success criteria**: passes when every criterion the release issue listed before the skill added its headings is met, or it listed none. Evidence: one line per criterion.
 
 ## What a user gets

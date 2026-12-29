@@ -1,40 +1,18 @@
-# ADR-105: Eventually Consistent Reads for Config
+# ADR-105: acquire() reads limits with eventual consistency
 
-**Status:** Accepted
-**Date:** 2026-01-18
-**Issue:** [#129](https://github.com/zeroae/zae-limiter/issues/129)
+Status: Accepted
 
-## Context
+To resolve limits, `acquire()` reads config with eventually consistent reads, and so do the getters
+such as `get_limits()`. Such a read costs half as much as a strongly consistent one. The limits are
+then cached for 60 seconds ([ADR-122](122-resolve-limits-on-repository.md)), so `acquire()` may use
+old limits for that long anyway. A replica that is usually less than a second behind adds almost
+nothing.
 
-DynamoDB offers two read consistency modes:
-
-| Consistency | Cost | Typical Latency |
-|-------------|------|-----------------|
-| Strongly consistent | 1 RCU / 4KB | Higher |
-| Eventually consistent | 0.5 RCU / 4KB | Lower |
-
-Config reads fetch 3 items per cache miss (System, Resource, Entity). With caching (ADR-103), we already accept 60s staleness for config changes.
-
-## Decision
-
-Use **eventually consistent reads** for all config fetches.
-
-**Rationale:** Since the caching layer accepts 60s staleness, sub-second DynamoDB eventual consistency is negligible. This reduces config fetch cost from 3 RCU to 1.5 RCU per cache miss.
+Some config reads are strongly consistent, because their result decides what is written to buckets
+and no cache expiry corrects that. An example is the read that decides which limits a changed default
+writes to each bucket.
 
 ## Consequences
 
-**Positive:**
-- 50% RCU cost reduction for config reads
-- Lower latency (eventually consistent reads are faster)
-- Aligned with caching semantics (staleness already accepted)
-
-**Negative:**
-- Theoretical sub-second staleness on config reads (negligible given 60s cache TTL)
-
-## Alternatives Considered
-
-### Strongly Consistent Reads
-Rejected: 2x cost for no practical benefit; caching already introduces 60s staleness window.
-
-### Mixed Consistency (strong for entity, eventual for system/resource)
-Rejected: Adds complexity; consistency should be uniform across config levels.
+- Just after a limit is stored for the first time, `acquire()` can still miss it. The cache keeps
+  that miss like any other result, so the process can go without the new limit for up to 60 seconds.

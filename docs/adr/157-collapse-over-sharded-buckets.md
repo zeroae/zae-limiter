@@ -1,6 +1,6 @@
 # ADR-157: Collapse an over-sharded bucket under a bucket generation
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-14
 **Issue:** Refs [#747](https://github.com/zeroae/zae-limiter/issues/747), [#858](https://github.com/zeroae/zae-limiter/issues/858), [#859](https://github.com/zeroae/zae-limiter/issues/859), [#874](https://github.com/zeroae/zae-limiter/issues/874)
 **Amends:** [ADR-156](156-dripping-shard-raises.md) (a raise requires shard 0 to still store the count it raises from, pinned on the generation)
