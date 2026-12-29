@@ -1,53 +1,27 @@
-# ADR-008: Security Audit Logging
+# ADR-008: Audit events are stored in the limiter's own table
 
-**Status:** Accepted
-**Date:** 2026-01-12
-**PR:** [#76](https://github.com/zeroae/zae-limiter/pull/76)
-**Issue:** [#47](https://github.com/zeroae/zae-limiter/issues/47)
-**Milestone:** v0.2.0
+Status: Accepted
 
-## Context
+Limits decide how much each user may use a system. So an operator needs to see who changed a limit
+or an entity, and when. The library writes an audit event when a call to it changes a stored limit
+or an entity, or resets or tops up a bucket. The event names the principal that made the change,
+when the principal is known. The events are in the same table as the rest, so users need no other
+service to store or read them.
 
-Rate limiting systems control access to resources, making them security-sensitive. Compliance requirements (SOC 2, HIPAA) and security best practices require audit trails for:
+An event expires after 90 days by default. A stack with the default settings then copies it to an S3
+bucket.
 
-- Who changed rate limits and when
-- Entity lifecycle (creation, deletion)
-- Configuration modifications
+## Considered Options
 
-Without audit logging, investigating security incidents or proving compliance is difficult.
-
-## Decision
-
-Store audit events in DynamoDB alongside rate limiting data, with automatic TTL-based expiration.
-
-**Audit events logged:**
-
-| Action | Trigger | Details |
-|--------|---------|---------|
-| `entity_created` | `create_entity()` | name, parent_id, metadata |
-| `entity_deleted` | `delete_entity()` | records_deleted count |
-| `limits_set` | `set_limits()` | resource, limits config |
-| `limits_deleted` | `delete_limits()` | resource |
-
-**Key structure:** `PK=AUDIT#{entity_id}, SK=#AUDIT#{timestamp}`
-
-**Optional `principal` parameter** tracks who performed the action.
+- **CloudTrail alone, the AWS log of API calls.** It leaves out the values that a call writes, so it
+  does not show the new limits.
+- **An external audit service.** Users would depend on another service and pay for it.
 
 ## Consequences
 
-**Positive:**
-- Full audit trail without external dependencies
-- Same access patterns as other data (single table)
-- Automatic cleanup via DynamoDB TTL (default 90 days)
-- Principal tracking enables accountability
-
-**Negative:**
-- Storage cost for audit records (mitigated by TTL)
-- No real-time alerting (would require separate system)
-- Audit records deleted with TTL, not archived (see [#77](https://github.com/zeroae/zae-limiter/issues/77) for S3 archival)
-
-## Alternatives Considered
-
-- **CloudTrail only**: Rejected; doesn't capture application-level details (which limits changed)
-- **External audit service**: Rejected; adds dependency, latency, cost
-- **Separate audit table**: Rejected; loses transactional consistency with entity operations
+- Most events are written after the change, in a separate request. When that request fails, or the
+  call raises between the two (#990), the change stands without an event. A reset and a top-up write
+  both in one transaction ([ADR-149](149-reset-and-top-up.md)).
+- Limits applied from a manifest write no event (#980).
+- A retention period other than 90 days reaches only the process that sets it (#981).
+- Nothing sends an alert when an event is written.

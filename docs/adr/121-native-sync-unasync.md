@@ -1,86 +1,25 @@
-# ADR-121: Native Sync Implementation via Unasync Pattern
+# ADR-121: The sync code is generated from the async code
 
-**Status:** Accepted
-**Date:** 2026-02-02
+Status: Accepted
 
-## Context
+`SyncRateLimiter` used to wrap `RateLimiter` and run each call on an `asyncio` event loop. That
+failed under gevent and eventlet. They switch between tasks when a task waits for the network, and
+an event loop inside one task blocks all the others or does not run at all.
 
-The `SyncRateLimiter` class wrapped the async `RateLimiter` using
-`asyncio.run_until_complete()`. This approach failed in environments
-with their own async runtime (Gevent, Eventlet) because:
+So the async code is the source, and a script generates the sync code from it. The script,
+`scripts/generate_sync.py`, reads the async source as a syntax tree (AST), changes the tree and
+writes it out as Python. `await` goes away, and `boto3` takes the place of `aiobotocore`. A call of
+`boto3` is an ordinary blocking call, and once gevent has patched the standard library it can run
+other tasks while one waits for the answer. Some of the unit tests are generated from the async ones
+in the same way.
 
-- Gevent/Eventlet use greenlet-based cooperative concurrency
-- asyncio's event loop conflicts with monkey-patched I/O
-- The wrapper blocked entire greenlet pools or failed outright
-
-## Decision
-
-Adopt the **unasync pattern** used by httpx, httpcore, and urllib3:
-
-1. Async code (aioboto3) is the **source of truth**
-2. AST transformation generates sync code (boto3) at build time
-3. Generated code is **committed to git** for documentation and debugging
-4. Pre-commit and CI verify generated code stays in sync
-
-### Transformation Rules
-
-| Async | Sync |
-|-------|------|
-| `async def` | `def` |
-| `await expr` | `expr` |
-| `async with` | `with` |
-| `async for` | `for` |
-| `aioboto3` | `boto3` |
-| `asyncio.Lock` | `threading.Lock` |
-| `asyncio.sleep` | `time.sleep` |
-| `asynccontextmanager` | `contextmanager` |
-| `RateLimiter` | `SyncRateLimiter` |
-| `Repository` | `SyncRepository` |
-| `RepositoryProtocol` | `SyncRepositoryProtocol` |
-
-### File Mapping
-
-| Source | Generated |
-|--------|-----------|
-| repository_protocol.py | sync_repository_protocol.py |
-| repository.py | sync_repository.py |
-| limiter.py | sync_limiter.py |
-| lease.py | sync_lease.py |
-| config_cache.py | sync_config_cache.py |
-| infra/stack_manager.py | infra/sync_stack_manager.py |
-| infra/discovery.py | infra/sync_discovery.py |
-
-### Build Integration
-
-- **Hatch build hook**: Generates sync code before wheel/sdist
-- **Pre-commit hook**: Verifies generated code is up-to-date
-- **CI verification**: Blocks PRs with stale generated code
+The generated files are committed, so that a user can read them and a traceback points at real
+lines. CI fails when a generated file does not match its source.
 
 ## Consequences
 
-### Positive
-
-- **Single source of truth**: Maintain async code only
-- **Native performance**: No event loop overhead in sync contexts
-- **Gevent/Eventlet compatible**: boto3 blocking I/O becomes cooperative via monkey-patching
-- **Debuggable**: Generated code is committed, has line numbers
-- **Correct types**: Both versions have proper type hints
-
-### Negative
-
-- **Build complexity**: Requires AST transformer and verification hooks
-- **PR noise**: Generated code changes appear in diffs
-- **Two test suites**: Both async and sync tests must pass
-- **Transformer maintenance**: New async patterns may need transformer updates
-
-### Neutral
-
-- Generated files have header indicating they're auto-generated
-- Developers must run `python scripts/generate_sync.py` after modifying async code
-
-## References
-
-- Design doc: `docs/plans/2026-02-02-native-sync-unasync-design.md`
-- Implementation plan: `docs/plans/2026-02-02-native-sync-implementation.md`
-- httpx unasync: https://github.com/encode/httpx/tree/master/scripts
-- httpcore unasync: https://github.com/encode/httpcore
+- A change to the async source is complete only when the script has run again. A change made by hand
+  in a generated file is lost at the next run.
+- Some async code has no faithful sync form that the script can write, for example `asyncio.gather`
+  with `return_exceptions`. The script then stops with an error that names the line, and the async
+  code has to be written in another way.

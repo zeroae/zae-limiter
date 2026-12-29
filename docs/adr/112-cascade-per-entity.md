@@ -1,49 +1,22 @@
-# ADR-112: Move Cascade from Per-Call to Per-Entity Configuration
+# ADR-112: Cascade is stored for the entity, not passed to `acquire()`
 
-**Status:** Accepted (cascade-source clause partially superseded by [ADR-146](146-per-resource-cascade-policy.md))
-**Date:** 2026-01-25
+Status: Accepted
 
-> **Partially superseded by [ADR-146](146-per-resource-cascade-policy.md):** whether
-> `_do_acquire()` includes the parent is decided per (entity, resource) by a resolved
-> policy; the entity's META `cascade` below is the default when no level sets one. The
-> rest of this record (no per-call parameter, the child decides, the reserved-word alias)
-> stands.
+An entity that cascades takes tokens from its parent too, in the same `acquire()`. Cascade used to
+be an argument of `acquire()`. A caller that forgot it skipped the parent's limits without an error,
+and two callers could treat the same entity differently.
 
-## Context
+Whether an entity cascades follows from its place in the hierarchy and not from a single request. So
+the setting is stored with the entity. `create_entity()` takes it, the default is off, and
+`acquire()` has no argument for it.
 
-Cascade mode controls whether `acquire()` consumes tokens from both a child entity and its parent. Currently cascade is a per-call boolean parameter on `acquire(cascade=True)`, requiring callers to remember to pass it on every call. This is error-prone: forgetting `cascade=True` silently skips parent enforcement, and different call sites for the same entity may pass inconsistent values.
+[ADR-146](146-per-resource-cascade-policy.md) later added a policy that can be set on a resource, or
+on an entity for one resource or for all of them. The entity's own setting is what holds when none
+of these policies is set. `create_entity()` sets it once, and only a policy can be changed later.
 
-Cascade is a property of the entity's relationship to its parent — it describes *how* the child participates in the hierarchy, not a per-request decision. Storing it on the entity makes the behavior consistent and eliminates a class of caller errors.
+## Considered Options
 
-The library is pre-1.0, so breaking parameter removal is acceptable without a deprecation period.
-
-## Decision
-
-The `cascade` parameter must be removed from `acquire()` and stored as a `cascade: bool = False` attribute on the child entity's `#META` record. `create_entity()` must accept `cascade` as a parameter. `_do_acquire()` must read `entity.cascade` to determine whether to include the parent in the transaction.
-
-`cascade` is a DynamoDB reserved word and must use `ExpressionAttributeNames` aliases in all expressions, consistent with the existing handling of `name`, `resource`, `action`, and `timestamp` (ADR-111).
-
-Existing entities without the `cascade` attribute must deserialize with `cascade=False` (backward compatible default).
-
-## Consequences
-
-**Positive:**
-- Cascade behavior is consistent for all calls to the same entity
-- Callers cannot accidentally omit cascade
-- Entity metadata is self-describing — inspecting the entity reveals its cascade behavior
-- No new DynamoDB reads: `acquire()` already fetches the entity's `#META` record
-
-**Negative:**
-- Breaking change: all callers passing `cascade=True` to `acquire()` must move it to `create_entity()`
-- Changing cascade for an existing entity requires entity recreation or a new `update_entity()` API
-
-## Alternatives Considered
-
-### Keep cascade as per-call parameter
-Rejected because: Error-prone, inconsistent across call sites, and conflates a static entity property with a runtime decision.
-
-### Store as enum (`none|parent|all_ancestors`)
-Rejected because: The codebase only supports 2-level hierarchy. A boolean is sufficient; a future ADR can supersede if deeper cascading is needed.
-
-### Store on parent entity instead of child
-Rejected because: The child decides whether to cascade up. Storing on the parent would require the parent to know about all children's behavior, adding coordination overhead.
+- **Store the setting on the parent.** The child decides, so one parent can have children that
+  cascade and children that do not.
+- **More choices than on and off, such as "all ancestors".** An `acquire()` reaches the entity and
+  its parent, and no ancestor above the parent. So on and off cover every case.

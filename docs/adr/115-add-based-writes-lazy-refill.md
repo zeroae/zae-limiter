@@ -1,66 +1,46 @@
-# ADR-115: ADD-Based Writes with Lazy Refill
+# ADR-115: Writers add to a bucket's balance and do not replace it
 
-**Status:** Accepted (amended by [ADR-150](150-move-entity-to-new-parent.md): a bucket create is a transaction with an owner check; by [ADR-151](151-non-enforcing-limits.md): a soft limit may go negative on admission; partially superseded by [ADR-154](154-fill-instant-fast-path.md) for dripping limits: a fill instant, not refill materialised into `tk` under the `rf` lock)
-**Date:** 2026-01-28
-**Issue:** [#248](https://github.com/zeroae/zae-limiter/issues/248)
-**Depends on:** [ADR-114](114-composite-bucket-items.md)
+Status: Accepted
 
-## Context
+A writer used to replace the whole bucket item. When two requests wrote at the same time, the second
+replaced what the first had written. Tokens and part of the consumption counter were lost.
 
-The current write pattern uses PutItem (full item replacement) inside
-TransactWriteItems. Under concurrent writes, the last writer overwrites previous
-writers' consumption and the `total_consumed_milli` counter — a lost update bug.
-Token balance and aggregator accuracy both degrade under contention.
+So a writer sends the change and not the result. DynamoDB's `ADD` lowers the balance and raises the
+consumption counter, whatever another writer did in between. Refill is not written as time passes. A
+reader works it out from `rf`, the time of the last refill, and a writer may store it only on the
+condition that `rf` is still what it read. Of two writers that saw the same refill, one stores it
+and the other's write fails.
 
-Refill is currently computed and stored in the token balance on each write. When
-two writers read the same state and both apply refill, the winning PutItem
-correctly reflects one refill window, but the losing writer's consumption is lost
-entirely. Separating refill from consumption in the write path would allow atomic
-consumption tracking independent of refill timing.
+Most requests are admitted by a single conditional write, with no read before it. The first three
+paths below are for a request that this write does not settle. A lease that later corrects its use
+or gives tokens back takes the fourth:
 
-The composite bucket item (ADR-114) provides a single item per entity+resource,
-enabling a shared refill timestamp that doubles as an optimistic lock for all
-limits simultaneously.
+- Path 1, create. The first request on a bucket writes the whole item, on the condition that there
+  is none yet. A check of the entity's own record is in the same transaction
+  ([ADR-150](150-move-entity-to-new-parent.md)).
+- Path 2, normal. After a read, one write adds the refill and takes the tokens, on the condition
+  that `rf` is what was read.
+- Path 3, retry. When path 2 fails because another writer was first, a second write takes the tokens
+  and leaves the refill out. It needs no new read. Its condition is that the balance covers the
+  request.
+- Path 4, adjust. A correction or a refund is an `ADD` to an item that must exist. A correction may
+  take the balance below zero. A refund that would lift it above the limit's ceiling also marks the
+  item, and the next write of path 2 then trims the balance.
 
-## Decision
+Two later decisions changed parts of this. A dripping limit stores a fill instant in place of a
+balance ([ADR-154](154-fill-instant-fast-path.md)), and the writers of a fill instant follow
+[ADR-155](155-fill-instant-writers.md). A soft limit is debited without a condition on its balance
+([ADR-151](151-non-enforcing-limits.md)), so a request can take it below zero too.
 
-Writers must use DynamoDB ADD to atomically decrement token balances and increment
-consumption counters. Stored `tk` must not be kept continuously refilled; every reader
-must compute effective tokens at read time as `min(stored_tk + elapsed * rate, capacity)`,
-and only a writer holding the `rf` lock may materialize that refill into `tk`. A single
-shared `rf` attribute must serve as both the refill baseline and the optimistic
-lock. The repository must implement four write paths: Create (PutItem with
-`attribute_not_exists`), Normal (ADD with refill+consumption, condition `rf =
-:expected`), Retry (ADD consumption only, condition `tk >= :consumed` per limit),
-and Adjust (unconditional ADD, may go negative).
+What is said above about the balance, `rf` and path 3 now holds for quotas, where a reset takes the
+place of refill. A request that loses path 2 on a dripping limit is decided again from the item as
+it is now.
 
-## Consequences
+## Considered Options
 
-**Positive:**
-- No lost updates: concurrent consumptions are correctly counted via atomic ADD
-- No double refill: single `rf` lock ensures only one writer claims each refill window
-- Retry requires no re-read (1 WCU, consumption-only ADD)
-- Negative tokens prevented on acquire (condition `tk >= :consumed`); allowed on adjust by design
-- Aggregator sees correct consumption counters regardless of contention
-- Lock condition is always `rf = :expected` regardless of limit count
-
-**Negative:**
-- Four write paths increase repository complexity
-- Retry path may reject requests that were initially approved on stale data
-- Under high contention (~500ms window), refill is slightly under-counted (limiter becomes more restrictive, not less)
-- Lease adjust becomes the only path that can push tokens negative, changing the current invariant
-
-## Alternatives Considered
-
-### PutItem with optimistic locking (version counter)
-Rejected because: full item replacement still loses concurrent writers'
-consumption — ADD is required for correct concurrent accounting.
-
-### Per-limit refill timestamps
-Rejected because: grows condition expression with limit count, risks partial
-refill window claims, and adds an attribute per limit. Single `rf` is simpler
-and free since all limits are updated on every acquire.
-
-### ADD for consumption, no optimistic lock
-Rejected because: without the `rf` lock, concurrent writers each compute and ADD
-refill independently, causing double-refill proportional to contention.
+- **Replace the item, with a version number as the lock.** The writer that loses would have to read
+  the item again before it could take its tokens.
+- **A refill time for each limit.** The condition of each write would grow with the number of
+  limits. One time is enough, because path 2 writes the refill of all the bucket's limits at once.
+- **`ADD` with no condition on `rf`.** Writers that read the same state would each add the same
+  refill.

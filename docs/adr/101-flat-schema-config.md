@@ -1,45 +1,12 @@
-# ADR-101: Flat Schema for Config Records
+# ADR-101: A level's limits are stored in one flat item
 
-**Status:** Accepted
-**Date:** 2026-01-18
-**Issue:** [#129](https://github.com/zeroae/zae-limiter/issues/129)
+Status: Accepted
 
-## Context
+Limits can be set at four levels ([ADR-100](100-centralized-config.md)). The config of a level is
+one item in the table, and each field of each limit is a top-level attribute of that item. Most
+records at the time kept their fields inside one map named `data`. DynamoDB refuses an update that
+creates a map and also changes a field inside it, because the two document paths overlap (#168). In
+a flat item, one update can set a single field, such as `disabled`, whether or not the item exists
+yet.
 
-The codebase has three DynamoDB schema patterns:
-
-| Pattern | Records | Use Case |
-|---------|---------|----------|
-| Nested `data.M` | Entities, Limits, Audit, Version | No atomic counters needed |
-| Hybrid | Buckets (`total_consumed_milli` flat) | Mostly nested + one atomic counter |
-| Flat | Snapshots | Atomic upsert with ADD counters |
-
-DynamoDB rejects UpdateExpressions that combine `SET #data = if_not_exists(#data, :map)` with `ADD #data.counter :delta` due to "overlapping document paths" (issues [#168](https://github.com/zeroae/zae-limiter/issues/168), [#179](https://github.com/zeroae/zae-limiter/issues/179)).
-
-New config records need atomic `config_version` counter increments for cache invalidation.
-
-## Decision
-
-Use **flat schema** (no nested `data.M`) for all new config records at System, Resource, and Entity levels. This matches the snapshot pattern established in v0.4.0.
-
-**v0.6.0 recommendation:** Flatten all existing record types (entities, limits, audit, version) for consistency. See [#180](https://github.com/zeroae/zae-limiter/issues/180).
-
-## Consequences
-
-**Positive:**
-- Enables atomic `config_version` counter increments
-- Consistent with snapshot pattern (v0.4.0)
-- Sets standard: flat schema for all new records
-- Forward compatible with v0.6.0 full schema migration
-
-**Negative:**
-- v0.6.0 will require migration work to flatten existing records
-- Two schema patterns coexist until v0.6.0
-
-## Alternatives Considered
-
-### Nested `data.M` Schema
-Rejected: Inconsistent with flat snapshot pattern; DynamoDB prevents atomic counters with nested paths.
-
-### Hybrid Schema (like buckets)
-Rejected: Adds complexity; better to standardize on flat for new records.
+[ADR-111](111-flatten-all-records.md) later removed the `data` map from the other records too.

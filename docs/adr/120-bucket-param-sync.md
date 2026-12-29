@@ -1,34 +1,42 @@
-# ADR-120: Bucket Param Sync
+# ADR-120: A changed entity limit is written to the entity's buckets at once
 
-**Status:** Accepted (partially superseded by [ADR-155](155-fill-instant-writers.md) for dripping limits: a parameter sync is a read and a pinned write that re-expresses fill instants)
-**Date:** 2026-02-02
-**Issue:** [#294](https://github.com/zeroae/zae-limiter/issues/294)
+Status: Accepted
 
-## Context
+A bucket has its own copy of the limits it enforces, because most requests are admitted without a
+read of the stored limits. `set_limits()` used to change only the stored limits. An operator raised
+a limit from 100 to 200 a minute, and the entity was still held to 100 until its bucket was created
+again.
 
-When entity limits change via `set_limits()`, existing buckets retain stale static parameters (capacity, burst, refill_amount, refill_period) until the bucket is recreated. This causes confusing behavior where operators update limits but the change doesn't take effect until the bucket expires or is manually deleted.
+So `set_limits()` stores the limits and then writes them to each bucket the entity already has for
+that resource, on every shard. Limits set for all of an entity's resources reach its buckets on
+every resource, and each bucket gets the limits that apply to its own resource. Each shard keeps its
+balance, or is cut to its new ceiling when that is lower. A higher limit adds no tokens at once.
 
-For example, an operator doubles an entity's rate limit from 100 to 200 RPM, but the entity continues to be limited at 100 RPM because the bucket still has the old capacity value.
+`RateLimiter.delete_limits()` does the same with the limits the entity falls back to, if it has any.
+Some gaps are left (#921, #984, #989), and the consequences below name them.
 
-## Decision
+Two later decisions build on this one. [ADR-153](153-admission-contract-for-dripping-limits.md) does
+the same for the limits of a resource and of the system. The first version wrote the new limits to a
+bucket without a read. A fill instant only has a meaning together with its limit's numbers, so for a
+bucket that has one the sync now reads it, converts it, and writes on the condition that nothing has
+changed ([ADR-155](155-fill-instant-writers.md)).
 
-When `set_limits()` updates entity config, existing bucket static parameters (capacity, burst, refill_amount, refill_period) are synchronized via conditional update. The update uses `attribute_exists(PK)` to skip if the bucket doesn't exist yet.
+## Considered Options
+
+- **Delete the buckets, so that new ones are created.** The tokens already spent would be forgotten.
+- **Let the next `acquire()` bring the bucket up to date.** It would have to read the stored limits
+  on each request to know that they changed.
 
 ## Consequences
 
-**Positive:**
-- Limit changes take effect immediately on existing buckets
-- Operators get predictable behavior when updating limits
-- No manual intervention required to apply new limits
-
-**Negative:**
-- Additional DynamoDB write on `set_limits()` (conditional update)
-- Write may fail silently if bucket doesn't exist (by design)
-
-## Alternatives Considered
-
-### Require bucket deletion before limit change
-Rejected because: Poor operator experience—requires manual intervention and loses current token state.
-
-### Lazy sync on next acquire
-Rejected because: Adds complexity to the hot path (`acquire`) and delays when the change takes effect.
+- The limits are stored before the buckets are written. When a write to a bucket fails, the call
+  raises `FanoutIncomplete` with the number of buckets it did write. Calling `set_limits()` again
+  completes the rest.
+- A request in flight can create a bucket from the old limits just after the sync has looked for
+  buckets. That bucket can keep the old limits until the entity's limits are set again.
+- `Repository.delete_limits()` and `zae-limiter entity delete-limits` leave the deleted limits on
+  the buckets (#984). So does `RateLimiter.delete_limits()` for all of an entity's resources, when
+  the system has no default limits (#921).
+- When `set_limits()` or `RateLimiter.delete_limits()` has to work out which limits apply to a
+  bucket, it reads them through the config cache. So it can write ones that another process has just
+  replaced (#989).

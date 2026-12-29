@@ -1,93 +1,63 @@
-# ADR-139: Duration reset windows anchored to first use
+# ADR-139: A session quota's window starts at the entity's own first use
 
-**Status:** Accepted (amended by [ADR-149](149-reset-and-top-up.md): a session top-up opens a window; by [ADR-151](151-non-enforcing-limits.md): a bypassed request does not anchor one)
-**Date:** 2026-09-15
-**Issue:** [#597](https://github.com/zeroae/zae-limiter/issues/597)
-**Related:** ADR-137, ADR-138, [ADR-140](140-duration-window-shard-coherence.md), [ADR-141](141-reset-after-version-gate.md)
+Status: Accepted
 
-## Context
+A session cap says "10,000 tokens, and you get them back five hours after you first used them". Two
+callers who begin at 09:00 and at 14:30 have windows that end at 14:00 and at 19:30. Cron cannot say
+that, because it names the same instants for every entity
+([ADR-138](138-fixed-reset-windows-only.md)). So a quota can carry a duration, `reset_after`, in
+place of a reset schedule, and is then called a session quota. The duration is a whole number of
+seconds. A quota has one of the two, never both ([ADR-137](137-reset-replaces-drip.md)).
 
-ADR-137 gives a limit two ways to recover: a drip, or a reset that restores the balance in one
-lump. ADR-138 decided that a reset is named by a cron expression, so every entity sharing a
-schedule resets at the same wall-clock instant. That is what a billing period needs.
+A window opens at the entity's first admitted request that spends the quota, and it is over when the
+duration has passed. Once it is over, the next admitted request that spends the quota opens a new
+window, and the whole allowance is back. A request for the resource's other limits can open one too,
+when it takes the slow path. So an entity that comes back after its window is over gets a whole new
+window, and not the rest of one. A refused request normally writes nothing, so a caller who keeps
+trying on an empty quota does not move the window.
 
-A session cap needs the other shape: "10,000 tokens, and your window resets five hours after you
-first used it". Two entities that first call at 09:00 and 14:30 have windows ending at 14:00 and
-19:30. This is the behaviour of widely deployed allowance systems, and a reader who sees
-"five-hour window" will assume it. A duration cannot be written in cron, so it needs a second
-field rather than a second reading of the first. Feasibility, costing and the full alternatives
-are in `docs/plans/2026-09-15-rolling-session-windows-analysis.md` and
-`docs/plans/2026-09-15-session-quotas-plan.md`.
+Each entity has a window of its own. When a request also debits the entity's parent, the parent's
+window opens at the first use of the parent, and it ends at a time of its own.
 
-This record lifts ADR-138's deferral of duration-based windows; #597 is the request ADR-138's
-rejected "support both, select per limit" alternative waited for. ADR-138's own decision — that
-`reset_schedule` names only fixed calendar windows — is unaffected: this is a new mechanism, not
-a reinterpretation of `reset_schedule`. How an entity's shards agree on one window is
-[ADR-140](140-duration-window-shard-coherence.md); when such a limit may be stored at all is
-[ADR-141](141-reset-after-version-gate.md).
+Later decisions add to this rule. A top-up opens a window when none is open, and a reset by an
+operator ends the open one ([ADR-149](149-reset-and-top-up.md)). Bringing a split bucket back to one
+shard ends it as well ([ADR-157](157-collapse-over-sharded-buckets.md)). A request that is let
+through by a bypass opens none ([ADR-151](151-non-enforcing-limits.md)). A refused request that
+still has to write, because it creates a shard or moves quota tokens to one, can open a window too
+([ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-156](156-dripping-shard-raises.md)).
 
-## Decision
+The start of the window and the duration are stored on the bucket for each limit, in attributes of
+their own, and the end is worked out from the two. Changing the limit does not move the start.
+[ADR-140](140-duration-window-shard-coherence.md) says how the shards of a bucket agree on one
+window, and [ADR-141](141-reset-after-version-gate.md) says when a session quota may be stored.
 
-A limit may carry `reset_after`, a duration quota (ADR-137) that must not also carry
-`reset_schedule`, and its balance must be restored whole when its window ends. The window must
-open at the entity's first admitted, committed request after the previous window ended
-(idle-restarting, never tiling), must be anchored per entity so a cascade parent never follows
-its child, and its start must be stored per limit on the bucket item, never derived from `vu`.
-A `refill_amount` of zero is therefore accepted when exactly one of `reset_schedule` or
-`reset_after` is present; this supersedes ADR-137's zero-rate clause, which named
-`reset_schedule` alone.
+See the
+[plan of the work](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-session-quotas-plan.md)
+and the
+[study before it](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-rolling-session-windows-analysis.md).
+
+## Considered Options
+
+- **One setting that holds either a cron expression or a duration.** Each reader would have to parse
+  the value to find out what it means.
+- **The end of the window read off `vu`**, the instant until which the fast path may use the bucket.
+  Changing a limit sets `vu` to zero, so each change would have ended the open windows and given
+  every caller a full balance.
+- **Windows that follow one another from a fixed start.** They need the same stored start, and a
+  caller who returns after a pause would get what is left of a window that is already running.
+- **An offset for each entity in a fixed grid, worked out from its id.** The first window of a new
+  entity would be cut short, and nobody could tell the boundaries from the config.
+- **The start stored on the entity's own record.** An entity has a window for each resource and
+  limit, so the record would grow with them, and each new window would write to that one item.
+- **The duration stored inside the reset schedule's own string.** A reader refuses a token there
+  that it does not know. If one of them could be a duration, no reader could treat a stored reset
+  schedule as cron without a check.
 
 ## Consequences
 
-**Positive:**
-- Entities do not reset simultaneously, which removes the thundering herd ADR-138 records as its
-  strongest negative. The spread is a property of the anchor, not of added jitter.
-- Evaluation is cheaper than the calendar form: no cron parse, no timezone database, no
-  daylight-saving handling and no boundary scan. The reset instant is read off the item.
-- The TTL recovery horizon is the window length exactly, with no rounding and no clock.
-- A rejected request writes nothing, so hammering an exhausted quota never moves its anchor. The
-  one exception is [ADR-145](145-sharded-quota-conserves-allowance.md)'s: a rejected request that
-  also moves quota tokens onto a shard it creates or seeds commits that move with nothing consumed,
-  and a window it opened is anchored with it — at most once per such shard.
-- The per-acquire cost is unchanged; the speculative fast path reads no config.
-
-**Negative:**
-- The window is not recoverable from the clock, so losing every shard of a bucket loses it.
-  ADR-138 records this as its strongest surviving objection, and idle-restarting answers it: an
-  item swept by TTL means the entity was idle for a multiple of the window, so a fresh window on
-  the next request is exactly the specified behaviour. Only a purge or manual delete remains,
-  which loses the balance too and is not specific to this shape.
-- A client or Lambda predating this record cannot read a `reset_after` limit; what that costs and
-  how the stack is protected is [ADR-141](141-reset-after-version-gate.md).
-- A cascade that creates a parent shard pays for the parent's own window read, because parent
-  and child anchors are independent.
-
-## Alternatives Considered
-
-### Duration windows expressed in cron
-Rejected because: cron names wall-clock instants and cannot express "five hours after *you*
-started".
-
-### One field, interpreted as cron or as a duration depending on its content
-Rejected because: it doubles the semantics of every reader behind a value whose meaning is
-discovered by parsing it.
-
-### Read the window end off `vu`
-Rejected because: `vu` is also the limit-change fan-out's marker and the aggregator's staleness
-pin, so every `set_limits()` would read as an elapsed window and restore every balance.
-
-### Tiling windows from a fixed start instant, projected forward in multiples
-Rejected because: it needs the same anchor and cannot express "go idle long enough and your
-window restarts".
-
-### A per-entity offset into a fixed grid, derived from the entity id
-Rejected because: a new entity's first window is whatever fragment of its grid cell remains, and
-the boundaries are undiscoverable from the config.
-
-### Anchor on the entity's `#META` record
-Rejected because: window state is per (entity, resource, limit), so `#META` would grow unbounded
-attributes and become a write hot spot at every rollover.
-
-### Encode the duration as a token inside `rsched`
-Rejected because: `decode_reset` rejects unknown tags by design, and a token would make every
-stored reset conditionally a cron.
+- The start of a window is stored only on the bucket item, and the clock cannot give it back. When
+  the item is deleted, the next request opens a fresh window. That is right when DynamoDB deleted
+  the item because its TTL ran out. By default the TTL is at least seven times the length of the
+  window ([ADR-136](136-entity-config-bucket-ttl.md)), so the last window that the item applied is
+  over, and its next use would have restored the allowance anyway. When an operator deletes a bucket
+  inside a window, the entity can spend the allowance a second time.

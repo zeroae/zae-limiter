@@ -200,15 +200,26 @@ nav:
       - Pre-1.0 Hardening (v0.10.0+):
           - ADR-123 Local Secondary Indexes: adr/123-local-secondary-indexes.md
           - ADR-125 Resource and Entity Disable: adr/125-resource-disable.md
-          - ADR-133 Client-Side Shard Creation: adr/133-client-shard-creation.md
-          - ADR-134 Random Shard Selection: adr/134-random-shard-selection.md
+          - ADR-133 The client creates a missing bucket shard itself: adr/133-client-shard-creation.md
+          - ADR-134 Each request draws its bucket shard at random: adr/134-random-shard-selection.md
           - ADR-135 Scheduled limits are resolved at read time: adr/135-scheduled-limits.md
-          - ADR-136 Entity Configuration Determines Bucket TTL: adr/136-entity-config-bucket-ttl.md
+          - ADR-136 Buckets on an entity's own limits never expire: adr/136-entity-config-bucket-ttl.md
           - ADR-137 A limit drips or resets, never both: adr/137-reset-replaces-drip.md
-          - ADR-138 Calendar reset covers fixed windows only: adr/138-fixed-reset-windows-only.md
-          - ADR-139 Duration reset windows anchored to first use: adr/139-duration-reset-windows.md
-          - ADR-140 Shards of one entity share one duration window: adr/140-duration-window-shard-coherence.md
+          - ADR-138 A reset schedule names the same calendar instants for every entity: adr/138-fixed-reset-windows-only.md
+          - ADR-139 A session quota's window starts at the entity's own first use: adr/139-duration-reset-windows.md
+          - ADR-140 The shards of a bucket share one session window: adr/140-duration-window-shard-coherence.md
           - ADR-141 Storing a reset_after limit is gated on reader versions: adr/141-reset-after-version-gate.md
           - ADR-142 A reset_after limit's config is hidden from pre-v0.15 readers: adr/142-hide-reset-after-config.md
           - ADR-145 A sharded quota conserves its allowance: adr/145-sharded-quota-conserves-allowance.md
+          - ADR-146 A policy in config decides cascade per entity and resource: adr/146-per-resource-cascade-policy.md
           - ADR-147 Reject from the last bucket state seen, never admit from it: adr/147-client-side-rejection-cache.md
+          - ADR-148 One acquire may debit several resources, all or none: adr/148-multi-resource-acquire.md
+          - ADR-149 Reset and top-up change every shard in place, in one transaction: adr/149-reset-and-top-up.md
+          - ADR-150 A move writes the new parent to every bucket of the entity: adr/150-move-entity-to-new-parent.md
+          - ADR-151 Expiring stamps on the bucket decide soft limits and bypass: adr/151-non-enforcing-limits.md
+          - ADR-152 Acquire policies grant the item actions they write with: adr/152-acquire-policies-grant-item-actions.md
+          - ADR-153 A dripping limit admits within one stated bound over any window: adr/153-admission-contract-for-dripping-limits.md
+          - ADR-154 A dripping limit stores when it is full again, and two writes admit against it: adr/154-fill-instant-fast-path.md
+          - ADR-155 Every write of a fill instant is exact, in one of three forms: adr/155-fill-instant-writers.md
+          - ADR-156 A raise splits a dripping balance between the old shards and the new: adr/156-dripping-shard-raises.md
+          - ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow: adr/157-collapse-over-sharded-buckets.md

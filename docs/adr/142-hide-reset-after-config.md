@@ -1,79 +1,51 @@
 # ADR-142: A reset_after limit's config is hidden from pre-v0.15 readers
 
-**Status:** Accepted
-**Date:** 2026-09-27
-**Issue:** [#640](https://github.com/zeroae/zae-limiter/issues/640)
-**Related:** [ADR-139](139-duration-reset-windows.md), [ADR-140](140-duration-window-shard-coherence.md), [ADR-141](141-reset-after-version-gate.md), ADR-137, ADR-114, [#638](https://github.com/zeroae/zae-limiter/issues/638)
+Status: Accepted
 
-## Context
+A client older than v0.15 cannot read a session quota, which is a limit with a `reset_after`
+duration ([ADR-139](139-duration-reset-windows.md)). It sees a limit with no refill and no reset,
+refuses it, and loses the other limits of that config level with it. With `on_unavailable="block"`,
+each request that needs the level then fails. With `"allow"`, each is admitted without a limit. The
+version gate of [ADR-141](141-reset-after-version-gate.md) keeps old Lambda functions away, but an
+old client ignores it.
 
-A client predating [ADR-139](139-duration-reset-windows.md) cannot reconstruct a `reset_after`
-limit: it reads a zero rate with no reset, which ADR-137 rejects, and loses the whole config
-level with it. Under `on_unavailable=block` every acquire on that level fails; under `allow` every
-acquire is admitted with no limiting at all, including the level's other limits.
-[ADR-141](141-reset-after-version-gate.md) keeps the old aggregator and provisioner away, but
-nothing a newer build does can make an old client fail closed.
+So the config of a session quota is stored under names that begin with `w_`, where the names of
+other limits begin with `l_`. A reader older than v0.15 looks only for `l_`, and it skips what it
+does not know. It goes on enforcing the other limits of the level. When the level has only the
+session quota, the level looks empty to it, and it uses the next level's limits.
 
-Every pre-v0.15 config reader discovers limits by the `l_` attribute prefix alone, and none of
-them rejects an attribute it does not recognise. A limit stored under another prefix is therefore
-invisible to them, and they go on enforcing the rest of the level. Bucket attributes need no such
-treatment: old clients already read and rewrite a bucket carrying the session limit's attributes
-without error, and only the old aggregator mishandles them, which ADR-141 prevents.
+A reader from v0.15 on reads both prefixes. It treats the item as corrupt when a limit is stored
+under both, or when a `w_` limit has no window length.
 
-Hiding the limit lets old clients write buckets that carry a window, whose shared `rf` and `vu`
-they stamp from their own limits and clock. [ADR-140](140-duration-window-shard-coherence.md)
-makes the window mechanism independent of both, and the seed funds a shard an old client creates
-by [ADR-145](145-sharded-quota-conserves-allowance.md)'s move off the sibling whose grant covers
-it. The storage mapping, readers and verification against
-v0.14.0 are in #640 and CLAUDE.md "Hidden config (#640)".
+Only the config is hidden. On a bucket, a session quota has the same kind of names as other limits,
+because an old client can read and write such a bucket without an error.
 
-## Decision
+The owner accepted that, with `"block"`, an old client skips the session quota, where it would have
+failed the request before. Since v0.18 each client on a table must run v0.18 or later
+([ADR-153](153-admission-contract-for-dripping-limits.md)). So this now helps only when an older
+client was left running by mistake.
 
-A `reset_after` limit's config attributes must be stored under the `w_` prefix (`w_{name}_*`),
-which pre-v0.15 readers do not read, and every config reader from v0.15 on must read both prefixes and
-must treat a name stored under both, or a `w_` limit without its window length, as a corrupt item.
+## Considered Options
 
-**Owner decision (2026-09-27):** accepted that under `on_unavailable="block"` a pre-v0.15 client
-enforces every other limit and skips only the session limit, rather than refusing the level.
+- **The names on the bucket hidden as well.** Old clients do not need it. The old aggregator
+  misreads the bucket, and ADR-141 keeps that one away.
+- **A separate config item for the session quotas of a level.** One write could then no longer
+  replace the whole level, and reading a level that is not in the cache would cost one more read.
+- **One map attribute that holds the whole limit.** Items have only top-level attributes
+  ([ADR-111](111-flatten-all-records.md)).
+- **Names that old clients can see, and a rule to upgrade each client first.** One forgotten client
+  with `"allow"` would admit requests on the whole level without a limit.
 
 ## Consequences
 
-**Positive:**
-- A pre-v0.15 client keeps enforcing every other limit on a level that holds a session limit,
-  under either `on_unavailable` mode, instead of failing the level or admitting it unlimited.
-- A level holding only the session limit reads as empty to it, so it falls through to the next
-  level's limits rather than to none.
-- The prefix is a storage mapping only: nothing above the serialiser sees it, and a level written
-  under `l_` by an unreleased build is read as before and moves to `w_` on its next write.
-
-**Negative:**
-- Old clients do not enforce the session limit for the requests they serve; under `block` that
-  replaces an outage with silent non-enforcement, bounded by their share of traffic.
-- An old client stamps a bucket's TTL from the limits it resolves, which can be shorter than the
-  window's recovery horizon; a bucket swept mid-window restarts its window part-way, admitting at
-  most one extra allowance.
-- An old admin tool rewrites a whole level from the limits it can see, so it silently drops the
-  hidden limit from config and leaves its balance on the buckets. Admin tooling must be upgraded
-  first.
-- An old param sync can change the item-level schedule a session limit without its own override
-  inherits. An old client's shard creation, funded on the next v0.15 pass by ADR-145's move, can
-  only under-admit.
-
-## Alternatives Considered
-
-### Hide the bucket attributes as well
-Rejected because: old clients already handle them, and only the old aggregator misreads them,
-which ADR-141 already keeps away.
-
-### A hidden field suffix under the `l_` prefix
-Rejected because: any suffix ending in the capacity field stays visible to the old discovery rule.
-
-### A separate config item per level for session limits
-Rejected because: it breaks the atomic full replace of a level and adds a read to every cache
-miss.
-
-### One opaque map attribute per session limit
-Rejected because: it violates the flat-schema rule of ADR-111.
-
-### Leave the configuration visible and upgrade every client first
-Rejected because: an old client under `allow` then admits a whole level with no limiting at all.
+- An old client does not enforce the session quota for the requests that it serves.
+- An old client that sets the limits of a level replaces the whole level, so the session quota is
+  lost from the config. Tools that change limits have to be upgraded first.
+- An old client sets a bucket's TTL from the limits that it can see, so the TTL can be shorter than
+  the window. When DynamoDB deletes the bucket inside a window, the entity can spend the allowance a
+  second time.
+- An old client that changes an entity's limits also writes the schedule that the limits of a bucket
+  share. That can change the schedule of a session quota on that bucket.
+- A shard that an old client creates does not have the session quota. The next slow-path request
+  from a newer client adds it under the rules of
+  [ADR-145](145-sharded-quota-conserves-allowance.md), so the entity's allowance does not grow.

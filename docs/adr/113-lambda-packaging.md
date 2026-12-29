@@ -1,63 +1,35 @@
-# ADR-113: Lambda Packaging
+# ADR-113: The aggregator's and provisioner's zips hold only what they use of the library
 
-**Status:** Accepted
-**Date:** 2026-01-27
-**Issue:** [#154](https://github.com/zeroae/zae-limiter/issues/154)
+Status: Accepted
 
-## Context
+The aggregator's zip used to hold all of `zae_limiter` and all its dependencies. It was about 17 MB,
+and the aggregator imported little of it.
 
-The Lambda aggregator previously bundled the entire `zae_limiter` package with all runtime dependencies into the Lambda zip. This resulted in a ~17 MB deployment package containing libraries like `aioboto3`, `aiohttp`, `click`, `pip`, and other packages that the aggregator never uses. The aggregator only needs `boto3` (provided by the Lambda runtime), `aws-lambda-powertools`, and `zae_limiter.schema`.
+So the stack's two Lambda functions each have a package of their own, `zae_limiter_aggregator` and
+`zae_limiter_provisioner`, in the same wheel as the library. A function's zip holds its package,
+copies of the `zae_limiter` modules it imports, and the packages of the `[lambda]` extra. The
+provisioner's zip has PyYAML too. `boto3` comes with the Lambda runtime. The aggregator's zip is now
+under 2 MB. The worker of a load test is in another stack, and its zip does hold the whole library.
 
-The project needed a packaging approach that:
-- Produces a small Lambda zip (~1-2 MB instead of ~17 MB)
-- Only bundles what the aggregator actually uses
-- Works cross-platform (macOS/Windows host building for Linux Lambda)
-- Does not require Docker
-- Is compatible with LocalStack free tier (no Lambda Layers)
+The real `zae_limiter/__init__.py` imports the whole library, and with it packages that are not in
+the zip. So the zip has an empty `__init__.py` in its place.
 
-## Decision
+`aws-lambda-builders` downloads the extra's packages for Lambda's Linux, whatever system the deploy
+runs on. The modules are copied from the installed library, so a development build can be deployed.
 
-1. **Separate the aggregator** into its own top-level package `zae_limiter_aggregator` (installed alongside `zae_limiter` from the same wheel).
+## Considered Options
 
-2. **Minimal Lambda zip** — The Lambda builder copies only:
-   - `zae_limiter_aggregator/` (all `.py` files)
-   - `zae_limiter/__init__.py` (empty stub — avoids importing `aioboto3`)
-   - `zae_limiter/schema.py` (full copy — only imports `typing`, no external deps)
-   - `[lambda]` extra dependencies via `aws-lambda-builders` (only `aws-lambda-powertools`)
-
-3. **Empty `__init__.py` stub** — Python's import system executes `zae_limiter/__init__.py` when the aggregator does `from zae_limiter.schema import ...`. The real `__init__.py` imports `aioboto3` which isn't available in Lambda. The empty stub avoids this.
-
-4. **`aws-lambda-builders`** remains a base dependency for cross-platform pip installs of the `[lambda]` extra.
+- **Lambda layers.** The free tier of LocalStack does not support them, and local development uses
+  LocalStack.
+- **A separate package on PyPI for the Lambda code.** Two packages would have to be released
+  together.
+- **A build in Docker.** Every machine that deploys would need Docker.
 
 ## Consequences
 
-**Positive:**
-- Lambda zip size reduced from ~17 MB to ~1-2 MB (aws-lambda-powertools + source files only)
-- No `aioboto3`, `aiohttp`, `botocore`, `click`, `pip` in the Lambda zip
-- `boto3` provided by Lambda runtime — no need to bundle
-- Cross-platform builds work without Docker
-- Compatible with LocalStack free tier (no Lambda Layers required)
-- Dev/unreleased versions work because local packages are copied, not downloaded from PyPI
-- Clean separation of concerns: aggregator is independently importable
-
-**Negative:**
-- Two packages to manage in the wheel (`zae_limiter` + `zae_limiter_aggregator`)
-- Empty `__init__.py` stub is a packaging workaround (not a true standalone package)
-- `aws-lambda-builders` and `pip` remain as base dependencies
-
-## Alternatives Considered
-
-### Lambda Layers
-Rejected because: LocalStack free tier does not support Lambda Layers, breaking local development.
-
-### Separate PyPI package (zae-limiter-lambda)
-Rejected because: Requires shipping a zip file artifact and keeping two packages in sync, adding maintenance burden.
-
-### Docker-based builds (SAM/CDK)
-Rejected because: Requires Docker installed on the build machine, adding a heavy dependency for what should be a lightweight CLI operation.
-
-### pip --platform with --only-binary
-Rejected because: Only works for packages with pre-built wheels; fails for packages requiring compilation, and aws-lambda-builders already wraps this approach with better error handling.
-
-### Bundle full zae_limiter with all deps
-Rejected because: Produces ~17 MB zip with unnecessary packages (aioboto3, aiohttp, click, pip) that the aggregator never imports.
+- When one of the two functions starts to import another module of `zae_limiter`, that module has to
+  be added to the list its builder copies. A test reads the built zip and fails when an import is
+  missing.
+- `aws-lambda-builders` and `pip` are dependencies of every install, also of one that never deploys.
+- The packages are chosen for the Python version of the machine that deploys, and the function can
+  run another version (#792).

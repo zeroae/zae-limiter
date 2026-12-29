@@ -1,50 +1,34 @@
-# ADR-009: Schema Version Migration System
+# ADR-009: A version record in the table tells a client whether it fits
 
-**Status:** Accepted
-**Date:** 2026-01-10
-**PR:** [#15](https://github.com/zeroae/zae-limiter/pull/15)
-**Milestone:** v0.1.0
+Status: Accepted
 
-## Context
+The client library, the Lambda functions and the stored data are upgraded at different times. When
+nothing records what is deployed, a client cannot tell that it does not fit, and it may read or
+write data wrongly without an error. So the table has a version record with the schema version, the
+version of the Lambda code and the lowest client version allowed.
 
-As the library evolves, DynamoDB schema changes may be required. Without version tracking:
+`Repository.open()`, `Repository.connect()` and `Repository.builder().build()` read the record. They
+refuse a client below the lowest version allowed, and a client whose major version is not that of
+the schema. When the Lambda code is older than the client, `open()` and `build()` update it unless
+told not to, and `connect()` refuses.
 
-- Clients can't detect incompatible infrastructure
-- No mechanism to run schema migrations
-- Lambda and client code can drift out of sync
-- Rolling updates are unsafe
+This tracking does not by itself keep an older client out. It compares only the major version of the
+schema, so it refuses no 0.x client. A writer that stores something an older client would misread
+can raise the lowest version allowed. [ADR-141](141-reset-after-version-gate.md) does that for
+limits with `reset_after`.
 
-## Decision
+Changes to stored data are registered as migrations. Nothing in the library runs them by itself. An
+operator calls `apply_migrations()`.
 
-Implement version tracking in both DynamoDB and CloudFormation, with a migration framework for schema changes.
+## Considered Options
 
-**Components:**
-
-1. **Version record**: `PK=SYSTEM#, SK=#VERSION` stores current schema version
-2. **Stack tags**: CloudFormation stack tagged with `SchemaVersion`
-3. **Lambda env var**: `SCHEMA_VERSION` for runtime compatibility checks
-4. **Migration registry**: Python framework for versioned migrations
-
-**Client parameters:**
-- `auto_update`: Auto-update Lambda on version mismatch (default: True, configured via `RepositoryBuilder.auto_update()`)
-
-*Note: `strict_version` and `skip_version_check` were removed in v0.10.0 when version management moved from RateLimiter to Repository/RepositoryBuilder.*
+- **Version tags on the stack alone.** The stack has them too, but an application needs
+  CloudFormation permissions to read them. The policies that the library creates do not grant those.
+- **A parameter in AWS Systems Manager.** An application would need one more service and permissions
+  for it.
 
 ## Consequences
 
-**Positive:**
-- Safe rolling updates: detect incompatibility before operations
-- Automated Lambda updates when client library upgraded
-- Migration framework ready for future schema changes
-- Clear versioning across all components
-
-**Negative:**
-- Additional DynamoDB read on first operation (version check)
-- Complexity in version comparison logic
-- Migrations must be backward-compatible or coordinated
-
-## Alternatives Considered
-
-- **No versioning**: Rejected; silent failures on schema mismatch, unsafe upgrades
-- **Stack tags only**: Rejected; doesn't help Lambda or clients detect issues at runtime
-- **External version store (SSM)**: Rejected; adds dependency, latency, different IAM permissions
+- The version is checked when a repository is opened. A process that is already running is not
+  refused until it opens a repository again.
+- A `Repository` made with its deprecated constructor does not run this check.

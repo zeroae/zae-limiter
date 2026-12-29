@@ -1,79 +1,87 @@
 # ADR-145: A sharded quota conserves its allowance
 
-**Status:** Accepted (amended by [ADR-148](148-multi-resource-acquire.md): a dropped move grants 0; by [ADR-149](149-reset-and-top-up.md): I1, I7, I8 count operator top-ups)
-**Date:** 2026-09-28
-**Issue:** [#637](https://github.com/zeroae/zae-limiter/issues/637), [#642](https://github.com/zeroae/zae-limiter/issues/642)
-**Related:** ADR-133, ADR-134, ADR-137, [ADR-140](140-duration-window-shard-coherence.md), [#587](https://github.com/zeroae/zae-limiter/issues/587), [#477](https://github.com/zeroae/zae-limiter/issues/477)
+Status: Accepted
 
-## Context
+A quota does not refill between resets ([ADR-137](137-reset-replaces-drip.md)). On a sharded entity
+each shard holds a part of the period's allowance, so when the shard count doubles, the new shards
+must be funded without creating or destroying allowance. The balances cannot say how. A shard
+created after a reset is owed a share of its own, while a shard split off a sibling is owed only
+what that sibling still holds, and both cases look the same in the tokens.
 
-A quota (ADR-137) never drips, so on a sharded entity each shard holds a slice of the
-period's allowance and nothing refills it before the next reset. When a doubling adds
-shards, the allowance must be divided among them without being created or destroyed.
+So a quota shard records the shard count that its current grant was sized at, its grant count. A
+grant at count `g` on shard `i` covers every slot `j` where `j % g` equals `i % g`: the shard's own
+slot, and those split off it later. Seeding adds a quota to a shard that exists without it. When a
+quota is created or seeded on a shard of a sharded entity, the shard is funded by a move: it takes
+up to one share from the sibling whose current grant covers its slot. It gets a fresh share only
+when no such sibling exists. The aggregator funds the quota shards that it creates by the same rule,
+and leaves a shard to the client when it cannot size the funding safely.
 
-Until now the only record of a shard's slice was its balance. The #587 reclaim clamped
-every sibling to the new share and kept one share for the new shard, discarding the
-rest (#637: a full, unspent quota of 1000 fell to 187 spendable after a 1→32 walk). A
-new or seeded shard was granted a full share unless a sibling visibly held a surplus,
-so a share already granted at a lower count and spent was granted again (#642: 1250 and
-1300 admitted against 1000). Both follow from one gap: nothing records how much of the
-period's allowance each shard was handed.
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-28-quota-shard-grant-design.md)
+has the model, the races and the numbers. Code and tests cite the rules below by label. `C` is the
+quota's capacity in force and `S` is the shard count. A share is `C // S`.
 
-Balances alone cannot close it. A shard created after a reset is owed its own share,
-while a shard split off a sibling granted at a lower count is owed only what that
-sibling still holds; the two look identical in the tokens.
+- **I1.** Within a period, tokens only move between shards. New ones come only from a reset or a
+  window roll, from a fresh share for a slot that no current grant covers, and from an operator's
+  top-up, which adds exactly its amount ([ADR-149](149-reset-and-top-up.md)).
+- **I2.** Within a period, the grants made by a reset, a roll or as a fresh share cover separate
+  slots, so the shares that they stand for add up to at most `C`. A grant made by a move lies inside
+  its donor's. R6 and R7 give the two exceptions.
+- **I3.** A grant count is written when a grant is made, by a reset, roll, create or seed, and it is
+  the count that the grant was sized at. The only other writes record the size of an old grant that
+  has none recorded, and change nothing about that grant. The fast path never writes it.
+- **I4.** A write that makes a grant on an existing item requires that the item's shard count has
+  not risen since the grant was sized. A doubling that lands in between makes the write fail.
+- **I5.** A move is atomic: the donor's debit and the receiving shard's credit are in one
+  transaction. When the request itself is rejected, that transaction is still sent, with nothing
+  consumed.
+- **I6.** Only a sibling whose grant belongs to the current period may donate or cover a slot.
+- **I7.** A quota shard's ceiling is `C` divided by its grant count, plus the shard's part of this
+  period's top-ups. It is not `C // S`.
+- **I8.** Within a period, and while `C` does not change, three amounts add up to `C` plus the
+  period's top-ups: the tokens debited and not returned, the tokens that current grants still hold,
+  and the shares still to be granted. Integer division can lower that total. R6 and R7 give the two
+  cases that raise it. An operator's reset, or a collapse of the shards
+  ([ADR-157](157-collapse-over-sharded-buckets.md)), ends the period early. When `C` is lowered
+  during the period, a split bucket can keep more than the new quota until its next reset (#994).
+- **R5.** A sibling that still stores the lower shard count after a doubling would reset at that
+  count and cover a slot that another shard was granted. Its count is therefore raised before a
+  fresh share is granted, and I4 stops a reset that a doubling overtakes. The raise also records the
+  size of an old grant that has none recorded.
+- **R6.** This label has two meanings. A client whose cached config is older than the quota creates
+  a shard without it, and a later request seeds it by the rule above. It is also the first period
+  after an upgrade from v0.14, whose items record no grant count. A doubling that raises such an
+  item's shard count without recording the size of its grant makes the grant read as smaller than it
+  was. A slot that the item still holds tokens for can then be granted again: at most one old share,
+  once. The item's next reset records its grant.
+- **R7.** This label has two meanings. A shard whose create lands after a doubling that it did not
+  plan for is raised to the new count at once. In that period one new share can be granted twice,
+  once. If the raise fails, this can repeat each period until a later raise reaches the shard. It is
+  also how an item with no grant count is read: as granted at the shard count it stores. An item
+  that holds more than one share at that count may have been granted at a smaller one. Whoever funds
+  another shard from it, or records the size of that old grant, uses the count that its balance
+  implies.
 
-## Decision
+## Considered Options
 
-Every quota shard must record the shard count its current-period grant was sized at,
-and a new or seeded quota shard must be funded by an atomic move from the
-current-period sibling whose grant covers its slot, receiving fresh allowance only
-when no such sibling exists. This supersedes ADR-133's sizing and create-race clauses
-for quota limits; ADR-133 still governs dripping limits.
+- **Cut every sibling down to the new share, and give the new shard what was cut.** We did this
+  (#587), and dropped it because it lost and created allowance. An unspent quota of 1000 fell to 187
+  over a walk from 1 to 32 shards (#637). A slot that a sibling had been granted and had spent was
+  granted again, which admitted 1250 and 1300 against 1000 (#642).
+- **The full capacity on every shard.** Each shard could then admit the whole quota in every period.
+- **Borrow from a sibling when a shard rejects.** An entity that is truly out would lose its
+  rejection without a read. How a limit is divided over shards is still open in #477.
+- **Record the unclaimed remainder with no item that holds it.** Two shards created at the same time
+  would both claim it.
+- **One allowance item per entity.** Every shard creation would write to that one item, which is the
+  hot partition that sharding exists to avoid.
 
 ## Consequences
 
-**Positive:**
-- A doubling neither creates nor destroys quota allowance: per period, admitted plus
-  held plus still-grantable equals the configured capacity, apart from the bounded
-  residuals below.
-- #637 and #642 close together, including the aggregator's proactive clone.
-- The speculative fast path is untouched.
-
-**Negative:**
-- A quota shard's ceiling is its grant, not `capacity // shard_count`, so balances
-  across shards can be uneven, and a draw on an empty shard can reject while the
-  entity holds tokens elsewhere, until the next reset.
-- A shard creation that moves tokens is a transaction, and can conflict with writes
-  on a busy donor.
-- A create is not pinned to the count it planned at: a doubling that lands before its write
-  cannot reach a shard that does not exist yet. The creator reads shard 0's count after the
-  write and raises the new shard (1 RCU per quota shard creation), so it never resets at the
-  stale count, but within that period one new share can be granted twice, once.
-- A shard written before the record exists is read as granted at its stored count (or a lower
-  one its balance implies), so #642's residual survives at most one period after upgrade. Within
-  that period a count raise that does not also record the old grant size — the client's plain
-  doubling propagation, the aggregator's when it cannot read the siblings, or any older writer —
-  can make such a shard read as covering fewer slots than it was granted for, and a later shard
-  can then be granted a slot it still holds tokens for: up to one old share, once, until its next
-  reset records the grant.
-- A rejected request that moves tokens onto a shard it creates or seeds commits the move with
-  nothing consumed, so the tokens are never lost; if it also opened a session window
-  ([ADR-139](139-duration-reset-windows.md)), that window is anchored by a rejected request.
-- The aggregator does not pre-create a quota shard whose funding it cannot size safely from the
-  record it holds; the client creates that shard on first use.
-- The rule applies to the `divided` sharding regime; the choice of regime is #477.
-
-## Alternatives Considered
-
-### Full capacity per shard, refill divided
-Rejected: burst after idle reaches `shard_count × capacity`, and a quota would grant that per period.
-
-### Borrow tokens from a sibling on rejection
-Rejected: a genuinely exhausted entity would lose its free fast rejection; it belongs to #477.
-
-### A grant amount with no holding item
-Rejected: two concurrent creators both claim the same unheld remainder.
-
-### One per-entity allowance item
-Rejected: a write per shard creation on one hot item reintroduces the partition limit sharding avoids.
+- Shards can be uneven until the next reset. A shard whose donor was spent starts with nothing, so a
+  request can be rejected on it while another shard still holds tokens.
+- A donor is often the busiest shard, so a move can lose to other writes. It is planned again once.
+  After a second loss the slot gets 0, and so it does when the moves of a multi-resource acquire do
+  not fit in one transaction ([ADR-148](148-multi-resource-acquire.md)). A shard that is stored with
+  0 stays empty until the next reset or top-up.
+- A rejected request can open a session window, when the transaction that carries its move is the
+  one that starts the window ([ADR-139](139-duration-reset-windows.md)).
