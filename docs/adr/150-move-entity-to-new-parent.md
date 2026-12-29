@@ -47,8 +47,8 @@ has the race and the decisions D1 to D7 that code and tests cite.
 
 ## Consequences
 
-- A move writes to every bucket of the entity. Until the fan-out reaches a bucket, a request on it
-  may still charge the old parent.
+- A move costs a write for each bucket of the entity that it reaches. Until the fan-out reaches a
+  bucket, a request on it may still charge the old parent.
 - Creating a bucket with the owner check takes a transaction. That costs more than a plain write,
   and it needs the permission `dynamodb:ConditionCheckItem`, which a custom IAM policy must grant.
 - The index that lists the buckets lags. A bucket that was created just before the move can be
