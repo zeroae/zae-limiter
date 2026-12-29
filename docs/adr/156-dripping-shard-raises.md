@@ -16,10 +16,10 @@ from it (#857).
 The transaction is pinned on what the raise read. A raise happens when a shard takes about 1000
 writes a second, and those writes would keep breaking the pins. The raise therefore first puts a
 raise marker with a short deadline on each shard. While the marker is live, no other write moves a
-fill instant on that shard. A new request that meets it is answered as contended, with a wait of a
-tenth of a second (#724). A debit, a refund, a limit change or a reset waits until the deadline at
-most. A marker past its deadline is ignored, because the pins keep the raise correct and not the
-marker.
+fill instant on that shard. A new request that meets it is not admitted there. It usually gets the
+contended 429, with a wait of a tenth of a second (#724). A debit, a refund, a limit change or a
+reset waits until the deadline at most. A marker past its deadline is ignored, because the pins keep
+the raise correct and not the marker.
 
 A shard can also go missing on its own, because each shard has its own TTL
 ([ADR-136](136-entity-config-bucket-ttl.md)). A missing shard that a request creates holds its

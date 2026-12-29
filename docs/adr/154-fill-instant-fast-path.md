@@ -23,7 +23,7 @@ how often earlier requests found it full. When a write fails, it chooses again f
 the failure returns. It keeps the same `t`, because admissions by others only move the fill instant
 later (Theorem 3(b)). An image can pick the write or reject the request, but only a write whose
 condition held admits it. Refunds that land in between can keep a request undecided (Theorem 3(c)),
-so after a fixed number of writes it gets the contended 429 (#724). That number covers the whole
+so after a limited number of writes it gets the contended 429 (#724). That number covers the whole
 request, with its cascade parent and its other resources, except on the paths that #930 lists. What
 the two writes cannot express, such as a schedule boundary since the last write, goes to the slow
 path.
