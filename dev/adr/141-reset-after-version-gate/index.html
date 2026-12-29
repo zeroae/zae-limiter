@@ -3156,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3184,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3240,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3296,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3324,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3352,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3433,21 +3433,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3462,78 +3451,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#gate-writers-on-client_min_version-alone" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Gate writers on client_min_version alone
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#bump-the-schema-major-so-old-clients-raise-incompatibleschemaerror" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Bump the schema major so old clients raise IncompatibleSchemaError
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-stored-flag-old-clients-already-reject" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A stored flag old clients already reject
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#trust-the-stacks-enableaggregator-parameter-to-earn-the-stamp" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Trust the stack's EnableAggregator parameter to earn the stamp
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#hide-the-configuration-from-pre-v015-readers" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hide the configuration from pre-v0.15 readers
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3609,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3617,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3672,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3701,78 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#gate-writers-on-client_min_version-alone" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Gate writers on client_min_version alone
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#bump-the-schema-major-so-old-clients-raise-incompatibleschemaerror" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Bump the schema major so old clients raise IncompatibleSchemaError
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-stored-flag-old-clients-already-reject" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A stored flag old clients already reject
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#trust-the-stacks-enableaggregator-parameter-to-earn-the-stamp" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Trust the stack's EnableAggregator parameter to earn the stamp
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#hide-the-configuration-from-pre-v015-readers" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hide the configuration from pre-v0.15 readers
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3804,71 +3946,57 @@
 
 
 <h1 id="adr-141-storing-a-reset_after-limit-is-gated-on-reader-versions">ADR-141: Storing a reset_after limit is gated on reader versions<a class="headerlink" href="#adr-141-storing-a-reset_after-limit-is-gated-on-reader-versions" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-09-27
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/638">#638</a>
-<strong>Related:</strong> <a href="../139-duration-reset-windows/">ADR-139</a>, ADR-137, ADR-009, <a href="https://github.com/zeroae/zae-limiter/issues/640">#640</a>, <a href="https://github.com/zeroae/zae-limiter/issues/644">#644</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>A reader predating <a href="../139-duration-reset-windows/">ADR-139</a> cannot read a <code>reset_after</code> limit.
-An old client sees a zero rate with no reset, which ADR-137 rejects: under <code>on_unavailable=block</code>
-every acquire on that level fails, and under <code>allow</code> every acquire is admitted with no limiting at
-all on that level. An old aggregator reads the quota as a dripping limit, so its
-proactive-sharding clone mints a fresh share per new shard — the #587 over-admission, where a
-v0.15 aggregator funds the clone by <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>'s move. An old
-provisioner stores a <code>reset_after</code> manifest limit as a dripping one.</p>
-<p>The version record already carries <code>lambda_version</code> and <code>client_min_version</code>, but neither could
-be trusted. <code>lambda_version</code> was stamped by writers that had not necessarily updated both Lambdas
-(a <code>deploy</code> on an existing stack pushes code but never adds or removes a function), and
-<code>client_min_version</code> was reset to <code>0.0.0</code> by every Lambda update and ignored by clients, which
-fell through an incompatible check with no flag set. There is one aggregator per stack, so its
-version is the one reader a writer can verify; old clients cannot be made to fail closed from a
-newer build. The options, the owner's 2026-09-26 decision, and the mechanics are in #638 and
-CLAUDE.md "Version gate (#638)".</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Every writer of a <code>reset_after</code> limit — config setters, the provisioner, and an <code>acquire()</code>
-limits override — must refuse it unless <code>lambda_version</code> is at least 0.15.0 or equals the
-writer's own build, and a config write it admits must raise <code>client_min_version</code> to 0.15.0
-(capped at a development writer's own build), which no writer may lower and below which clients
-from v0.15.0 on must refuse to run. A writer may stamp <code>lambda_version</code> with its build only when
-it created the stack in that call, or when the aggregator and the provisioner each either had
-code pushed in that run or do not exist.</p>
+<p>Status: Accepted</p>
+<p>A session quota is a limit with a <code>reset_after</code> duration (<a href="../139-duration-reset-windows/">ADR-139</a>).
+Lambda functions older than v0.15 misread it. The aggregator takes it for a limit that drips, so
+each shard that it creates gets a fresh share, and the entity gets more than its quota. The
+provisioner stores a session quota from a manifest as a limit that drips. A stack has at most one of
+each function, so a writer can check their version before it stores such a limit. It has no such way
+to check the clients.</p>
+<p>So a writer refuses a session quota unless the stack's version record says that the Lambda functions
+are v0.15.0 or later, or that they are the writer's own build. A development build needs the second
+case, because its number can be lower than that of the release. A missing record or an unknown
+version means a refusal. This gate covers config that a client or the provisioner stores, and limits
+passed to <code>acquire()</code>, because those are written to the bucket.</p>
+<p>A writer that stores a session quota as config also raises the lowest client version in the record,
+<code>client_min_version</code>, to 0.15.0. A development build with a lower number raises it to its own
+version. From v0.15.0 on, a deployment or an upgrade leaves that value as it is, and a client that
+is older than it refuses to open the stack.</p>
+<p>The gate works only if the version in the record is true. So a writer records its own version there
+only when it has just created the stack, or when it has updated both functions in that run. A
+function that does not exist needs no update.</p>
+<p>Later features use the same gate with a version of their own: a cascade policy for each resource
+(<a href="../146-per-resource-cascade-policy/">ADR-146</a>), a top-up of a quota
+(<a href="../149-reset-and-top-up/">ADR-149</a>), a new parent for an entity
+(<a href="../150-move-entity-to-new-parent/">ADR-150</a>), soft limits and bypass
+(<a href="../151-non-enforcing-limits/">ADR-151</a>), and bringing a split bucket back to one shard
+(<a href="../157-collapse-over-sharded-buckets/">ADR-157</a>).</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Only the lowest client version.</strong> Version 0.14 ignores that value, so it would stop neither a
+  v0.14 client nor a v0.14 aggregator.</li>
+<li><strong>A new major version of the schema.</strong> Older clients refuse to open such a table. But that shuts
+  out each 0.x client, and the table needs a migration.</li>
+<li><strong>A flag in the config that old clients reject.</strong> An old client with <code>on_unavailable="allow"</code>
+  would then admit requests without a limit.</li>
+<li><strong>The stack's <code>EnableAggregator</code> setting as proof that there is no aggregator.</strong> The setting can
+  be on while the function does not exist, because the template also needs a role for it. The writer
+  asks Lambda whether the function exists.</li>
+<li><strong>Only hiding the limit from old readers.</strong> We do that as well
+  (<a href="../142-hide-reset-after-config/">ADR-142</a>). It protects the config, but an old aggregator reads
+  the bucket.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- A pre-v0.15 aggregator or provisioner can no longer be handed a limit it would misread.
-- One predicate decides the stamp for CLI <code>deploy</code>, CLI <code>upgrade</code>, infrastructure provisioning,
-  <code>open()</code>'s record initialization and its Lambda auto-update, so the rule cannot drift between
-  them.
-- A missing record or unknown Lambda version fails closed and names its remedy.
-- <code>client_min_version</code> becomes a working field, so the next incompatible feature is protected by
-  the same ratchet without new machinery.
-- Writes of every other limit pay nothing.</p>
-<p><strong>Negative:</strong>
-- Nothing makes a v0.14 client fail closed; it does not enforce the session limit, and every
-  client must still be upgraded before one is relied on (see <a href="../142-hide-reset-after-config/">ADR-142</a>).
-- The gate holds only at write time: a v0.14 CLI can later put the old Lambdas back, and a v0.14
-  <code>upgrade</code> also resets the minimum. Never run a v0.14 CLI against such a stack.
-- The minimum, and the override gate's cached Lambda version, are checked when a repository
-  opens, so a long-lived process is not refused until it restarts.
-- A refused CloudFormation update whose previous properties also carried <code>reset_after</code> leaves the
-  stack in <code>UPDATE_ROLLBACK_FAILED</code>, needing a manual rollback continuation.
-- <code>deploy</code> performs no minimum check of its own, and <code>--no-aggregator</code> stacks get no exemption
-  in the gate; <code>zae-limiter upgrade</code> and <code>open(auto_update=True)</code> push only to the Lambdas a
-  stack has, so they are the remedy on every stack shape (#644).</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="gate-writers-on-client_min_version-alone">Gate writers on <code>client_min_version</code> alone<a class="headerlink" href="#gate-writers-on-client_min_version-alone" title="Permanent link">&para;</a></h3>
-<p>Rejected because: v0.14 ignores that field, so it stops neither v0.14 clients nor the v0.14
-aggregator.</p>
-<h3 id="bump-the-schema-major-so-old-clients-raise-incompatibleschemaerror">Bump the schema major so old clients raise <code>IncompatibleSchemaError</code><a class="headerlink" href="#bump-the-schema-major-so-old-clients-raise-incompatibleschemaerror" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it breaks every v0.x client on the table and needs a migration.</p>
-<h3 id="a-stored-flag-old-clients-already-reject">A stored flag old clients already reject<a class="headerlink" href="#a-stored-flag-old-clients-already-reject" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it fails exactly as today, and so still fails open under <code>allow</code>.</p>
-<h3 id="trust-the-stacks-enableaggregator-parameter-to-earn-the-stamp">Trust the stack's <code>EnableAggregator</code> parameter to earn the stamp<a class="headerlink" href="#trust-the-stacks-enableaggregator-parameter-to-earn-the-stamp" title="Permanent link">&para;</a></h3>
-<p>Rejected because: the function does the reading, and the template creates it only when a role is
-also available.</p>
-<h3 id="hide-the-configuration-from-pre-v015-readers">Hide the configuration from pre-v0.15 readers<a class="headerlink" href="#hide-the-configuration-from-pre-v015-readers" title="Permanent link">&para;</a></h3>
-<p>Rejected as a replacement because: it hides the limit from old clients but cannot keep an old
-aggregator from cloning a bucket that carries one; adopted alongside this gate in
-<a href="../142-hide-reset-after-config/">ADR-142</a>.</p>
+<ul>
+<li>A client older than v0.15.0 ignores the lowest client version, and it does not enforce the session
+  quota.</li>
+<li>The check is made when a limit is stored. A v0.14 <code>deploy</code> or <code>upgrade</code> can put the old functions
+  back after that, and it sets the lowest client version back to 0.0.0.</li>
+<li>An old provisioner does not make the check. When CloudFormation sends it a manifest with a session
+  quota, it stores a limit that drips.</li>
+<li>The lowest client version is checked when a repository is opened, so a process that is already
+  running is not refused. <code>zae-limiter deploy</code> does not check it.</li>
+</ul>
 
 
 
@@ -3905,7 +4033,7 @@ aggregator from cloning a bucket that carries one; adopted alongside this gate i
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../140-duration-window-shard-coherence/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-140 Shards of one entity share one duration window">
+          <a href="../140-duration-window-shard-coherence/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-140 The shards of a bucket share one session window">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -3915,7 +4043,7 @@ aggregator from cloning a bucket that carries one; adopted alongside this gate i
                 Previous
               </span>
               <div class="md-ellipsis">
-                ADR-140 Shards of one entity share one duration window
+                ADR-140 The shards of a bucket share one session window
               </div>
             </div>
           </a>

@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-005-categorized-exception-hierarchy" class="md-skip">
+        <a href="#adr-005-exceptions-are-grouped-by-the-kind-of-failure" class="md-skip">
           Skip to content
         </a>
       
@@ -1901,43 +1901,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#consequences" class="md-nav__link">
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3247,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3275,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3331,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3387,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3415,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3443,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3548,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3556,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3611,43 +3886,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#consequences" class="md-nav__link">
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3681,45 +3923,23 @@
   
 
 
-<h1 id="adr-005-categorized-exception-hierarchy">ADR-005: Categorized Exception Hierarchy<a class="headerlink" href="#adr-005-categorized-exception-hierarchy" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-11
-<strong>PR:</strong> <a href="https://github.com/zeroae/zae-limiter/pull/53">#53</a>
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/29">#29</a>
-<strong>Milestone:</strong> v0.2.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The initial exception design had flat inheritance from <code>Exception</code>, making it difficult to catch categories of errors. <code>EntityNotFoundError</code> inherited from <code>RateLimitError</code> despite not being a rate limit issue. Users couldn't distinguish infrastructure failures from entity errors.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Implement categorized exception hierarchy with semantic grouping.</p>
-<p><strong>Hierarchy:</strong>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>ZAELimiterError (base)
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>├── RateLimitError (rate limiting)
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>│   ├── RateLimitExceeded
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>│   └── RateLimiterUnavailable
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>├── InfrastructureError (AWS/CloudFormation)
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>│   ├── StackCreationError
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>│   └── InfrastructureNotFoundError
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>├── EntityError (CRUD operations)
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>│   ├── EntityNotFoundError
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>│   └── EntityExistsError
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>└── VersionError (compatibility)
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    ├── VersionMismatchError
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    └── IncompatibleSchemaError
-</span></code></pre></div></p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Catch broad categories (<code>except RateLimitError</code>) or specific exceptions
-- Semantic clarity: exception type indicates problem domain
-- Follows Python conventions (<code>requests.RequestException</code>, etc.)
-- Backward compatible: existing catches still work</p>
-<p><strong>Negative:</strong>
-- More exception classes to maintain
-- Migration required for code catching moved exceptions (e.g., <code>EntityNotFoundError</code>)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
+<h1 id="adr-005-exceptions-are-grouped-by-the-kind-of-failure">ADR-005: Exceptions are grouped by the kind of failure<a class="headerlink" href="#adr-005-exceptions-are-grouped-by-the-kind-of-failure" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A caller could not handle one kind of failure with one <code>except</code>. Infrastructure errors had no common
+class, and <code>EntityNotFoundError</code> was a <code>RateLimitError</code>. So the public exceptions now derive from
+<code>ZAELimiterError</code>, and most of them from a group below it: rate limits, infrastructure, entities,
+versions or invalid input. A caller can catch a group or a single exception.</p>
+<p>Two exceptions are not where a reader may expect them:</p>
 <ul>
-<li><strong>Flat hierarchy</strong>: Rejected; no category-level catching, poor semantics</li>
-<li><strong>Error codes instead of types</strong>: Rejected; not Pythonic, loses type checking benefits</li>
-<li><strong>Fewer categories</strong>: Rejected; infrastructure vs entity distinction valuable for error handling</li>
+<li><code>RateLimiterUnavailable</code> is an <code>InfrastructureError</code>. So <code>except RateLimitError</code> does not catch an
+  outage.</li>
+<li><code>ResourceDisabled</code> is in no group. Waiting does not help, so it is not a <code>RateLimitError</code>
+  (<a href="../125-resource-disable/">ADR-125</a>).</li>
+</ul>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Some errors are not a <code>ZAELimiterError</code>. For example, <code>Limit</code> raises <code>ValueError</code> for a capacity
+  of zero.</li>
 </ul>
 
 

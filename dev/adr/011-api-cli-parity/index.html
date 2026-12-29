@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-011-apicli-interface-parity" class="md-skip">
+        <a href="#adr-011-a-user-facing-feature-gets-an-api-method-and-a-cli-command" class="md-skip">
           Skip to content
         </a>
       
@@ -2069,21 +2069,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2095,17 +2084,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3247,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3275,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3331,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3387,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3415,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3443,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3548,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3556,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3611,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3637,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3681,82 +3945,23 @@
   
 
 
-<h1 id="adr-011-apicli-interface-parity">ADR-011: API/CLI Interface Parity<a class="headerlink" href="#adr-011-apicli-interface-parity" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-15
-<strong>PRs:</strong> <a href="https://github.com/zeroae/zae-limiter/pull/141">#141</a>, <a href="https://github.com/zeroae/zae-limiter/pull/153">#153</a>, <a href="https://github.com/zeroae/zae-limiter/pull/188">#188</a>
-<strong>Milestone:</strong> v0.3.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>zae-limiter serves two distinct user personas:</p>
-<ol>
-<li><strong>Developers</strong> integrate rate limiting into applications via Python API</li>
-<li><strong>Operators</strong> manage infrastructure, debug issues, and run reports via CLI</li>
-</ol>
-<p>Early development added features to one interface without considering the other, creating gaps:
-- <code>get_status()</code> existed in API but no CLI equivalent
-- <code>audit list</code> existed in CLI but no API method
-- Naming inconsistencies between interfaces</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Maintain interface parity with explicit exceptions based on use case.</p>
-<p><strong>Parity matrix:</strong></p>
-<table>
-<thead>
-<tr>
-<th>Feature Type</th>
-<th>API</th>
-<th>CLI</th>
-<th>Rationale</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Infrastructure ops</td>
-<td>✅</td>
-<td>✅</td>
-<td>Both personas manage stacks</td>
-</tr>
-<tr>
-<td>Data queries</td>
-<td>✅</td>
-<td>✅</td>
-<td>Debugging from code or terminal</td>
-</tr>
-<tr>
-<td>Admin actions</td>
-<td>✅</td>
-<td>✅</td>
-<td>Automation needs both</td>
-</tr>
-<tr>
-<td>Runtime limiting</td>
-<td>✅</td>
-<td>❌</td>
-<td>Only meaningful in application context</td>
-</tr>
-<tr>
-<td>Template exports</td>
-<td>❌</td>
-<td>✅</td>
-<td>One-time ops task, not programmatic</td>
-</tr>
-</tbody>
-</table>
-<p><strong>Naming alignment:</strong> API method names map predictably to CLI commands.</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Consistent user experience across interfaces
-- Features discoverable in both contexts
-- Automation scripts can use either interface
-- Documentation covers both without gaps</p>
-<p><strong>Negative:</strong>
-- More implementation work per feature (two interfaces)
-- Must maintain naming discipline across interfaces
-- Some features feel forced in one interface (e.g., <code>cfn-template</code> as API)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
+<h1 id="adr-011-a-user-facing-feature-gets-an-api-method-and-a-cli-command">ADR-011: A user-facing feature gets an API method and a CLI command<a class="headerlink" href="#adr-011-a-user-facing-feature-gets-an-api-method-and-a-cli-command" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>Developers call the Python API, and operators use the CLI. Early features were added to one of the
+two, and people who used the other one missed them. So a new user-facing feature gets both a method
+and a command, with similar names, unless it makes sense in one of them only. <code>acquire()</code> has no
+command, because an application calls it for each request. Local development, load tests and
+template export are commands only, because a person runs them from a terminal.
+<code>.claude/rules/api-cli-parity.md</code> lists which kinds of feature need which.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>CLI wraps API only</strong>: Rejected; some operations are CLI-native (interactive prompts, template export)</li>
-<li><strong>API only</strong>: Rejected; operators need CLI for shell scripts and debugging</li>
-<li><strong>No parity requirement</strong>: Rejected; leads to fragmented UX and documentation gaps</li>
+<li><strong>A CLI that only wraps API methods.</strong> Some commands have no method to wrap, such as those that
+  ask the user questions.</li>
+</ul>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>No test checks the rule, and some features have one side only. <code>delete_entity()</code> has no command,
+  and <code>limits plan</code>, <code>limits apply</code> and <code>limits diff</code> have no method.</li>
 </ul>
 
 

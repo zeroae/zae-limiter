@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-110-deprecation-strategy-for-ratelimiter-constructor" class="md-skip">
+        <a href="#adr-110-ratelimiter-takes-a-repository-and-its-old-parameters-are-deprecated-until-100" class="md-skip">
           Skip to content
         </a>
       
@@ -2459,21 +2459,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2488,56 +2477,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-parameters-add-repository-as-optional" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep Parameters, Add Repository as Optional
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#remove-immediately-breaking-change" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Remove Immediately (Breaking Change)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#factory-method-ratelimiterfrom_repository" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Factory Method (RateLimiter.from_repository())
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3679,56 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-parameters-add-repository-as-optional" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep Parameters, Add Repository as Optional
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#remove-immediately-breaking-change" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Remove Immediately (Breaking Change)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#factory-method-ratelimiterfrom_repository" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Factory Method (RateLimiter.from_repository())
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,64 +3945,31 @@
   
 
 
-<h1 id="adr-110-deprecation-strategy-for-ratelimiter-constructor">ADR-110: Deprecation Strategy for RateLimiter Constructor<a class="headerlink" href="#adr-110-deprecation-strategy-for-ratelimiter-constructor" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-19
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/150">#150</a>
-<strong>Milestone:</strong> v0.5.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The <code>RateLimiter</code> constructor conflates business logic (<code>on_unavailable</code>) with data access configuration (<code>name</code>, <code>region</code>, <code>endpoint_url</code>, <code>stack_options</code>). Per ADR-108, Repository should own data access and infrastructure, while RateLimiter owns only business logic. This requires deprecating the old constructor parameters.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Deprecate <code>name</code>, <code>region</code>, <code>endpoint_url</code>, and <code>stack_options</code> parameters on <code>RateLimiter</code> and <code>SyncRateLimiter</code>. Introduce a <code>repository</code> parameter accepting <code>RepositoryProtocol</code>.</p>
-<p><strong>Deprecation rules:</strong>
-1. Old parameters emit <code>DeprecationWarning</code> with <code>stacklevel=2</code>
-2. Passing both <code>repository</code> and <code>name</code> raises <code>ValueError</code>
-3. When neither provided, default to <code>Repository(name="limiter")</code> for backward compatibility
-4. Applies to both <code>RateLimiter</code> and <code>SyncRateLimiter</code></p>
-<p><strong>Timeline:</strong></p>
-<table>
-<thead>
-<tr>
-<th>Version</th>
-<th>Behavior</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>v0.4.x</td>
-<td>Only old signature</td>
-</tr>
-<tr>
-<td>v0.5.0</td>
-<td>Both work; old emits warning</td>
-</tr>
-<tr>
-<td>v0.6.0–v1.x</td>
-<td>Warning remains</td>
-</tr>
-<tr>
-<td>v2.0.0</td>
-<td>Old parameters removed</td>
-</tr>
-</tbody>
-</table>
-<p>See <a href="https://github.com/zeroae/zae-limiter/issues/150">#150</a> for migration guide and examples.</p>
+<h1 id="adr-110-ratelimiter-takes-a-repository-and-its-old-parameters-are-deprecated-until-100">ADR-110: <code>RateLimiter</code> takes a repository, and its old parameters are deprecated until 1.0.0<a class="headerlink" href="#adr-110-ratelimiter-takes-a-repository-and-its-old-parameters-are-deprecated-until-100" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p><code>RateLimiter</code> once took the name, region, endpoint and stack options of its table, although storage
+is the job of the repository (<a href="../108-repository-protocol/">ADR-108</a>). It now takes a <code>repository</code>.
+The old parameters still work and emit a <code>DeprecationWarning</code>, so that users can change their code
+in their own time. They will be removed in version 1.0.0. Passing a repository together with one of
+them raises a <code>ValueError</code>, because the limiter could not tell which table is meant.
+<code>SyncRateLimiter</code> does the same.</p>
+<p><code>on_unavailable</code>, <code>auto_update</code> and <code>bucket_ttl_refill_multiplier</code> are deprecated too, because they
+are now settings of the repository or of the stored config. So is the constructor of <code>Repository</code>
+itself, in favour of <code>Repository.open()</code>, <code>Repository.connect()</code> and <code>Repository.builder()</code>.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Removing the old parameters at once.</strong> Every user would have had to change their code to
+  upgrade.</li>
+<li><strong>A second constructor, <code>RateLimiter.from_repository()</code>.</strong> There would be two right ways to make a
+  limiter.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Clear separation of concerns
-- Enables mock repositories for testing
-- Gradual migration with 1+ major version cycle</p>
-<p><strong>Negative:</strong>
-- More verbose construction
-- Users must migrate before v2.0.0
-- Docs must cover both patterns during transition</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-parameters-add-repository-as-optional">Keep Parameters, Add Repository as Optional<a class="headerlink" href="#keep-parameters-add-repository-as-optional" title="Permanent link">&para;</a></h3>
-<p>Rejected: Creates ambiguity; doesn't achieve separation goal.</p>
-<h3 id="remove-immediately-breaking-change">Remove Immediately (Breaking Change)<a class="headerlink" href="#remove-immediately-breaking-change" title="Permanent link">&para;</a></h3>
-<p>Rejected: Violates semver; users face immediate breakage.</p>
-<h3 id="factory-method-ratelimiterfrom_repository">Factory Method (<code>RateLimiter.from_repository()</code>)<a class="headerlink" href="#factory-method-ratelimiterfrom_repository" title="Permanent link">&para;</a></h3>
-<p>Rejected: Two "right" ways; cleaner to have single constructor with deprecation.</p>
+<ul>
+<li><code>RateLimiter()</code> with no arguments still works, with a warning. It uses a table named <code>limiter</code>,
+  while <code>Repository.open()</code> uses one named <code>zae-limiter</code> by default.</li>
+<li><code>RateLimiter</code> ignores <code>auto_update</code>. It also ignores <code>on_unavailable</code> and
+  <code>bucket_ttl_refill_multiplier</code> when it is given a repository (#985).</li>
+</ul>
 
 
 

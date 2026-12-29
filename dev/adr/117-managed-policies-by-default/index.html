@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-117-managed-policies-by-default" class="md-skip">
+        <a href="#adr-117-the-stack-creates-managed-policies-by-default-and-roles-only-on-request" class="md-skip">
           Skip to content
         </a>
       
@@ -2820,82 +2820,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-roles-as-default-add-policies-as-opt-in" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep roles as default, add policies as opt-in
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#output-policy-documents-in-stack-outputs-instead-of-managed-policies" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output policy documents in stack outputs instead of managed policies
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#restricted-iam-environments" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Restricted IAM Environments
+        Considered Options
       
     </span>
   </a>
@@ -3286,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,82 +3886,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-roles-as-default-add-policies-as-opt-in" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep roles as default, add policies as opt-in
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#output-policy-documents-in-stack-outputs-instead-of-managed-policies" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output policy documents in stack outputs instead of managed policies
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#restricted-iam-environments" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Restricted IAM Environments
+        Considered Options
       
     </span>
   </a>
@@ -3759,93 +3923,31 @@
   
 
 
-<h1 id="adr-117-managed-policies-by-default">ADR-117: Managed Policies by Default<a class="headerlink" href="#adr-117-managed-policies-by-default" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-31
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/272">#272</a>
-<strong>Supersedes:</strong> ADR-107 (partial)</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>ADR-107 introduced IAM roles (AppRole, AdminRole, ReadOnlyRole) with inline policies as the default deployment option. However, this couples infrastructure to user IAM configuration: users who want to attach permissions to their own roles or users must either parse the CloudFormation template to extract policy documents, or accept redundant roles in their account.</p>
-<p>Many enterprise environments require consistent IAM role naming conventions, use federated identity, or have existing roles that need rate limiter access. Creating managed policies instead of roles provides the same least-privilege permissions while giving users flexibility to attach policies to their preferred principals.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>The CloudFormation stack creates three IAM managed policies (AppPolicy, AdminPolicy, ReadOnlyPolicy) by default. IAM roles are opt-in via <code>--create-iam-roles</code> flag or <code>StackOptions.create_iam_roles=True</code>. When roles are created, they attach the managed policies rather than using inline policies.</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Users can attach policies to existing roles, users, or federated identities
-- Policies are always created, providing documentation of required permissions
-- Roles remain available for simple deployments via opt-in flag
-- No duplicate permission definitions (roles reference managed policies)
-- Policy ARNs exported for easy integration with external tooling</p>
-<p><strong>Negative:</strong>
-- Breaking change: existing deployments expecting roles must add <code>--create-iam-roles</code>
-- Three IAM managed policies per stack regardless of whether roles are needed</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-roles-as-default-add-policies-as-opt-in">Keep roles as default, add policies as opt-in<a class="headerlink" href="#keep-roles-as-default-add-policies-as-opt-in" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Policies are universally useful (attach to any principal), while roles are only useful for simple deployments.</p>
-<h3 id="output-policy-documents-in-stack-outputs-instead-of-managed-policies">Output policy documents in stack outputs instead of managed policies<a class="headerlink" href="#output-policy-documents-in-stack-outputs-instead-of-managed-policies" title="Permanent link">&para;</a></h3>
-<p>Rejected because: JSON in outputs is hard to consume; managed policies integrate with IAM natively.</p>
-<h2 id="restricted-iam-environments">Restricted IAM Environments<a class="headerlink" href="#restricted-iam-environments" title="Permanent link">&para;</a></h2>
-<p>For environments without IAM permissions (e.g., PowerUserAccess):</p>
+<h1 id="adr-117-the-stack-creates-managed-policies-by-default-and-roles-only-on-request">ADR-117: The stack creates managed policies by default, and roles only on request<a class="headerlink" href="#adr-117-the-stack-creates-managed-policies-by-default-and-roles-only-on-request" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>The stack used to create IAM roles for its users by default, with the permissions written into each
+role. An operator who wanted to give those permissions to a role, a user or a group of their own had
+to copy them out of the template.</p>
+<p>So the stack creates managed policies, which can be attached to any of these. There are three for
+the whole table, named <code>&lt;stack&gt;-acq</code>, <code>&lt;stack&gt;-full</code> and <code>&lt;stack&gt;-read</code>. Three more,
+<code>&lt;stack&gt;-ns-acq</code>, <code>&lt;stack&gt;-ns-full</code> and <code>&lt;stack&gt;-ns-read</code>, are for a single namespace.
+<code>policy_name_format</code> can change the names. <a href="../124-policy-rename-clarity/">ADR-124</a> says what the
+three kinds allow.</p>
+<p>The roles are still there for a simple deployment. The library and the CLI create them only on
+request, with <code>create_iam_roles</code> or <code>--create-iam-roles</code>. The exported template creates them by
+default (#993). Each role attaches one of the policies for the whole table
+(<a href="../107-iam-roles-for-application-access/">ADR-107</a>).</p>
+<p>Some accounts do not let an operator create IAM resources. With <code>--no-iam</code> the stack creates no
+policies and no roles. The Lambda functions need a role, so this also leaves both of them out. With
+<code>--aggregator-role-arn</code> the aggregator is deployed after all, with a role that exists already. The
+provisioner has no such option.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>--no-iam</code>: Skips all IAM resources (managed policies, roles)</li>
-<li><code>--aggregator-role-arn &lt;arn&gt;</code>: Use pre-existing role for Lambda aggregator</li>
+<li><strong>Roles by default.</strong> We did this, and dropped it because a role is of use only to what can take
+  on that role. A policy can be attached to anything.</li>
+<li><strong>The policy documents as outputs of the stack.</strong> The operator would have to copy JSON out of them
+  and create the policy by hand.</li>
 </ul>
-<p>Combined: <code>--no-iam --aggregator-role-arn &lt;arn&gt;</code> enables full deployment without any <code>iam:*</code> permissions.</p>
-<table>
-<thead>
-<tr>
-<th>Flag Combination</th>
-<th>Policies</th>
-<th>App Roles</th>
-<th>Aggr Role</th>
-<th>Lambda</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>(default)</td>
-<td>Created</td>
-<td>No</td>
-<td>Created</td>
-<td>Enabled</td>
-</tr>
-<tr>
-<td><code>--no-iam</code></td>
-<td>No</td>
-<td>No</td>
-<td>No</td>
-<td>Disabled</td>
-</tr>
-<tr>
-<td><code>--no-iam --aggregator-role-arn</code></td>
-<td>No</td>
-<td>No</td>
-<td>External</td>
-<td>Enabled</td>
-</tr>
-<tr>
-<td><code>--aggregator-role-arn</code></td>
-<td>Created</td>
-<td>No</td>
-<td>External</td>
-<td>Enabled</td>
-</tr>
-<tr>
-<td><code>--create-iam-roles</code></td>
-<td>Created</td>
-<td>Created</td>
-<td>Created</td>
-<td>Enabled</td>
-</tr>
-<tr>
-<td><code>--no-iam --create-iam-roles</code></td>
-<td>Error</td>
-<td>-</td>
-<td>-</td>
-<td>-</td>
-</tr>
-</tbody>
-</table>
 
 
 

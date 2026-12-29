@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-010-total-consumed-counter-for-accurate-delta-tracking" class="md-skip">
+        <a href="#adr-010-usage-comes-from-a-counter-not-from-the-balance" class="md-skip">
           Skip to content
         </a>
       
@@ -2041,21 +2041,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2067,17 +2056,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3247,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3275,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3331,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3387,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3415,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3443,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3548,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3556,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3611,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3637,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3681,44 +3945,28 @@
   
 
 
-<h1 id="adr-010-total-consumed-counter-for-accurate-delta-tracking">ADR-010: Total Consumed Counter for Accurate Delta Tracking<a class="headerlink" href="#adr-010-total-consumed-counter-for-accurate-delta-tracking" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-16
-<strong>PR:</strong> <a href="https://github.com/zeroae/zae-limiter/pull/169">#169</a>
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/179">#179</a>
-<strong>Milestone:</strong> v0.4.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The Lambda aggregator processes DynamoDB Streams to create usage snapshots. Initial implementation derived consumption from token bucket state changes:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>consumption = old_tokens - new_tokens
-</span></code></pre></div>
-<p>This fails when token refill rate exceeds consumption rate. Example with 10M TPM limit:
-- Refill during 100ms operation: ~16,667 tokens
-- Actual consumption: 1,000 tokens
-- Calculated delta: -15,667 (wrong!)</p>
-<p>The fundamental problem: token bucket state conflates consumption with refill.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Add <code>total_consumed_milli</code> counter that tracks net consumption independently of refill.</p>
-<p><strong>Implementation:</strong>
-- Counter stored as <strong>flat top-level attribute</strong> (not nested in <code>data.M</code>)
-- Consume: <code>counter += amount * 1000</code>
-- Release/adjust(negative): <code>counter -= amount * 1000</code>
-- Delta calculation: <code>new_counter - old_counter</code></p>
-<p><strong>Why flat attribute:</strong> Enables atomic ADD operations in UpdateExpression without "overlapping document paths" error (same reason as ADR-006).</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Accurate consumption tracking regardless of refill rate
-- Works at any scale (tested with 10M+ TPM)
-- Simple delta calculation in aggregator
-- Net tracking handles both consume and release operations</p>
-<p><strong>Negative:</strong>
-- Hybrid schema: most bucket fields nested, counter flat
-- Additional attribute in every bucket record
-- Existing buckets need migration (counter initialized to 0)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
+<h1 id="adr-010-usage-comes-from-a-counter-not-from-the-balance">ADR-010: Usage comes from a counter, not from the balance<a class="headerlink" href="#adr-010-usage-comes-from-a-counter-not-from-the-balance" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>The aggregator turns changes of a bucket into usage snapshots. It once took the old balance minus
+the new one as the consumption. That is wrong when the bucket refills between the two. A limit of 10
+million tokens a minute refills about 16,667 tokens in 100 ms, so a request for 1,000 tokens showed
+up as minus 15,667 (#179).</p>
+<p>So a bucket item has a counter of consumed tokens for each limit. Consumption adds to it, and a
+release or a rollback subtracts from it. Refill does not change it. The aggregator takes the
+difference between the counter in the new and in the old version of the item.</p>
+<p>The counter is a top-level attribute and not in a map, so that one update can set the bucket's other
+fields and add to the counter. In a map, the two document paths would overlap
+(<a href="../006-flat-schema-snapshots/">ADR-006</a>).</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Track consumption in separate record</strong>: Rejected; doubles write operations, transaction complexity</li>
-<li><strong>Calculate from refill formula</strong>: Rejected; requires knowing exact timing, error-prone</li>
-<li><strong>Store last_consumed timestamp</strong>: Rejected; doesn't handle variable consumption rates</li>
+<li><strong>A separate record of consumption.</strong> It would double the writes of a request.</li>
+<li><strong>Correct the balance for the refill between the two versions.</strong> That needs the exact time of each
+  refill and is easy to get wrong.</li>
+</ul>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>The request that creates a bucket is missing from the snapshots, because the aggregator reads
+  usage from updates of an item and not from its creation (#967).</li>
 </ul>
 
 

@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-001-single-table-dynamodb-design" class="md-skip">
+        <a href="#adr-001-all-records-share-one-dynamodb-table" class="md-skip">
           Skip to content
         </a>
       
@@ -1789,43 +1789,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#consequences" class="md-nav__link">
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3247,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3275,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3331,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3387,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3415,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3443,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3548,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3556,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3611,43 +3886,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#consequences" class="md-nav__link">
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3681,40 +3923,20 @@
   
 
 
-<h1 id="adr-001-single-table-dynamodb-design">ADR-001: Single-Table DynamoDB Design<a class="headerlink" href="#adr-001-single-table-dynamodb-design" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-09
-<strong>Commit:</strong> <a href="https://github.com/zeroae/zae-limiter/commit/3902c8c">3902c8c</a>
-<strong>Milestone:</strong> v0.1.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>zae-limiter needs to store multiple entity types: entities (users/API keys), token buckets, limits, audit events, usage snapshots, and version metadata. Traditional relational design would use separate tables, but DynamoDB pricing and access patterns favor different approaches.</p>
-<p>Key requirements:
-- Atomic multi-item transactions (entity + buckets in single transaction)
-- Efficient parent-child lookups (hierarchical entities)
-- Resource-level aggregation (capacity across all entities)
-- Pay-per-request pricing optimization</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Use single-table design with composite keys and GSIs for all access patterns.</p>
-<p><strong>Key structure:</strong>
-- <code>PK</code>: Entity/resource identifier (e.g., <code>ENTITY#user-1</code>, <code>RESOURCE#gpt-4</code>, <code>SYSTEM#</code>)
-- <code>SK</code>: Record type and identifiers (e.g., <code>#META</code>, <code>#BUCKET#gpt-4#tpm</code>, <code>#AUDIT#2026-01-01T00:00:00Z</code>)</p>
-<p><strong>Global Secondary Indexes:</strong>
-- <code>GSI1</code>: Parent → Children lookups (<code>GSI1PK=PARENT#{id}</code>)
-- <code>GSI2</code>: Resource aggregation (<code>GSI2PK=RESOURCE#{name}</code>)</p>
+<h1 id="adr-001-all-records-share-one-dynamodb-table">ADR-001: All records share one DynamoDB table<a class="headerlink" href="#adr-001-all-records-share-one-dynamodb-table" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>The limiter stores several kinds of records, such as entities, buckets, limits, audit events and
+usage snapshots. With one table for each kind, an operator would have to set up and secure each of
+them, and watch its cost. So all records share one table, billed per request. The key of a record
+says which kind it is. Secondary indexes serve lookups that the table's own keys do not, such as the
+children of an entity or the buckets of a resource.</p>
+<p>Buckets once shared the partition key of their entity, so one busy entity could exceed what a
+DynamoDB partition can take. A bucket now has its own partition key, and a busy bucket is split over
+several (<a href="../133-client-shard-creation/">ADR-133</a>, <a href="../156-dripping-shard-raises/">ADR-156</a>).</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Single table = single provisioning decision, simpler cost management
-- TransactWriteItems works across all record types (max 100 items)
-- Efficient queries: entity + all buckets in single query
-- Natural fit for hierarchical data (parent/child via GSI1)</p>
-<p><strong>Negative:</strong>
-- More complex key design requires careful documentation
-- Hot partition risk if single entity has extreme traffic
-- GSI costs for every write (mitigated by sparse indexes)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Multi-table design</strong>: Rejected due to cross-table transaction limitations and higher operational complexity</li>
-<li><strong>Adjacency list only</strong>: Rejected; GSIs provide cleaner access patterns for resource aggregation</li>
+<li>The index over a resource's buckets copies the whole item. So DynamoDB makes and bills a second
+  write, to that index, when a request changes a bucket (#979).</li>
 </ul>
 
 

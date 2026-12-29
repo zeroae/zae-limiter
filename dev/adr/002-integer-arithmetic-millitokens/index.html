@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-002-integer-arithmetic-with-millitokens" class="md-skip">
+        <a href="#adr-002-token-amounts-in-a-bucket-are-integers-in-millitokens" class="md-skip">
           Skip to content
         </a>
       
@@ -1817,21 +1817,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -1843,17 +1832,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3247,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3275,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3331,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3387,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3415,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3443,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3548,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3556,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3611,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3637,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3681,41 +3945,24 @@
   
 
 
-<h1 id="adr-002-integer-arithmetic-with-millitokens">ADR-002: Integer Arithmetic with Millitokens<a class="headerlink" href="#adr-002-integer-arithmetic-with-millitokens" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../154-fill-instant-fast-path/">ADR-154</a>: a dripping limit's state is a scaled fill instant, still an exact integer)
-<strong>Date:</strong> 2026-01-09
-<strong>Commit:</strong> <a href="https://github.com/zeroae/zae-limiter/commit/3902c8c">3902c8c</a>
-<strong>Milestone:</strong> v0.1.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>Token bucket algorithms require tracking fractional tokens during refill calculations. In distributed systems, floating-point arithmetic can cause precision issues:</p>
+<h1 id="adr-002-token-amounts-in-a-bucket-are-integers-in-millitokens">ADR-002: Token amounts in a bucket are integers, in millitokens<a class="headerlink" href="#adr-002-token-amounts-in-a-bucket-are-integers-in-millitokens" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A bucket often refills by a fraction of a token. Floating-point numbers cannot hold most fractions
+exactly, so each update could add a small error and the balance would drift. So a bucket item stores
+its token amounts as integers, in millitokens. A millitoken is a thousandth of a token. The item
+stores the refill rate as two integers, an amount and a period, and not as one fraction.</p>
+<p>A limit that refills continuously stores no balance in a new bucket. It stores the instant at which
+the bucket is full again, scaled so that it is still an exact integer
+(<a href="../154-fill-instant-fast-path/">ADR-154</a>). A quota stores its balance in millitokens.</p>
+<p><code>acquire()</code> takes whole tokens, and limit config is stored in whole tokens.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li>IEEE 754 floating-point has representation errors (0.1 + 0.2 ≠ 0.3)</li>
-<li>Different clients/languages may have slightly different FP implementations</li>
-<li>Accumulated rounding errors cause bucket drift over time</li>
-<li>DynamoDB stores numbers as strings, adding serialization concerns</li>
+<li><strong>A finer unit, such as a millionth of a token.</strong> A thousandth is fine enough for rate limits.</li>
 </ul>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Store all token values as <strong>millitokens</strong> (×1000) using integer arithmetic.</p>
-<p><strong>Implementation:</strong>
-- Internal storage: <code>tokens_milli</code> (integer)
-- User-facing API: <code>tokens</code> (float, converted at boundary)
-- Refill stored as fraction: <code>refill_amount</code> / <code>refill_period_seconds</code>
-- All bucket math uses integer operations</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Exact arithmetic: no precision loss across any number of operations
-- Deterministic: same calculation yields identical results everywhere
-- Simple debugging: values are exact integers
-- DynamoDB-friendly: integers serialize cleanly</p>
-<p><strong>Negative:</strong>
-- API boundary conversion required (minor complexity)
-- Sub-millitoken precision not supported (acceptable for rate limiting)
-- Developers must remember internal representation when debugging</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Decimal type</strong>: Rejected; Python's Decimal doesn't map cleanly to DynamoDB Number type</li>
-<li><strong>Floating-point with rounding</strong>: Rejected; accumulated errors in long-running buckets</li>
-<li><strong>Fixed-point with higher precision (microtokens)</strong>: Rejected; millitokens sufficient for rate limiting use cases</li>
+<li>An amount that does not divide evenly is rounded to a whole millitoken. Examples are a shard's
+  share of a quota and a capacity scaled by a schedule.</li>
 </ul>
 
 

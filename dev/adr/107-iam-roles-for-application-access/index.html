@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-107-iam-roles-for-application-access" class="md-skip">
+        <a href="#adr-107-the-stack-can-create-one-iam-role-for-each-kind-of-access" class="md-skip">
           Skip to content
         </a>
       
@@ -2320,85 +2320,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#inline-iam-policies-in-documentation-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Inline IAM policies in documentation only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#single-role-with-configurable-permissions" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Single role with configurable permissions
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#iam-policies-attached-to-user-provided-roles" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        IAM policies attached to user-provided roles
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,85 +3886,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#inline-iam-policies-in-documentation-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Inline IAM policies in documentation only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#single-role-with-configurable-permissions" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Single role with configurable permissions
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#iam-policies-attached-to-user-provided-roles" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        IAM policies attached to user-provided roles
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,35 +3923,23 @@
   
 
 
-<h1 id="adr-107-iam-roles-for-application-access">ADR-107: IAM Roles for Application Access<a class="headerlink" href="#adr-107-iam-roles-for-application-access" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (IAM defaults partially superseded by <a href="../117-managed-policies-by-default/">ADR-117</a>)
-<strong>Date:</strong> 2026-01-19
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/132">#132</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>Users deploying zae-limiter must create their own IAM policies to access the DynamoDB table. This requires understanding the exact DynamoDB actions needed for different use cases (applications vs. administrators vs. monitoring), leading to either overly permissive policies or trial-and-error debugging of permission errors.</p>
-<p>The CloudFormation stack currently only creates the Lambda execution role for the aggregator. Different deployment patterns require different access levels: applications need transactional write access for <code>acquire()</code>, administrators need full CRUD for configuration management, and monitoring systems need read-only access.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>The CloudFormation stack creates three optional IAM roles (AppRole, AdminRole, ReadOnlyRole) with least-privilege DynamoDB permissions, enabled by default and controlled via <code>--no-iam-roles</code> flag or <code>StackOptions.create_iam_roles=False</code>.</p>
-<blockquote>
-<p><strong>Partially superseded by <a href="../117-managed-policies-by-default/">ADR-117</a>:</strong> managed <em>policies</em> are now created by default and IAM <em>roles</em> are opt-in (<code>create_iam_roles=True</code> / <code>--create-iam-roles</code>). The "enabled by default / <code>--no-iam-roles</code>" default above no longer reflects current behavior. The three-tier app/admin/read-only access model is retained; <a href="../124-policy-rename-clarity/">ADR-124</a> later renamed the policies to AcquireOnly/FullAccess/ReadOnly.</p>
-</blockquote>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Easy onboarding with correct IAM permissions out-of-the-box
-- Least-privilege security enforced by default
-- Clear separation between app/admin/monitoring access patterns
-- Roles respect existing <code>permission_boundary</code> and <code>role_name_format</code> options
-- No new IAM permission requirements (stack already needs <code>iam:CreateRole</code> for Lambda)</p>
-<p><strong>Negative:</strong>
-- Three additional IAM roles per stack increases IAM resource count
-- Users with existing IAM setup may have redundant roles (use <code>--no-iam-roles</code>)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="inline-iam-policies-in-documentation-only">Inline IAM policies in documentation only<a class="headerlink" href="#inline-iam-policies-in-documentation-only" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Users still need to create and maintain policies manually, defeating the goal of easy onboarding.</p>
-<h3 id="single-role-with-configurable-permissions">Single role with configurable permissions<a class="headerlink" href="#single-role-with-configurable-permissions" title="Permanent link">&para;</a></h3>
-<p>Rejected because: A single role can't satisfy least-privilege for different access patterns; applications shouldn't have config deletion rights.</p>
-<h3 id="iam-policies-attached-to-user-provided-roles">IAM policies attached to user-provided roles<a class="headerlink" href="#iam-policies-attached-to-user-provided-roles" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Increases deployment complexity by requiring users to pre-create roles and pass ARNs as parameters.</p>
+<h1 id="adr-107-the-stack-can-create-one-iam-role-for-each-kind-of-access">ADR-107: The stack can create one IAM role for each kind of access<a class="headerlink" href="#adr-107-the-stack-can-create-one-iam-role-for-each-kind-of-access" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>Those who use the table need different permissions. An application calls <code>acquire()</code>, an operator
+changes config, and monitoring only reads. When each user had to write the policies, some of them
+allowed too much and others missed an action that was needed. So the stack can create three roles:
+app, admin and read-only. Each has the managed policy that fits it, which the stack creates anyway
+(<a href="../117-managed-policies-by-default/">ADR-117</a>): acquire-only, full access or read-only
+(<a href="../124-policy-rename-clarity/">ADR-124</a>).</p>
+<p>The library and the CLI create the roles only on request, with <code>create_iam_roles=True</code> or
+<code>--create-iam-roles</code>. The exported template creates them by default (#993). The roles give access to
+the whole table. There is no role for the policies that are limited to one namespace.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>The three roles by default.</strong> We did this, and dropped it because many users have roles of their
+  own and need only the policies (<a href="../117-managed-policies-by-default/">ADR-117</a>).</li>
+<li><strong>One role for every use.</strong> An application would then have the right to delete config.</li>
+</ul>
 
 
 

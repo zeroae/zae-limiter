@@ -29,7 +29,7 @@
     
     
       
-        <title>ADR-138 Calendar reset covers fixed windows only - zae-limiter</title>
+        <title>ADR-138 A reset schedule names the same calendar instants for every entity - zae-limiter</title>
       
     
     
@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-138-calendar-reset-covers-fixed-windows-only" class="md-skip">
+        <a href="#adr-138-a-reset-schedule-names-the-same-calendar-instants-for-every-entity" class="md-skip">
           Skip to content
         </a>
       
@@ -123,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-138 Calendar reset covers fixed windows only
+              ADR-138 A reset schedule names the same calendar instants for every entity
             
           </span>
         </div>
@@ -3156,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3184,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3240,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3305,7 +3305,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3323,7 +3323,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3349,21 +3349,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3378,67 +3367,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#duration-based-windows-anchored-to-the-entity-in-this-release" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Duration-based windows anchored to the entity, in this release
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#per-entity-window-storing-a-fixed-start-instant-and-projecting-intervals-from-it" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Per-entity window storing a fixed start instant and projecting intervals from it
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#derive-an-anchor-from-the-entity-identifier-to-stagger-resets" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Derive an anchor from the entity identifier to stagger resets
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#support-both-and-select-per-limit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Support both and select per limit
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3465,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3493,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3598,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3606,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3661,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3690,67 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#duration-based-windows-anchored-to-the-entity-in-this-release" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Duration-based windows anchored to the entity, in this release
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#per-entity-window-storing-a-fixed-start-instant-and-projecting-intervals-from-it" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Per-entity window storing a fixed start instant and projecting intervals from it
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#derive-an-anchor-from-the-entity-identifier-to-stagger-resets" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Derive an anchor from the entity identifier to stagger resets
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#support-both-and-select-per-limit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Support both and select per limit
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3781,75 +3945,35 @@
   
 
 
-<h1 id="adr-138-calendar-reset-covers-fixed-windows-only">ADR-138: Calendar reset covers fixed windows only<a class="headerlink" href="#adr-138-calendar-reset-covers-fixed-windows-only" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-09-15
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/222">#222</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p><code>reset_schedule</code> (design §3.6) is expressed as a cron expression, which names instants on a
-wall clock. Every entity sharing a schedule therefore resets at the same moments: an expression
-meaning "every five hours" resets at 00:00, 05:00, 10:00 and so on, identically for all.</p>
-<p>A second and superficially similar product exists: a window anchored to each entity's own first
-use, so one caller's five hours begin when that caller begins and another's begin later. Widely
-deployed allowance systems work this way, including the session limits that motivated
-<code>reset_schedule</code> in the first place. A reader who sees "five-hour reset window" will reasonably
-assume this behaviour.</p>
-<p>The two express different products. A calendar window is what a billing period needs — "10,000
-per calendar month" is a contractual statement about the calendar, not about the caller. A
-per-entity window is what a session cap needs. Real services ship both, often together.</p>
-<p>They are not, however, hard to build in the same way. A per-entity window expressed as a
-<strong>duration</strong> is shallower than the calendar form on evaluation — no cron parsing, no timezone
-database, no daylight-saving handling, no boundary scan, and a recovery horizon that is the
-window length exactly — but it is not cheaper overall, because it costs more in storage, in
-shard coherence (the calendar form gets that free, since every shard shares one clock and one
-cron, whereas a window start has to be propagated across an entity's shards) and in durability.
-It also needs an anchor of its own, and that anchor cannot be the valid-until stamp: beyond
-gating the fast path, <code>vu</code> carries the marker a limit-change fan-out stamps and the staleness
-pin the aggregator adds to its refill condition, and the calendar form escapes that collision
-only because its reset decision is taken from the cron and the last-refill stamp, never from
-<code>vu</code>. A duration window reading its expiry off <code>vu</code> would read every fan-out as an elapsed
-window, so every <code>set_limits()</code> call would silently restore every caller's balance and restart
-every caller's clock. Two earlier drafts of this record misplaced that anchor in opposite
-directions — state the item could not carry, then no anchor at all — and both were wrong in the
-same place: one per-limit attribute carries it, cheap but not free and not <code>vu</code>. The decision
-below therefore rests on scope, not on feasibility, although the durability asymmetry recorded
-under Consequences is the argument that survives closest scrutiny and is what a later record
-will have to answer.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p><code>reset_schedule</code> supports fixed calendar windows only. Duration-based windows anchored to an
-entity's own activity are deferred to a later release on scope grounds, not excluded as
-infeasible, and require their own decision record when taken up.</p>
+<h1 id="adr-138-a-reset-schedule-names-the-same-calendar-instants-for-every-entity">ADR-138: A reset schedule names the same calendar instants for every entity<a class="headerlink" href="#adr-138-a-reset-schedule-names-the-same-calendar-instants-for-every-entity" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A quota gets its whole allowance back at a reset (<a href="../137-reset-replaces-drip/">ADR-137</a>). A reset
+schedule is one or more cron expressions, and cron names instants on a wall clock. So every entity
+with the same schedule resets at the same instants. <code>0 */5 * * *</code> resets everyone at 00:00, 05:00,
+10:00 and so on, not five hours after each caller began. That is what a billing period needs,
+because "10,000 tokens per calendar month" is a statement about the calendar and not about the
+caller.</p>
+<p>A session cap needs the other kind, a window that starts at each caller's own first use. Cron cannot
+express that, so it is a separate setting, <code>reset_after</code> (<a href="../139-duration-reset-windows/">ADR-139</a>),
+and a limit takes one of the two.</p>
+<p>No job runs at the instant of a reset. Whoever next brings the balance up to date, such as a request
+on the slow path or the aggregator, works out from the cron whether a reset has passed since the
+last time. If so, it sets the balance to a full allowance, or to the shard's share of one. A bucket
+that was idle over several resets therefore gets one allowance and not several. A quota that resets
+on the 29th, 30th or 31st can still miss a reset (#969).</p>
+<p>A reset is never read off <code>vu</code>, the instant until which the fast path may use the bucket. Changing a
+limit sets <code>vu</code> to zero, so each change would look like a reset and give every caller a full
+balance.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>An offset for each entity, worked out from its id</strong>, to spread the resets over time. Entities
+  would then reset at other instants than the config says, and nobody could tell from the config.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- The valid-until stamp stays computable from the bucket item alone, which is what keeps the
-  fast path at one comparison and no extra read.
-- A schedule means the same thing wherever it is read — config, manifest, CLI or item — with no
-  per-entity interpretation.
-- Missed edges remain idempotent, because a calendar edge is recoverable from the clock while a
-  per-entity anchor would have to survive item expiry.</p>
-<p><strong>Negative:</strong>
-- Every entity resets simultaneously, concentrating load at the boundary. For a large tenant
-  population this is a thundering herd the current design does nothing to spread. The deferred
-  duration form does not have this property at all, which is the strongest argument for taking
-  it up.
-- The nearest common real-world behaviour is the one excluded, so the limitation must be stated
-  explicitly in the user guide rather than left to be discovered.
-- A caller wanting per-entity windows has no partial path: the feature is absent rather than
-  approximate.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="duration-based-windows-anchored-to-the-entity-in-this-release">Duration-based windows anchored to the entity, in this release<a class="headerlink" href="#duration-based-windows-anchored-to-the-entity-in-this-release" title="Permanent link">&para;</a></h3>
-<p>Deferred, not rejected: it is a second refill mechanism with its own configuration surface,
-storage and documentation, and #222 is already long. It remains the answer to the thundering
-herd noted above.</p>
-<h3 id="per-entity-window-storing-a-fixed-start-instant-and-projecting-intervals-from-it">Per-entity window storing a fixed start instant and projecting intervals from it<a class="headerlink" href="#per-entity-window-storing-a-fixed-start-instant-and-projecting-intervals-from-it" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it needs the same anchor the duration form does, and still cannot express "go
-idle long enough and your window restarts", which is what anchoring to the entity is for.</p>
-<h3 id="derive-an-anchor-from-the-entity-identifier-to-stagger-resets">Derive an anchor from the entity identifier to stagger resets<a class="headerlink" href="#derive-an-anchor-from-the-entity-identifier-to-stagger-resets" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it silently gives entities different allowance boundaries than their
-configuration states, and the drift is undiscoverable from the config.</p>
-<h3 id="support-both-and-select-per-limit">Support both and select per limit<a class="headerlink" href="#support-both-and-select-per-limit" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it doubles the semantics of every reader — config, manifest, CLI, aggregator
-and client — for a behaviour that has not been asked for.</p>
+<ul>
+<li>All entities on one schedule reset together, so load can concentrate right after that instant.
+  Nothing in the design spreads it. A session quota resets each entity at a time of its own.</li>
+</ul>
 
 
 
@@ -3903,13 +4027,13 @@ and client — for a behaviour that has not been asked for.</p>
         
         
           
-          <a href="../139-duration-reset-windows/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-139 Duration reset windows anchored to first use">
+          <a href="../139-duration-reset-windows/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-139 A session quota&#39;s window starts at the entity&#39;s own first use">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                ADR-139 Duration reset windows anchored to first use
+                ADR-139 A session quota's window starts at the entity's own first use
               </div>
             </div>
             <div class="md-footer__button md-icon">

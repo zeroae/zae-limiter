@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-109-backend-capability-matrix" class="md-skip">
+        <a href="#adr-109-a-storage-backend-declares-which-extra-features-it-has" class="md-skip">
           Skip to content
         </a>
       
@@ -2431,41 +2431,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Decision">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#capability-matrix" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Capability Matrix
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -2477,56 +2449,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#all-features-required" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        All features required
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#no-capability-declaration" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        No capability declaration
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#separate-protocols-per-tier" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Separate protocols per tier
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3303,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3331,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3387,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3443,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3471,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3499,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3604,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3612,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3667,41 +3897,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Decision">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#capability-matrix" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Capability Matrix
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3713,56 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#all-features-required" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        All features required
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#no-capability-declaration" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        No capability declaration
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#separate-protocols-per-tier" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Separate protocols per tier
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3793,123 +3945,51 @@
   
 
 
-<h1 id="adr-109-backend-capability-matrix">ADR-109: Backend Capability Matrix<a class="headerlink" href="#adr-109-backend-capability-matrix" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-19
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/150">#150</a>
-<strong>Milestone:</strong> v0.5.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The RepositoryProtocol extraction (#150) enables multiple storage backends (Redis #149, SQLite #156, In-Memory #157, Cosmos DB #158, Firestore #159, OCI NoSQL #160). Each backend has different capabilities. This ADR defines which features are required versus optional.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Define a three-tier capability system:</p>
-<table>
-<thead>
-<tr>
-<th>Tier</th>
-<th>Requirement</th>
-<th>Examples</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>Core</strong></td>
-<td>Required for all backends</td>
-<td>Token bucket, entity CRUD, transactions</td>
-</tr>
-<tr>
-<td><strong>Standard</strong></td>
-<td>Expected for production</td>
-<td>Hierarchical limits, cascade, TTL</td>
-</tr>
-<tr>
-<td><strong>Extended</strong></td>
-<td>Backend-specific, optional</td>
-<td>Audit logging, usage snapshots, infrastructure</td>
-</tr>
-</tbody>
-</table>
-<p><strong>Core features</strong> (all backends MUST implement): entity CRUD, bucket operations, atomic transactions, limit configuration, lifecycle management.</p>
-<p><strong>Standard features</strong> (production backends SHOULD implement): hierarchical entities via <code>parent_id</code>, cascade support, TTL management, optimistic locking.</p>
-<p><strong>Extended features</strong> (declared via <code>BackendCapabilities</code>): audit logging, usage snapshots, infrastructure management, change streams, batch operations. Backends declare support via capability flags; RateLimiter checks before using.</p>
-<h3 id="capability-matrix">Capability Matrix<a class="headerlink" href="#capability-matrix" title="Permanent link">&para;</a></h3>
+<h1 id="adr-109-a-storage-backend-declares-which-extra-features-it-has">ADR-109: A storage backend declares which extra features it has<a class="headerlink" href="#adr-109-a-storage-backend-declares-which-extra-features-it-has" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>Storage backends differ. A SQLite backend would have no stack to deploy, and one that keeps
+everything in memory would have no stream of changes. If every feature were required, a backend
+would have to build some that make no sense for it. So <code>BackendCapabilities</code> has a flag for each of
+five features that a backend may lack: audit logging, usage snapshots, infrastructure management,
+change streams and batch operations.</p>
+<p>Everything else in <code>RepositoryProtocol</code> (<a href="../108-repository-protocol/">ADR-108</a>) is required, not
+gated by a flag, unless its description there says it is optional. Parents and cascade are required,
+for example.</p>
+<p>The capability matrix has one row, because DynamoDB is the only backend that exists:</p>
 <table>
 <thead>
 <tr>
 <th>Backend</th>
-<th>Audit</th>
-<th>Snapshots</th>
-<th>Infra Mgmt</th>
-<th>Streams</th>
-<th>Batch</th>
+<th>Audit logging</th>
+<th>Usage snapshots</th>
+<th>Infrastructure management</th>
+<th>Change streams</th>
+<th>Batch operations</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>DynamoDB</td>
-<td>Yes</td>
-<td>Yes</td>
-<td>CloudFormation</td>
-<td>Yes</td>
-<td>Yes</td>
-</tr>
-<tr>
-<td>Redis</td>
-<td>Streams</td>
-<td>Consumer</td>
-<td>Manual</td>
-<td>Yes</td>
-<td>Pipeline</td>
-</tr>
-<tr>
-<td>SQLite</td>
-<td>Table</td>
-<td>Polling</td>
-<td>N/A</td>
-<td>No</td>
-<td>No</td>
-</tr>
-<tr>
-<td>In-Memory</td>
-<td>No</td>
-<td>No</td>
-<td>N/A</td>
-<td>No</td>
-<td>No</td>
-</tr>
-<tr>
-<td>Cosmos DB</td>
-<td>TBD</td>
-<td>TBD</td>
-<td>ARM/Terraform</td>
-<td>Yes</td>
-<td>Bulk</td>
-</tr>
-<tr>
-<td>Firestore</td>
-<td>TBD</td>
-<td>TBD</td>
-<td>Terraform</td>
-<td>Yes</td>
-<td>getAll</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
 </tr>
 </tbody>
 </table>
-<p>See <a href="https://github.com/zeroae/zae-limiter/issues/150">#150</a> for method signatures and implementation details.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>A separate protocol for each group of features.</strong> One protocol with flags is simpler to use and
+  to implement.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Clear contract for backend implementers
-- Users know what to expect from each backend
-- Core features guaranteed; extensibility without breaking changes</p>
-<p><strong>Negative:</strong>
-- Feature disparity between backends
-- Documentation and testing matrix grows with each backend</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="all-features-required">All features required<a class="headerlink" href="#all-features-required" title="Permanent link">&para;</a></h3>
-<p>Rejected: Forces backends to implement unsuitable features (e.g., In-Memory with audit logging).</p>
-<h3 id="no-capability-declaration">No capability declaration<a class="headerlink" href="#no-capability-declaration" title="Permanent link">&para;</a></h3>
-<p>Rejected: Users can't discover available features.</p>
-<h3 id="separate-protocols-per-tier">Separate protocols per tier<a class="headerlink" href="#separate-protocols-per-tier" title="Permanent link">&para;</a></h3>
-<p>Rejected: Overly complex; single protocol with capabilities is cleaner.</p>
+<ul>
+<li><code>RateLimiter</code> reads only the flag for batch operations. Without it, the limiter reads the entity
+  and its bucket in separate calls. The other four flags only inform a caller. The methods for audit
+  events and usage snapshots are in the protocol all the same, so a backend without these features
+  still has to define them.</li>
+</ul>
 
 
 

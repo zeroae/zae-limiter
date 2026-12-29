@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-008-security-audit-logging" class="md-skip">
+        <a href="#adr-008-audit-events-are-stored-in-the-limiters-own-table" class="md-skip">
           Skip to content
         </a>
       
@@ -1985,21 +1985,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2011,17 +2000,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3247,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3275,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3331,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3387,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3415,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3443,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3548,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3556,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3611,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3637,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3681,71 +3945,29 @@
   
 
 
-<h1 id="adr-008-security-audit-logging">ADR-008: Security Audit Logging<a class="headerlink" href="#adr-008-security-audit-logging" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-12
-<strong>PR:</strong> <a href="https://github.com/zeroae/zae-limiter/pull/76">#76</a>
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/47">#47</a>
-<strong>Milestone:</strong> v0.2.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>Rate limiting systems control access to resources, making them security-sensitive. Compliance requirements (SOC 2, HIPAA) and security best practices require audit trails for:</p>
+<h1 id="adr-008-audit-events-are-stored-in-the-limiters-own-table">ADR-008: Audit events are stored in the limiter's own table<a class="headerlink" href="#adr-008-audit-events-are-stored-in-the-limiters-own-table" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>Limits decide how much each user may use a system. So an operator needs to see who changed a limit
+or an entity, and when. The library writes an audit event when a call to it changes a stored limit
+or an entity, or resets or tops up a bucket. The event names the principal that made the change,
+when the principal is known. The events are in the same table as the rest, so users need no other
+service to store or read them.</p>
+<p>An event expires after 90 days by default. A stack with the default settings then copies it to an S3
+bucket.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Who changed rate limits and when</li>
-<li>Entity lifecycle (creation, deletion)</li>
-<li>Configuration modifications</li>
+<li><strong>CloudTrail alone, the AWS log of API calls.</strong> It leaves out the values that a call writes, so it
+  does not show the new limits.</li>
+<li><strong>An external audit service.</strong> Users would depend on another service and pay for it.</li>
 </ul>
-<p>Without audit logging, investigating security incidents or proving compliance is difficult.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Store audit events in DynamoDB alongside rate limiting data, with automatic TTL-based expiration.</p>
-<p><strong>Audit events logged:</strong></p>
-<table>
-<thead>
-<tr>
-<th>Action</th>
-<th>Trigger</th>
-<th>Details</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>entity_created</code></td>
-<td><code>create_entity()</code></td>
-<td>name, parent_id, metadata</td>
-</tr>
-<tr>
-<td><code>entity_deleted</code></td>
-<td><code>delete_entity()</code></td>
-<td>records_deleted count</td>
-</tr>
-<tr>
-<td><code>limits_set</code></td>
-<td><code>set_limits()</code></td>
-<td>resource, limits config</td>
-</tr>
-<tr>
-<td><code>limits_deleted</code></td>
-<td><code>delete_limits()</code></td>
-<td>resource</td>
-</tr>
-</tbody>
-</table>
-<p><strong>Key structure:</strong> <code>PK=AUDIT#{entity_id}, SK=#AUDIT#{timestamp}</code></p>
-<p><strong>Optional <code>principal</code> parameter</strong> tracks who performed the action.</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Full audit trail without external dependencies
-- Same access patterns as other data (single table)
-- Automatic cleanup via DynamoDB TTL (default 90 days)
-- Principal tracking enables accountability</p>
-<p><strong>Negative:</strong>
-- Storage cost for audit records (mitigated by TTL)
-- No real-time alerting (would require separate system)
-- Audit records deleted with TTL, not archived (see <a href="https://github.com/zeroae/zae-limiter/issues/77">#77</a> for S3 archival)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>CloudTrail only</strong>: Rejected; doesn't capture application-level details (which limits changed)</li>
-<li><strong>External audit service</strong>: Rejected; adds dependency, latency, cost</li>
-<li><strong>Separate audit table</strong>: Rejected; loses transactional consistency with entity operations</li>
+<li>Most events are written after the change, in a separate request. When that request fails, or the
+  call raises between the two (#990), the change stands without an event. A reset and a top-up write
+  both in one transaction (<a href="../149-reset-and-top-up/">ADR-149</a>).</li>
+<li>Limits applied from a manifest write no event (#980).</li>
+<li>A retention period other than 90 days reaches only the process that sets it (#981).</li>
+<li>Nothing sends an alert when an event is written.</li>
 </ul>
 
 

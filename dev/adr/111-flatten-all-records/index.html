@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-111-flatten-all-dynamodb-records-to-top-level-attributes" class="md-skip">
+        <a href="#adr-111-every-record-is-flat-with-no-nested-data-map" class="md-skip">
           Skip to content
         </a>
       
@@ -2542,21 +2542,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2571,56 +2560,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-nested-datam-for-existing-records" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep nested data.M for existing records
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#big-bang-migration-write-stops-until-all-records-migrated" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Big-bang migration (write stops until all records migrated)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#flatten-only-on-read-no-serialization-changes" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Flatten only on read (no serialization changes)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3679,56 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-nested-datam-for-existing-records" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep nested data.M for existing records
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#big-bang-migration-write-stops-until-all-records-migrated" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Big-bang migration (write stops until all records migrated)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#flatten-only-on-read-no-serialization-changes" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Flatten only on read (no serialization changes)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,32 +3945,25 @@
   
 
 
-<h1 id="adr-111-flatten-all-dynamodb-records-to-top-level-attributes">ADR-111: Flatten All DynamoDB Records to Top-Level Attributes<a class="headerlink" href="#adr-111-flatten-all-dynamodb-records-to-top-level-attributes" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-25
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/180">#180</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The codebase accumulated three DynamoDB schema patterns: nested <code>data.M</code> maps (entities, limits, audit events, version records), hybrid (buckets with one flat counter), and flat (usage snapshots and config records). ADR-006 and ADR-010 introduced flat attributes to solve DynamoDB's "overlapping document paths" limitation. ADR-101 standardized flat schema for all new config records and explicitly recommended flattening existing record types in v0.6.0.</p>
-<p>The mixed patterns create inconsistency in serialization/deserialization code, complicate the aggregator Lambda (which must navigate nested paths), and make the codebase harder to maintain. Every new feature must decide which pattern to use, adding cognitive overhead.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>All DynamoDB record types must use flat schema (top-level attributes, no nested <code>data.M</code> wrapper). Deserialization reads flat format only. Pre-1.0.0 semver allows breaking changes without migration — existing nested records are not supported. Serialization produces only flat format.</p>
+<h1 id="adr-111-every-record-is-flat-with-no-nested-data-map">ADR-111: Every record is flat, with no nested <code>data</code> map<a class="headerlink" href="#adr-111-every-record-is-flat-with-no-nested-data-map" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>Records used to be stored in different shapes. Entities, limits, audit events and the version record
+kept their fields in a nested map called <code>data</code>. Usage snapshots and stored limits had no such map,
+and buckets had some of both. The code had to know each shape. Nor could one update both set the map
+and add to a value in it, because DynamoDB refuses two paths that overlap (#168).</p>
+<p>Now every record is flat. Each of its fields is a top-level attribute, and the code neither writes
+nor reads the nested shape. A field can still have a map as its value, for example the <code>metadata</code> of
+an entity and the <code>details</code> of an audit event.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Convert the old records.</strong> We did not, because the library was before 1.0.0, when a release may
+  break stored data. A record of the nested shape has to be created again.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Uniform schema across all record types eliminates pattern inconsistency
-- Simpler serialization code without <code>data.M</code> wrapper construction
-- Aggregator Lambda reads flat attributes directly instead of navigating nested paths
-- Enables atomic operations on any attribute without "overlapping paths" errors
-- No branching logic in deserializers</p>
-<p><strong>Negative:</strong>
-- Existing nested <code>data.M</code> records from pre-0.6.0 deployments must be recreated (no migration path provided pre-1.0.0)
-- DynamoDB reserved words (<code>name</code>, <code>resource</code>, <code>action</code>, <code>timestamp</code>) require <code>ExpressionAttributeNames</code> aliases in all expressions</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-nested-datam-for-existing-records">Keep nested <code>data.M</code> for existing records<a class="headerlink" href="#keep-nested-datam-for-existing-records" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Perpetuates schema inconsistency; ADR-101 already committed to flattening in v0.6.0.</p>
-<h3 id="big-bang-migration-write-stops-until-all-records-migrated">Big-bang migration (write stops until all records migrated)<a class="headerlink" href="#big-bang-migration-write-stops-until-all-records-migrated" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Requires downtime; pre-1.0.0 semver makes migration unnecessary — breaking changes are expected.</p>
-<h3 id="flatten-only-on-read-no-serialization-changes">Flatten only on read (no serialization changes)<a class="headerlink" href="#flatten-only-on-read-no-serialization-changes" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Leaves old-format records indefinitely; new writes would still produce nested format, preventing convergence.</p>
+<ul>
+<li>Some fields have a name that DynamoDB reserves, such as <code>name</code>, <code>resource</code>, <code>action</code>, <code>timestamp</code>
+  and <code>cascade</code>. An expression can use such a field only through an alias.</li>
+</ul>
 
 
 

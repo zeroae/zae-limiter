@@ -15,6 +15,10 @@
         <link rel="canonical" href="https://zeroae.github.io/zae-limiter/dev/adr/150-move-entity-to-new-parent/">
       
       
+        <link rel="prev" href="../149-reset-and-top-up/">
+      
+      
+        <link rel="next" href="../151-non-enforcing-limits/">
       
       
         
@@ -25,7 +29,7 @@
     
     
       
-        <title>ADR-150: Move an entity to a new parent - zae-limiter</title>
+        <title>ADR-150 A move writes the new parent to every bucket of the entity - zae-limiter</title>
       
     
     
@@ -80,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-150-move-an-entity-to-a-new-parent" class="md-skip">
+        <a href="#adr-150-a-move-writes-the-new-parent-to-every-bucket-of-the-entity" class="md-skip">
           Skip to content
         </a>
       
@@ -119,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-150: Move an entity to a new parent
+              ADR-150 A move writes the new parent to every bucket of the entity
             
           </span>
         </div>
@@ -1624,18 +1628,20 @@
       
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
         
           
           <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
@@ -1656,7 +1662,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3035,18 +3041,20 @@
                 
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" checked>
         
           
           <label class="md-nav__link" for="__nav_6_9" id="__nav_6_9_label" tabindex="0">
@@ -3067,7 +3075,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6_9">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3148,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3176,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3232,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3288,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3316,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3344,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3449,6 +3457,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3457,6 +3493,355 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#considered-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Considered Options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3512,10 +3897,21 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
       
     </span>
   </a>
@@ -3549,62 +3945,66 @@
   
 
 
-<h1 id="adr-150-move-an-entity-to-a-new-parent">ADR-150: Move an entity to a new parent<a class="headerlink" href="#adr-150-move-an-entity-to-a-new-parent" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-10-09
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/677">#677</a>
-<strong>Amends:</strong> CLAUDE.md invariant 9 (<code>parent_id</code> set once at <code>create_entity()</code> and never
-changed); <a href="../115-add-based-writes-lazy-refill/">ADR-115</a> and
-<a href="../133-client-shard-creation/">ADR-133</a> (a bucket create is a transaction with a
-<code>ConditionCheck</code> on the owner's META, 4 WCU, not a single <code>PutItem</code>, and a cancelled check
-is a second cause of a lost create); <a href="../146-per-resource-cascade-policy/">ADR-146</a> (a
-slow-path owner stamp older than the stored generation is not written)
-<strong>Related:</strong> <a href="../112-cascade-per-entity/">ADR-112</a>, <a href="../125-resource-disable/">ADR-125</a>, <a href="../141-reset-after-version-gate/">ADR-141</a>, <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>, <a href="../146-per-resource-cascade-policy/">ADR-146</a>, <a href="../147-client-side-rejection-cache/">ADR-147</a>, <a href="https://github.com/zeroae/zae-limiter/issues/674">#674</a>, <a href="https://github.com/zeroae/zae-limiter/issues/684">#684</a>, <a href="https://github.com/zeroae/zae-limiter/issues/686">#686</a>
-<strong>Design:</strong> <code>docs/plans/2026-10-09-move-entity-design.md</code></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>An entity's <code>parent_id</code> is written once, by <code>create_entity()</code>, onto its META record. Since</p>
-<h1 id="684-every-bucket-item-the-entity-owns-carries-the-same-parent_id-beside-the-resolved">684 every bucket item the entity owns carries the same <code>parent_id</code> beside the resolved<a class="headerlink" href="#684-every-bucket-item-the-entity-owns-carries-the-same-parent_id-beside-the-resolved" title="Permanent link">&para;</a></h1>
-<p>cascade policy (ADR-146), and the fast path debits whichever parent the item, or the
-process's entity cache, names — with no META read. CLAUDE.md invariant 9 states that this
-metadata never changes, and the entity cache has no expiry. The use case in #674 needs a user
-moved between organisations, effective at once.</p>
-<p>ADR-146 already built most of what a move needs: an eager, two-pass fan-out that restamps an
-entity's buckets from strongly consistent reads. What it lacks is protection against stale
-writers: a slow pass, a bucket create or an aggregator shard clone that read META before the
-move can land after the fan-out and write the old parent back onto a bucket that may then
-take only the fast path, where nothing would ever correct it.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>An entity's parent must be changeable through one repository operation that updates its META record and restamps every bucket it owns through the ADR-146 cascade fan-out. Every write of <code>parent_id</code> to a bucket item must carry the parent generation and entity incarnation it read and must not overwrite a newer stamp, and a write that creates a bucket item must be pinned to the owner's META in the same transaction, so a stale writer can lose but never undo a move.</p>
+<h1 id="adr-150-a-move-writes-the-new-parent-to-every-bucket-of-the-entity">ADR-150: A move writes the new parent to every bucket of the entity<a class="headerlink" href="#adr-150-a-move-writes-the-new-parent-to-every-bucket-of-the-entity" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>When a user changes organisation, their calls must count against the new one at once (#674). An
+entity's parent used to be set once, when the entity was created. Every bucket of the entity carries
+a copy, and the fast path charges the parent that the copy names, or the one that the process
+remembers. It does not read the entity's own record.</p>
+<p>So one operation, <code>set_parent</code>, changes the parent on the entity's record and then on every bucket
+of the entity, with the fan-out of <a href="../146-per-resource-cascade-policy/">ADR-146</a>. A process that
+remembers the old parent learns the new one from the first bucket that shows it. If it charged the
+old parent on that request, it refunds it and charges the new one.</p>
+<p>A late writer is the danger. A slow pass, or the aggregator creating a shard, can read the old
+parent before the move and write it after. If the bucket then stays on the fast path, it charges the
+old parent for good. Two rules prevent this, so that a late writer can lose its write but cannot
+undo a move:</p>
+<ul>
+<li>A stamp of the parent on an existing bucket carries the entity's parent generation, which every
+  move raises. It also carries a token that names this creation of the entity. A stamp with a lower
+  generation than the stored one is refused, when both belong to the same creation.</li>
+<li>When a request, a top-up or the aggregator creates a bucket or a shard, the write carries an owner
+  check. This is a <code>ConditionCheck</code> in the same transaction, and it fails when the entity's
+  generation or its token is not the one that the writer read.</li>
+</ul>
+<p>What was charged to the old parent stays there, and so do the later adjustments and refunds of a
+lease that was open during the move. A move is refused unless the stack's Lambdas are at v0.17.0 or
+later, and it raises the minimum client version (<a href="../141-reset-after-version-gate/">ADR-141</a>),
+because an older version stamps the parent with no generation.</p>
+<p>The <a href="https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-move-entity-design.md">design note</a>
+has the race and the decisions D1 to D7 that code and tests cite.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Check a new bucket's parent after it is created.</strong> We built this first, and dropped it before
+  release. Until the check ran, other processes could charge the old parent, and the check needed
+  its own handling for cancellation and failure.</li>
+<li><strong>Read the entity's record strongly consistently on every slow pass.</strong> A pass can still read
+  before the move and write after it.</li>
+<li><strong>Run the fan-out once more after a delay.</strong> A slow pass can outlast any fixed delay.</li>
+<li><strong>Let the remembered parent expire.</strong> Every process would read the record of every active entity
+  again and again, for a value that each bucket already returns.</li>
+<li><strong>Delete the entity and create it under the new parent.</strong> Its limits, balances and usage history
+  would be lost.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- A move takes effect on the fast path of every process within one call per (process, entity): the child's item overrules a stale cache, and the old parent's debit is refunded.
-- No consumption or quota allowance moves between parents (ADR-145), and no lease is rewritten; details and costs are in the design doc.</p>
-<p><strong>Negative:</strong>
-- A move is O(buckets of the entity) writes, not O(1), like a cascade-policy change. ADR-114
-  rejected merging META into buckets partly to avoid fan-out on metadata changes; denormalising
-  <code>parent_id</code> for a 0-RCU fast path makes this one metadata change pay that fan-out.
-- <code>set_parent</code> is a required <code>RepositoryProtocol</code> member, not capability-gated (ADR-109).
-- Until the fan-out reaches a shard, acquires on it debit the old parent.
-- Every bucket create becomes a transaction with one extra item, a <code>ConditionCheck</code> on the owner's META, which needs <code>dynamodb:ConditionCheckItem</code>: breaking for custom IAM.
-- Residual (GSI3 lag): a create that lands before the move's META write but is missed by both discovery passes keeps the old parent until its next slow pass or a repeat of the move.
-- Residual (recreate race): a bucket left over from a deleted entity, written by a slow pass whose eventually consistent META read still returns the predecessor within about a second of the entity's re-creation, keeps the predecessor's parent until the next slow pass reads the new incarnation.
-- Residual (leftover after a delete): a bucket the delete's GSI3 discovery missed keeps the deleted entity's parent stamp, and <code>create_entity</code> does not fan out, so the recreated entity's fast-path writes on that bucket debit the old parent until its next slow pass claims the bucket for the new incarnation.
-- Residual (fan-out across a recreate): a move's fan-out reads META once, then may overwrite another incarnation's stamp; a fan-out still running when the entity is deleted and recreated can stamp the old incarnation's parent on a new bucket, until that bucket's next slow pass.
-- Residual (ADR-147): a rejection cached before the move can reject a child against the old parent's state for up to <code>rejection_cache_ttl</code> in another process; never an admission.
-- Until it reopens the stack, a pre-0.17 process debits the old parent on every warm-path call, and its unpinned slow-pass stamp can restore the old parent from a stale read; the version ratchet refuses only its next open. Restart every client after upgrading, before the first move.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="expire-the-entity-cache-on-a-ttl">Expire the entity cache on a TTL<a class="headerlink" href="#expire-the-entity-cache-on-a-ttl" title="Permanent link">&para;</a></h3>
-<p>Rejected: periodic META reads on every hot entity for a value the item already returns for free.</p>
-<h3 id="make-the-slow-path-read-meta-strongly-consistently">Make the slow path read META strongly consistently<a class="headerlink" href="#make-the-slow-path-read-meta-strongly-consistently" title="Permanent link">&para;</a></h3>
-<p>Rejected: it doubles that read on every slow pass and still lets a pass that read before the move write after the fan-out.</p>
-<h3 id="delay-the-fan-outs-last-pass-past-the-replication-window">Delay the fan-out's last pass past the replication window<a class="headerlink" href="#delay-the-fan-outs-last-pass-past-the-replication-window" title="Permanent link">&para;</a></h3>
-<p>Rejected: a guess about timing, not a guarantee; a slow pass can outlast any fixed delay.</p>
-<h3 id="delete-and-recreate-the-entity-under-the-new-parent">Delete and recreate the entity under the new parent<a class="headerlink" href="#delete-and-recreate-the-entity-under-the-new-parent" title="Permanent link">&para;</a></h3>
-<p>Rejected: it loses the entity's config, bucket balances and audit history.</p>
-<h3 id="move-the-old-parents-consumption-to-the-new-parent">Move the old parent's consumption to the new parent<a class="headerlink" href="#move-the-old-parents-consumption-to-the-new-parent" title="Permanent link">&para;</a></h3>
-<p>Rejected: usage is history, and moving tokens between parents would breach ADR-145's conservation rules for quotas.</p>
-<h3 id="re-check-each-create-against-meta-after-it-lands">Re-check each create against META after it lands<a class="headerlink" href="#re-check-each-create-against-meta-after-it-lands" title="Permanent link">&para;</a></h3>
-<p>Rejected: a background check per create needs joining, cancellation handling and a <code>vu = 0</code> fallback, and still leaves a window in which other processes debit the old parent.</p>
+<ul>
+<li>A move costs a write for each bucket of the entity that it reaches. Until the fan-out reaches a
+  bucket, a request on it may still charge the old parent.</li>
+<li>Creating a bucket with the owner check takes a transaction. That costs more than a plain write,
+  and it needs the permission <code>dynamodb:ConditionCheckItem</code>, which a custom IAM policy must grant.</li>
+<li>The index that lists the buckets lags. A bucket that was created just before the move can be
+  missed, and it keeps the old parent until its next slow pass or until the move is repeated.</li>
+<li>Deleting an entity and creating it again has the same gap. A bucket that the delete missed, or
+  that a late slow pass or an earlier move wrote, can keep the earlier parent until its next slow
+  pass.</li>
+<li>A client older than v0.17.0 is refused only when it opens the stack. One that is already running
+  can still write the old parent back. So restart every client after the upgrade and before the
+  first move.</li>
+<li>For up to <code>rejection_cache_ttl</code>, another process can refuse a request because of the old parent's
+  balance (<a href="../147-client-side-rejection-cache/">ADR-147</a>).</li>
+<li><code>set_parent</code> is required of every storage backend. It is not an optional capability
+  (<a href="../109-backend-capability-matrix/">ADR-109</a>).</li>
+</ul>
 
 
 
@@ -3636,6 +4036,44 @@ take only the fast path, where nothing would ever correct it.</p>
       
         <footer class="md-footer">
   
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../149-reset-and-top-up/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-149 Reset and top-up change every shard in place, in one transaction">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                ADR-149 Reset and top-up change every shard in place, in one transaction
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../151-non-enforcing-limits/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-151 Expiring stamps on the bucket decide soft limits and bypass">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
     
   
   <div class="md-footer-meta md-typeset">

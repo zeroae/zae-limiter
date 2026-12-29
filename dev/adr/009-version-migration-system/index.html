@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-009-schema-version-migration-system" class="md-skip">
+        <a href="#adr-009-a-version-record-in-the-table-tells-a-client-whether-it-fits" class="md-skip">
           Skip to content
         </a>
       
@@ -2013,21 +2013,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2039,17 +2028,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3247,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3275,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3331,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3387,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3415,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3443,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3548,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3556,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3611,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3637,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3681,46 +3945,34 @@
   
 
 
-<h1 id="adr-009-schema-version-migration-system">ADR-009: Schema Version Migration System<a class="headerlink" href="#adr-009-schema-version-migration-system" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-10
-<strong>PR:</strong> <a href="https://github.com/zeroae/zae-limiter/pull/15">#15</a>
-<strong>Milestone:</strong> v0.1.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>As the library evolves, DynamoDB schema changes may be required. Without version tracking:</p>
+<h1 id="adr-009-a-version-record-in-the-table-tells-a-client-whether-it-fits">ADR-009: A version record in the table tells a client whether it fits<a class="headerlink" href="#adr-009-a-version-record-in-the-table-tells-a-client-whether-it-fits" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>The client library, the Lambda functions and the stored data are upgraded at different times. When
+nothing records what is deployed, a client cannot tell that it does not fit, and it may read or
+write data wrongly without an error. So the table has a version record with the schema version, the
+version of the Lambda code and the lowest client version allowed.</p>
+<p><code>Repository.open()</code>, <code>Repository.connect()</code> and <code>Repository.builder().build()</code> read the record. They
+refuse a client below the lowest version allowed, and a client whose major version is not that of
+the schema. When the Lambda code is older than the client, <code>open()</code> and <code>build()</code> update it unless
+told not to, and <code>connect()</code> refuses.</p>
+<p>This tracking does not by itself keep an older client out. It compares only the major version of the
+schema, so it refuses no 0.x client. A writer that stores something an older client would misread
+can raise the lowest version allowed. <a href="../141-reset-after-version-gate/">ADR-141</a> does that for
+limits with <code>reset_after</code>.</p>
+<p>Changes to stored data are registered as migrations. Nothing in the library runs them by itself. An
+operator calls <code>apply_migrations()</code>.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Clients can't detect incompatible infrastructure</li>
-<li>No mechanism to run schema migrations</li>
-<li>Lambda and client code can drift out of sync</li>
-<li>Rolling updates are unsafe</li>
+<li><strong>Version tags on the stack alone.</strong> The stack has them too, but an application needs
+  CloudFormation permissions to read them. The policies that the library creates do not grant those.</li>
+<li><strong>A parameter in AWS Systems Manager.</strong> An application would need one more service and permissions
+  for it.</li>
 </ul>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Implement version tracking in both DynamoDB and CloudFormation, with a migration framework for schema changes.</p>
-<p><strong>Components:</strong></p>
-<ol>
-<li><strong>Version record</strong>: <code>PK=SYSTEM#, SK=#VERSION</code> stores current schema version</li>
-<li><strong>Stack tags</strong>: CloudFormation stack tagged with <code>SchemaVersion</code></li>
-<li><strong>Lambda env var</strong>: <code>SCHEMA_VERSION</code> for runtime compatibility checks</li>
-<li><strong>Migration registry</strong>: Python framework for versioned migrations</li>
-</ol>
-<p><strong>Client parameters:</strong>
-- <code>auto_update</code>: Auto-update Lambda on version mismatch (default: True, configured via <code>RepositoryBuilder.auto_update()</code>)</p>
-<p><em>Note: <code>strict_version</code> and <code>skip_version_check</code> were removed in v0.10.0 when version management moved from RateLimiter to Repository/RepositoryBuilder.</em></p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Safe rolling updates: detect incompatibility before operations
-- Automated Lambda updates when client library upgraded
-- Migration framework ready for future schema changes
-- Clear versioning across all components</p>
-<p><strong>Negative:</strong>
-- Additional DynamoDB read on first operation (version check)
-- Complexity in version comparison logic
-- Migrations must be backward-compatible or coordinated</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>No versioning</strong>: Rejected; silent failures on schema mismatch, unsafe upgrades</li>
-<li><strong>Stack tags only</strong>: Rejected; doesn't help Lambda or clients detect issues at runtime</li>
-<li><strong>External version store (SSM)</strong>: Rejected; adds dependency, latency, different IAM permissions</li>
+<li>The version is checked when a repository is opened. A process that is already running is not
+  refused until it opens a repository again.</li>
+<li>A <code>Repository</code> made with its deprecated constructor does not run this check.</li>
 </ul>
 
 

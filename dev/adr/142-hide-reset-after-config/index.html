@@ -3156,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3184,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3240,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3296,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3324,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3352,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3461,21 +3461,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3490,78 +3479,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#hide-the-bucket-attributes-as-well" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hide the bucket attributes as well
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-hidden-field-suffix-under-the-l_-prefix" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A hidden field suffix under the l_ prefix
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-separate-config-item-per-level-for-session-limits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A separate config item per level for session limits
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#one-opaque-map-attribute-per-session-limit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        One opaque map attribute per session limit
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#leave-the-configuration-visible-and-upgrade-every-client-first" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Leave the configuration visible and upgrade every client first
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3609,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3617,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3672,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3701,78 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#hide-the-bucket-attributes-as-well" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hide the bucket attributes as well
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-hidden-field-suffix-under-the-l_-prefix" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A hidden field suffix under the l_ prefix
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-separate-config-item-per-level-for-session-limits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A separate config item per level for session limits
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#one-opaque-map-attribute-per-session-limit" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        One opaque map attribute per session limit
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#leave-the-configuration-visible-and-upgrade-every-client-first" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Leave the configuration visible and upgrade every client first
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3804,67 +3946,50 @@
 
 
 <h1 id="adr-142-a-reset_after-limits-config-is-hidden-from-pre-v015-readers">ADR-142: A reset_after limit's config is hidden from pre-v0.15 readers<a class="headerlink" href="#adr-142-a-reset_after-limits-config-is-hidden-from-pre-v015-readers" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-09-27
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/640">#640</a>
-<strong>Related:</strong> <a href="../139-duration-reset-windows/">ADR-139</a>, <a href="../140-duration-window-shard-coherence/">ADR-140</a>, <a href="../141-reset-after-version-gate/">ADR-141</a>, ADR-137, ADR-114, <a href="https://github.com/zeroae/zae-limiter/issues/638">#638</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>A client predating <a href="../139-duration-reset-windows/">ADR-139</a> cannot reconstruct a <code>reset_after</code>
-limit: it reads a zero rate with no reset, which ADR-137 rejects, and loses the whole config
-level with it. Under <code>on_unavailable=block</code> every acquire on that level fails; under <code>allow</code> every
-acquire is admitted with no limiting at all, including the level's other limits.
-<a href="../141-reset-after-version-gate/">ADR-141</a> keeps the old aggregator and provisioner away, but
-nothing a newer build does can make an old client fail closed.</p>
-<p>Every pre-v0.15 config reader discovers limits by the <code>l_</code> attribute prefix alone, and none of
-them rejects an attribute it does not recognise. A limit stored under another prefix is therefore
-invisible to them, and they go on enforcing the rest of the level. Bucket attributes need no such
-treatment: old clients already read and rewrite a bucket carrying the session limit's attributes
-without error, and only the old aggregator mishandles them, which ADR-141 prevents.</p>
-<p>Hiding the limit lets old clients write buckets that carry a window, whose shared <code>rf</code> and <code>vu</code>
-they stamp from their own limits and clock. <a href="../140-duration-window-shard-coherence/">ADR-140</a>
-makes the window mechanism independent of both, and the seed funds a shard an old client creates
-by <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>'s move off the sibling whose grant covers
-it. The storage mapping, readers and verification against
-v0.14.0 are in #640 and CLAUDE.md "Hidden config (#640)".</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>A <code>reset_after</code> limit's config attributes must be stored under the <code>w_</code> prefix (<code>w_{name}_*</code>),
-which pre-v0.15 readers do not read, and every config reader from v0.15 on must read both prefixes and
-must treat a name stored under both, or a <code>w_</code> limit without its window length, as a corrupt item.</p>
-<p><strong>Owner decision (2026-09-27):</strong> accepted that under <code>on_unavailable="block"</code> a pre-v0.15 client
-enforces every other limit and skips only the session limit, rather than refusing the level.</p>
+<p>Status: Accepted</p>
+<p>A client older than v0.15 cannot read a session quota, which is a limit with a <code>reset_after</code>
+duration (<a href="../139-duration-reset-windows/">ADR-139</a>). It sees a limit with no refill and no reset,
+refuses it, and loses the other limits of that config level with it. With <code>on_unavailable="block"</code>,
+each request that needs the level then fails. With <code>"allow"</code>, each is admitted without a limit. The
+version gate of <a href="../141-reset-after-version-gate/">ADR-141</a> keeps old Lambda functions away, but an
+old client ignores it.</p>
+<p>So the config of a session quota is stored under names that begin with <code>w_</code>, where the names of
+other limits begin with <code>l_</code>. A reader older than v0.15 looks only for <code>l_</code>, and it skips what it
+does not know. It goes on enforcing the other limits of the level. When the level has only the
+session quota, the level looks empty to it, and it uses the next level's limits.</p>
+<p>A reader from v0.15 on reads both prefixes. It treats the item as corrupt when a limit is stored
+under both, or when a <code>w_</code> limit has no window length.</p>
+<p>Only the config is hidden. On a bucket, a session quota has the same kind of names as other limits,
+because an old client can read and write such a bucket without an error.</p>
+<p>The owner accepted that, with <code>"block"</code>, an old client skips the session quota, where it would have
+failed the request before. Since v0.18 each client on a table must run v0.18 or later
+(<a href="../153-admission-contract-for-dripping-limits/">ADR-153</a>). So this now helps only when an older
+client was left running by mistake.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>The names on the bucket hidden as well.</strong> Old clients do not need it. The old aggregator
+  misreads the bucket, and ADR-141 keeps that one away.</li>
+<li><strong>A separate config item for the session quotas of a level.</strong> One write could then no longer
+  replace the whole level, and reading a level that is not in the cache would cost one more read.</li>
+<li><strong>One map attribute that holds the whole limit.</strong> Items have only top-level attributes
+  (<a href="../111-flatten-all-records/">ADR-111</a>).</li>
+<li><strong>Names that old clients can see, and a rule to upgrade each client first.</strong> One forgotten client
+  with <code>"allow"</code> would admit requests on the whole level without a limit.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- A pre-v0.15 client keeps enforcing every other limit on a level that holds a session limit,
-  under either <code>on_unavailable</code> mode, instead of failing the level or admitting it unlimited.
-- A level holding only the session limit reads as empty to it, so it falls through to the next
-  level's limits rather than to none.
-- The prefix is a storage mapping only: nothing above the serialiser sees it, and a level written
-  under <code>l_</code> by an unreleased build is read as before and moves to <code>w_</code> on its next write.</p>
-<p><strong>Negative:</strong>
-- Old clients do not enforce the session limit for the requests they serve; under <code>block</code> that
-  replaces an outage with silent non-enforcement, bounded by their share of traffic.
-- An old client stamps a bucket's TTL from the limits it resolves, which can be shorter than the
-  window's recovery horizon; a bucket swept mid-window restarts its window part-way, admitting at
-  most one extra allowance.
-- An old admin tool rewrites a whole level from the limits it can see, so it silently drops the
-  hidden limit from config and leaves its balance on the buckets. Admin tooling must be upgraded
-  first.
-- An old param sync can change the item-level schedule a session limit without its own override
-  inherits. An old client's shard creation, funded on the next v0.15 pass by ADR-145's move, can
-  only under-admit.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="hide-the-bucket-attributes-as-well">Hide the bucket attributes as well<a class="headerlink" href="#hide-the-bucket-attributes-as-well" title="Permanent link">&para;</a></h3>
-<p>Rejected because: old clients already handle them, and only the old aggregator misreads them,
-which ADR-141 already keeps away.</p>
-<h3 id="a-hidden-field-suffix-under-the-l_-prefix">A hidden field suffix under the <code>l_</code> prefix<a class="headerlink" href="#a-hidden-field-suffix-under-the-l_-prefix" title="Permanent link">&para;</a></h3>
-<p>Rejected because: any suffix ending in the capacity field stays visible to the old discovery rule.</p>
-<h3 id="a-separate-config-item-per-level-for-session-limits">A separate config item per level for session limits<a class="headerlink" href="#a-separate-config-item-per-level-for-session-limits" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it breaks the atomic full replace of a level and adds a read to every cache
-miss.</p>
-<h3 id="one-opaque-map-attribute-per-session-limit">One opaque map attribute per session limit<a class="headerlink" href="#one-opaque-map-attribute-per-session-limit" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it violates the flat-schema rule of ADR-111.</p>
-<h3 id="leave-the-configuration-visible-and-upgrade-every-client-first">Leave the configuration visible and upgrade every client first<a class="headerlink" href="#leave-the-configuration-visible-and-upgrade-every-client-first" title="Permanent link">&para;</a></h3>
-<p>Rejected because: an old client under <code>allow</code> then admits a whole level with no limiting at all.</p>
+<ul>
+<li>An old client does not enforce the session quota for the requests that it serves.</li>
+<li>An old client that sets the limits of a level replaces the whole level, so the session quota is
+  lost from the config. Tools that change limits have to be upgraded first.</li>
+<li>An old client sets a bucket's TTL from the limits that it can see, so the TTL can be shorter than
+  the window. When DynamoDB deletes the bucket inside a window, the entity can spend the allowance a
+  second time.</li>
+<li>An old client that changes an entity's limits also writes the schedule that the limits of a bucket
+  share. That can change the schedule of a session quota on that bucket.</li>
+<li>A shard that an old client creates does not have the session quota. The next slow-path request
+  from a newer client adds it under the rules of
+  <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>, so the entity's allowance does not grow.</li>
+</ul>
 
 
 

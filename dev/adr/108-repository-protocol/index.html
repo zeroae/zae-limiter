@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-108-repository-protocol-design" class="md-skip">
+        <a href="#adr-108-a-storage-backend-is-any-class-with-the-methods-of-repositoryprotocol" class="md-skip">
           Skip to content
         </a>
       
@@ -2403,21 +2403,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2432,56 +2421,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#abstract-base-class-abc" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Abstract Base Class (ABC)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#keep-stackoptions-on-ratelimiter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep StackOptions on RateLimiter
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#separate-sync-and-async-protocols" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Separate Sync and Async Protocols
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3679,56 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#abstract-base-class-abc" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Abstract Base Class (ABC)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#keep-stackoptions-on-ratelimiter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep StackOptions on RateLimiter
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#separate-sync-and-async-protocols" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Separate Sync and Async Protocols
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,44 +3945,33 @@
   
 
 
-<h1 id="adr-108-repository-protocol-design">ADR-108: Repository Protocol Design<a class="headerlink" href="#adr-108-repository-protocol-design" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-19
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/150">#150</a>
-<strong>Milestone:</strong> v0.5.0</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p><code>RateLimiter</code> tightly couples business logic to DynamoDB by constructing its own <code>Repository</code> internally. This creates testing friction, backend lock-in, and misplaced infrastructure concerns. Users wanting alternative backends (Redis #149, SQLite #156, In-Memory #157) would need invasive changes, and third-party packages cannot implement backends without depending on zae-limiter.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Use Python's <code>typing.Protocol</code> with <code>@runtime_checkable</code> decorator to define <code>RepositoryProtocol</code>. This enables duck typing, third-party backends without zae-limiter dependency, and easy mock injection for testing.</p>
-<p><strong>Key design choices:</strong></p>
-<ol>
-<li><strong>Protocol over ABC</strong>: Any object with matching methods satisfies the protocol—no inheritance required</li>
-<li><strong>Infrastructure ownership</strong>: Repository owns data access and infrastructure (<code>StackOptions</code>); RateLimiter owns business logic only</li>
-<li><strong>Method categorization</strong>:</li>
-<li>Required: entity CRUD, bucket operations, transactions, limit config, lifecycle</li>
-<li>Optional: audit events, usage snapshots (backend-specific, not in protocol)</li>
-<li>Capability-gated: batch operations (detected via <code>capabilities</code> property)</li>
-<li><strong>Infrastructure API</strong>: <code>ensure_infrastructure()</code> replaces <code>create_stack()</code>; <code>stack_options</code> passed to constructor, not method</li>
-</ol>
-<p>See <a href="https://github.com/zeroae/zae-limiter/issues/150">#150</a> for implementation details and method signatures.</p>
+<h1 id="adr-108-a-storage-backend-is-any-class-with-the-methods-of-repositoryprotocol">ADR-108: A storage backend is any class with the methods of <code>RepositoryProtocol</code><a class="headerlink" href="#adr-108-a-storage-backend-is-any-class-with-the-methods-of-repositoryprotocol" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p><code>RateLimiter</code> once built its own DynamoDB repository. A test could not replace it, and a second
+storage backend would have needed changes inside the limiter. So storage and infrastructure are now
+the job of a separate object, the repository, which is passed to <code>RateLimiter</code>. <code>RepositoryProtocol</code>
+lists the methods a repository has. It is a Python <code>typing.Protocol</code>, so a class satisfies it by
+having those methods, with no base class to inherit from.</p>
+<p>Audit events and usage snapshots were first left out of the protocol as optional. They are in it
+now. <a href="../109-backend-capability-matrix/">ADR-109</a> says what a backend may still leave out.</p>
+<p>The sync limiter has a protocol of its own, <code>SyncRepositoryProtocol</code>. It is generated from the async
+one (<a href="../121-native-sync-unasync/">ADR-121</a>).</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>An abstract base class.</strong> Every backend and every test double would have to inherit from it.</li>
+<li><strong>One protocol for async and sync.</strong> We did this while the sync limiter wrapped the async one, and
+  dropped it when the sync code became code of its own.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Clean separation of concerns (data vs business logic)
-- Backend flexibility without breaking changes
-- Third-party extensibility without zae-limiter dependency
-- Testability via mock injection
-- Type safety with <code>@runtime_checkable</code></p>
-<p><strong>Negative:</strong>
-- More verbose construction (two objects instead of one)
-- Deprecation period requires maintaining both constructor signatures
-- Optional methods require type narrowing to access</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="abstract-base-class-abc">Abstract Base Class (ABC)<a class="headerlink" href="#abstract-base-class-abc" title="Permanent link">&para;</a></h3>
-<p>Rejected: Requires inheritance, preventing duck typing; less Pythonic for interfaces.</p>
-<h3 id="keep-stackoptions-on-ratelimiter">Keep StackOptions on RateLimiter<a class="headerlink" href="#keep-stackoptions-on-ratelimiter" title="Permanent link">&para;</a></h3>
-<p>Rejected: Conflates business logic with infrastructure; violates single responsibility.</p>
-<h3 id="separate-sync-and-async-protocols">Separate Sync and Async Protocols<a class="headerlink" href="#separate-sync-and-async-protocols" title="Permanent link">&para;</a></h3>
-<p>Rejected: Increases surface area; <code>SyncRateLimiter</code> can wrap async with <code>asyncio.run()</code>.</p>
+<ul>
+<li>The protocol is not frozen before version 1.0.0 (#260). A release can add a method or a keyword
+  that <code>RateLimiter</code> needs, as version 0.17.0 did, and a backend without it then fails.</li>
+<li>The protocol was written around DynamoDB, and some of its members, such as <code>table_name</code> and
+  <code>transact_write()</code>, have DynamoDB's names.</li>
+<li>A backend in another package still imports types from <code>zae_limiter</code>, such as <code>Limit</code> and
+  <code>BucketState</code>.</li>
+<li><code>isinstance()</code> with the protocol checks that the members exist, and not what arguments they take.</li>
+</ul>
 
 
 

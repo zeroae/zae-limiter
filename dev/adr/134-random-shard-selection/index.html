@@ -29,7 +29,7 @@
     
     
       
-        <title>ADR-134 Random Shard Selection - zae-limiter</title>
+        <title>ADR-134 Each request draws its bucket shard at random - zae-limiter</title>
       
     
     
@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-134-random-shard-selection" class="md-skip">
+        <a href="#adr-134-each-request-draws-its-bucket-shard-at-random" class="md-skip">
           Skip to content
         </a>
       
@@ -123,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-134 Random Shard Selection
+              ADR-134 Each request draws its bucket shard at random
             
           </span>
         </div>
@@ -3156,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3193,7 +3193,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3211,7 +3211,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3237,21 +3237,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3263,67 +3252,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#hash-of-entity-resource" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hash of (entity, resource)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#hash-including-a-time-bucket" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hash including a time bucket
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#round-robin-per-client" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Round-robin per client
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#related" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Related
       
     </span>
   </a>
@@ -3381,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3437,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3465,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3493,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3598,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3606,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3661,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3687,67 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#hash-of-entity-resource" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hash of (entity, resource)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#hash-including-a-time-bucket" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Hash including a time bucket
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#round-robin-per-client" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Round-robin per client
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#related" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Related
       
     </span>
   </a>
@@ -3781,71 +3945,35 @@
   
 
 
-<h1 id="adr-134-random-shard-selection">ADR-134: Random Shard Selection<a class="headerlink" href="#adr-134-random-shard-selection" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../154-fill-instant-fast-path/">ADR-154</a>: a dripping limit's per-shard share is exactly <code>1/S</code>, not floored by <code>// shard_count</code>)
-<strong>Date:</strong> 2026-09-12
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/439">#439</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>GHSA-76rv-2r9v-c5m6 mitigates per-entity DynamoDB hot-partition throttling with pre-shard
-buckets: one entity's bucket writes are spread across <code>shard_count</code> partition keys of the form
-<code>{ns}/BUCKET#{entity}#{resource}#{shard}</code>. The threat model is a <strong>single</strong> hot entity —
-canonically a cascade parent whose 1000+ children each write to it on every acquire
-(<a href="https://github.com/zeroae/zae-limiter/issues/116">#116</a>).</p>
-<p>GHSA-w6c2-33wf-qfwf, the advisory closed by #439, describes the fix as selecting the slow-path
-shard by "a shard computed from the entity/resource hash". The implementation does not do that:
-it draws a shard at random on every call. That divergence has so far lived as an implementation
-note rather than a recorded decision, so a future reader following the advisory literally would
-reintroduce the bug it was meant to close.</p>
-<p>A hash cannot serve this threat model. The entity id is already part of the partition key, so
-distinct entities land on distinct partitions with no sharding at all; the only concentration
-sharding has to fix is the one <em>within</em> a single entity. A hash of (entity, resource) is
-constant for that entity's lifetime, so 100% of the hot parent's writes would still target one
-shard and <code>shard_count &gt; 1</code> would buy nothing in exactly the case the mechanism exists for.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Shard selection is <strong>random per call</strong> — <code>random.randrange(shard_count)</code> in
-<code>Repository.select_shard()</code>, the single place a shard is drawn — and is never derived from the
-entity id, the resource, or any other stable key. Because selection is therefore not
-reproducible, the slow path must be <strong>told</strong> which shard the fast path chose rather than
-re-deriving it.</p>
+<h1 id="adr-134-each-request-draws-its-bucket-shard-at-random">ADR-134: Each request draws its bucket shard at random<a class="headerlink" href="#adr-134-each-request-draws-its-bucket-shard-at-random" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A bucket is split into shards because of one busy entity, such as a cascade parent that a thousand
+children write to. Two entities already have different partition keys, because the entity id is part
+of the key. So the writes to spread are those of a single entity, and a shard computed from the
+entity id would be the same shard every time.</p>
+<p>The client therefore draws a shard at random for each request, from the number of shards it knows
+of. It leaves out the shards it already knows to be too low for the request
+(<a href="../147-client-side-rejection-cache/">ADR-147</a>). The draw is never computed from the entity id or
+the resource.</p>
+<p>Nobody can work out later which shard was drawn. So when the slow path has to work on the shard that
+the fast path tried, for example to create it (<a href="../133-client-shard-creation/">ADR-133</a>), it is told
+which one that was. When that shard was only out of tokens and the client knows of others, another
+one may be tried, because each shard holds its own share of the limit.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>A hash of the entity and the resource</strong>, which the security advisory GHSA-w6c2-33wf-qfwf
+  suggested. All writes of the busy entity would stay on one shard.</li>
+<li><strong>A hash that also takes the time.</strong> The shard would change from one time slot to the next, but
+  within a slot all writes of the entity would still go to one shard.</li>
+<li><strong>Each client takes the shards in turn.</strong> Clients do not coordinate, so together they would spread
+  the writes no better than a random draw, and each would have to keep its position.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong></p>
 <ul>
-<li>One hot entity's writes distribute across all of its shards, which is the property the
-  mitigation requires. Cost is unchanged: 1 WCU either way, and no extra round trip.</li>
-<li>Satisfies GHSA-w6c2's actual requirement — slow-path reads and writes land on the same shard
-  as the fast-path attempt — while declining its suggested mechanism. #439 threads the chosen
-  shard through <code>_fetch_entity_and_buckets</code>, the <code>batch_get_*</code> keys, and <code>LeaseEntry</code> into
-  <code>_commit_initial()</code>, so a miss on shard N reads and creates shard N.</li>
-</ul>
-<p><strong>Negative:</strong></p>
-<ul>
-<li>Which shard holds which portion of an entity's budget is unpredictable. Per-shard effective
-  limits are therefore <code>capacity_milli // shard_count</code> and <code>refill_amount_milli // shard_count</code>,
-  so the shares sum to the configured limit whichever shard a caller draws.</li>
-<li>A single request larger than one shard's share is unadmittable on every shard — recorded as
-  the known limitation in ADR-133 and tracked for observability in
-  <a href="https://github.com/zeroae/zae-limiter/issues/475">#475</a>.</li>
-<li>A test that needs a specific shard must pass an explicit <code>shard_id</code>; assuming a given
-  <code>acquire()</code> lands on a particular shard is flaky by construction.</li>
-</ul>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="hash-of-entity-resource">Hash of (entity, resource)<a class="headerlink" href="#hash-of-entity-resource" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it is constant for an entity's lifetime, so the hot entity's writes stay on
-one shard and sharding buys nothing for the only case it exists to fix.</p>
-<h3 id="hash-including-a-time-bucket">Hash including a time bucket<a class="headerlink" href="#hash-including-a-time-bucket" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it spreads one entity's writes over time but still serializes all of its
-concurrent writes onto a single shard within each window, which is where throttling occurs.</p>
-<h3 id="round-robin-per-client">Round-robin per client<a class="headerlink" href="#round-robin-per-client" title="Permanent link">&para;</a></h3>
-<p>Rejected because: there is no cross-process coordination, so independent clients degenerate to
-random selection while each carries extra state.</p>
-<h2 id="related">Related<a class="headerlink" href="#related" title="Permanent link">&para;</a></h2>
-<ul>
-<li>GHSA-76rv-2r9v-c5m6 (pre-shard buckets); GHSA-w6c2-33wf-qfwf (slow-path shard reuse)</li>
-<li><a href="../133-client-shard-creation/">ADR-133</a> — client-side shard creation, the mechanism that
-  carries the selected shard through the slow path</li>
-<li><a href="https://github.com/zeroae/zae-limiter/issues/116">#116</a> — hot-partition risk with cascade</li>
-<li><a href="https://github.com/zeroae/zae-limiter/issues/475">#475</a> — observability for the per-shard
-  request ceiling</li>
+<li>Nobody can predict which shard holds how many of an entity's tokens. A request can be refused by
+  the shards it tries while another shard has enough.</li>
+<li>A test that needs a certain shard has to name it. On a bucket with several shards, a test that
+  assumes where an <code>acquire()</code> lands fails now and then.</li>
 </ul>
 
 
@@ -3883,7 +4011,7 @@ random selection while each carries extra state.</p>
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../133-client-shard-creation/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-133 Client-Side Shard Creation">
+          <a href="../133-client-shard-creation/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-133 The client creates a missing bucket shard itself">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -3893,7 +4021,7 @@ random selection while each carries extra state.</p>
                 Previous
               </span>
               <div class="md-ellipsis">
-                ADR-133 Client-Side Shard Creation
+                ADR-133 The client creates a missing bucket shard itself
               </div>
             </div>
           </a>

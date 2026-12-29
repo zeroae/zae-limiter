@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-123-local-secondary-indexes" class="md-skip">
+        <a href="#adr-123-the-table-has-all-five-local-secondary-indexes-from-the-start" class="md-skip">
           Skip to content
         </a>
       
@@ -3153,21 +3153,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3182,67 +3171,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#add-lsis-post-10" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Add LSIs post-1.0
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#define-only-slots-with-immediate-use-cases" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Define only slots with immediate use cases
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#use-gsis-instead-of-lsis" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Use GSIs instead of LSIs
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#uniform-projection-all-all-or-all-keys_only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Uniform projection (all ALL or all KEYS_ONLY)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3297,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3325,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3381,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3437,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3465,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3493,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3598,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3606,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3661,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3690,67 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#add-lsis-post-10" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Add LSIs post-1.0
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#define-only-slots-with-immediate-use-cases" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Define only slots with immediate use cases
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#use-gsis-instead-of-lsis" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Use GSIs instead of LSIs
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#uniform-projection-all-all-or-all-keys_only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Uniform projection (all ALL or all KEYS_ONLY)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3781,41 +3945,31 @@
   
 
 
-<h1 id="adr-123-local-secondary-indexes">ADR-123: Local Secondary Indexes<a class="headerlink" href="#adr-123-local-secondary-indexes" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-02-27</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>DynamoDB Local Secondary Indexes (LSIs) can only be defined at table creation time — they cannot be added to existing tables. DynamoDB allows a maximum of 5 LSIs per table. Each LSI shares the table's partition key (<code>PK</code>) and provides an alternative sort key within the same partition.</p>
-<p>The project has not yet reached v1.0. Once we release v1.0, adding an LSI becomes a breaking change requiring table recreation and full data migration. Pre-1.0 is the only window to make this decision.</p>
-<p>An LSI slot that is defined but has no items with the sort key attribute populated costs nothing — zero storage, zero write amplification, zero RCU/WCU. The cost of defining unused slots is zero; the cost of not defining them is permanent.</p>
-<p>LSI sort keys can be overloaded following the same single-table design pattern used for GSIs. Different item types in different partitions use different value formats for the same LSI sort key attribute. Since queries always specify a PK, the formats never collide — a single LSI can serve multiple unrelated access patterns. Projection types cannot be changed after table creation, so a mix of ALL and KEYS_ONLY preserves flexibility for future use cases.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>All 5 Local Secondary Indexes must be defined on the DynamoDB table before v1.0, with overloaded sort keys (<code>LSI1SK</code>–<code>LSI5SK</code>, all String), odd-numbered LSIs (1, 3, 5) using ALL projection and even-numbered (2, 4) using KEYS_ONLY. Which slots are populated, and with what value formats, are separate decisions.</p>
+<h1 id="adr-123-the-table-has-all-five-local-secondary-indexes-from-the-start">ADR-123: The table has all five local secondary indexes from the start<a class="headerlink" href="#adr-123-the-table-has-all-five-local-secondary-indexes-from-the-start" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A local secondary index gives the items of one partition key a second sort order. DynamoDB allows a
+table five of them, and they can be defined only when the table is created. After version 1.0.0 a
+new index would mean that every user has to create the table again and move the data. So the
+template defines all five now. Nothing in the library writes or reads them yet. An index costs
+nothing as long as no item has its sort key.</p>
+<p>The sort keys are <code>LSI1SK</code> to <code>LSI5SK</code>, and all are strings, so that one index can serve items of
+different kinds. Indexes 1, 3 and 5 hold a copy of the whole item. Indexes 2 and 4 hold only its
+keys (<code>KEYS_ONLY</code>). What an index holds cannot be changed later either, so there are some of each
+kind to choose from.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Global secondary indexes only.</strong> They can be added at any time, and they fit a query across
+  partition keys. A local index fits a query inside one partition key better, and that choice would
+  be gone.</li>
+<li><strong>The same kind of copy in all five.</strong> Whole items cost storage in each index that is used. Keys
+  alone cost a second read in each query that needs another field.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong></p>
 <ul>
-<li>Preserves all 5 LSI slots before the v1.0 schema freeze at zero cost</li>
-<li>Overloaded design enables multiple access patterns per slot</li>
-<li>Alternating projection types provide flexibility for both data-retrieval and discovery use cases</li>
-<li>Individual LSI slots can be populated incrementally without schema changes</li>
-<li>No impact on existing access patterns — primary key and GSIs are unchanged</li>
+<li>A table from before schema version 0.10.0 has to be created again to get the indexes.</li>
+<li>DynamoDB limits the items under one partition key to 10 GB in a table that has local secondary
+  indexes. Their copies in the indexes count too.</li>
 </ul>
-<p><strong>Negative:</strong></p>
-<ul>
-<li>Pre-1.0 deployments require table recreation to adopt the new schema</li>
-<li>10GB per-partition-key limit applies across base table and all LSI items sharing a PK</li>
-<li>Projection types are permanent — if the alternating pattern proves suboptimal for a specific use case, that slot's projection cannot be changed</li>
-<li>Each populated LSI slot adds write cost (one additional WCU per indexed write for items under 1KB) and storage for items with the sort key attribute set</li>
-</ul>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="add-lsis-post-10">Add LSIs post-1.0<a class="headerlink" href="#add-lsis-post-10" title="Permanent link">&para;</a></h3>
-<p>LSIs cannot be added to existing tables. Post-1.0, this requires table recreation and data migration — a breaking change requiring a major version bump.</p>
-<h3 id="define-only-slots-with-immediate-use-cases">Define only slots with immediate use cases<a class="headerlink" href="#define-only-slots-with-immediate-use-cases" title="Permanent link">&para;</a></h3>
-<p>Unused LSI slots cost nothing. Defining fewer than 5 saves nothing and permanently forecloses future options. Defining all 5 is strictly better given the irreversibility of the decision.</p>
-<h3 id="use-gsis-instead-of-lsis">Use GSIs instead of LSIs<a class="headerlink" href="#use-gsis-instead-of-lsis" title="Permanent link">&para;</a></h3>
-<p>GSIs can be added at any time and are not subject to the pre-1.0 urgency. However, GSIs have separate throughput costs and are better suited for cross-partition queries. LSIs are the optimal choice for queries already scoped to a single partition key, which describes several current and planned access patterns. The two index types are complementary, not interchangeable.</p>
-<h3 id="uniform-projection-all-all-or-all-keys_only">Uniform projection (all ALL or all KEYS_ONLY)<a class="headerlink" href="#uniform-projection-all-all-or-all-keys_only" title="Permanent link">&para;</a></h3>
-<p>All-ALL maximizes read efficiency but commits every future slot to full storage duplication. All-KEYS_ONLY minimizes storage but forces follow-up reads on every query. The alternating pattern avoids committing entirely to either trade-off.</p>
 
 
 

@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-121-native-sync-implementation-via-unasync-pattern" class="md-skip">
+        <a href="#adr-121-the-sync-code-is-generated-from-the-async-code" class="md-skip">
           Skip to content
         </a>
       
@@ -3042,121 +3042,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Decision">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#transformation-rules" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Transformation Rules
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#file-mapping" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        File Mapping
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#build-integration" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Build Integration
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#consequences" class="md-nav__link">
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Consequences">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#positive" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Positive
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#negative" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Negative
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#neutral" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Neutral
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#references" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        References
       
     </span>
   </a>
@@ -3325,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3353,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3409,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3465,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3493,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3521,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3626,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3634,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3689,121 +3886,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Decision">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#transformation-rules" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Transformation Rules
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#file-mapping" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        File Mapping
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#build-integration" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Build Integration
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#consequences" class="md-nav__link">
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Consequences">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#positive" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Positive
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#negative" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Negative
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#neutral" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Neutral
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#references" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        References
       
     </span>
   </a>
@@ -3837,153 +3923,26 @@
   
 
 
-<h1 id="adr-121-native-sync-implementation-via-unasync-pattern">ADR-121: Native Sync Implementation via Unasync Pattern<a class="headerlink" href="#adr-121-native-sync-implementation-via-unasync-pattern" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-02-02</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The <code>SyncRateLimiter</code> class wrapped the async <code>RateLimiter</code> using
-<code>asyncio.run_until_complete()</code>. This approach failed in environments
-with their own async runtime (Gevent, Eventlet) because:</p>
-<ul>
-<li>Gevent/Eventlet use greenlet-based cooperative concurrency</li>
-<li>asyncio's event loop conflicts with monkey-patched I/O</li>
-<li>The wrapper blocked entire greenlet pools or failed outright</li>
-</ul>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Adopt the <strong>unasync pattern</strong> used by httpx, httpcore, and urllib3:</p>
-<ol>
-<li>Async code (aioboto3) is the <strong>source of truth</strong></li>
-<li>AST transformation generates sync code (boto3) at build time</li>
-<li>Generated code is <strong>committed to git</strong> for documentation and debugging</li>
-<li>Pre-commit and CI verify generated code stays in sync</li>
-</ol>
-<h3 id="transformation-rules">Transformation Rules<a class="headerlink" href="#transformation-rules" title="Permanent link">&para;</a></h3>
-<table>
-<thead>
-<tr>
-<th>Async</th>
-<th>Sync</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>async def</code></td>
-<td><code>def</code></td>
-</tr>
-<tr>
-<td><code>await expr</code></td>
-<td><code>expr</code></td>
-</tr>
-<tr>
-<td><code>async with</code></td>
-<td><code>with</code></td>
-</tr>
-<tr>
-<td><code>async for</code></td>
-<td><code>for</code></td>
-</tr>
-<tr>
-<td><code>aioboto3</code></td>
-<td><code>boto3</code></td>
-</tr>
-<tr>
-<td><code>asyncio.Lock</code></td>
-<td><code>threading.Lock</code></td>
-</tr>
-<tr>
-<td><code>asyncio.sleep</code></td>
-<td><code>time.sleep</code></td>
-</tr>
-<tr>
-<td><code>asynccontextmanager</code></td>
-<td><code>contextmanager</code></td>
-</tr>
-<tr>
-<td><code>RateLimiter</code></td>
-<td><code>SyncRateLimiter</code></td>
-</tr>
-<tr>
-<td><code>Repository</code></td>
-<td><code>SyncRepository</code></td>
-</tr>
-<tr>
-<td><code>RepositoryProtocol</code></td>
-<td><code>SyncRepositoryProtocol</code></td>
-</tr>
-</tbody>
-</table>
-<h3 id="file-mapping">File Mapping<a class="headerlink" href="#file-mapping" title="Permanent link">&para;</a></h3>
-<table>
-<thead>
-<tr>
-<th>Source</th>
-<th>Generated</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>repository_protocol.py</td>
-<td>sync_repository_protocol.py</td>
-</tr>
-<tr>
-<td>repository.py</td>
-<td>sync_repository.py</td>
-</tr>
-<tr>
-<td>limiter.py</td>
-<td>sync_limiter.py</td>
-</tr>
-<tr>
-<td>lease.py</td>
-<td>sync_lease.py</td>
-</tr>
-<tr>
-<td>config_cache.py</td>
-<td>sync_config_cache.py</td>
-</tr>
-<tr>
-<td>infra/stack_manager.py</td>
-<td>infra/sync_stack_manager.py</td>
-</tr>
-<tr>
-<td>infra/discovery.py</td>
-<td>infra/sync_discovery.py</td>
-</tr>
-</tbody>
-</table>
-<h3 id="build-integration">Build Integration<a class="headerlink" href="#build-integration" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Hatch build hook</strong>: Generates sync code before wheel/sdist</li>
-<li><strong>Pre-commit hook</strong>: Verifies generated code is up-to-date</li>
-<li><strong>CI verification</strong>: Blocks PRs with stale generated code</li>
-</ul>
+<h1 id="adr-121-the-sync-code-is-generated-from-the-async-code">ADR-121: The sync code is generated from the async code<a class="headerlink" href="#adr-121-the-sync-code-is-generated-from-the-async-code" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p><code>SyncRateLimiter</code> used to wrap <code>RateLimiter</code> and run each call on an <code>asyncio</code> event loop. That
+failed under gevent and eventlet. They switch between tasks when a task waits for the network, and
+an event loop inside one task blocks all the others or does not run at all.</p>
+<p>So the async code is the source, and a script generates the sync code from it. The script,
+<code>scripts/generate_sync.py</code>, reads the async source as a syntax tree (AST), changes the tree and
+writes it out as Python. <code>await</code> goes away, and <code>boto3</code> takes the place of <code>aiobotocore</code>. A call of
+<code>boto3</code> is an ordinary blocking call, and once gevent has patched the standard library it can run
+other tasks while one waits for the answer. Some of the unit tests are generated from the async ones
+in the same way.</p>
+<p>The generated files are committed, so that a user can read them and a traceback points at real
+lines. CI fails when a generated file does not match its source.</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<h3 id="positive">Positive<a class="headerlink" href="#positive" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Single source of truth</strong>: Maintain async code only</li>
-<li><strong>Native performance</strong>: No event loop overhead in sync contexts</li>
-<li><strong>Gevent/Eventlet compatible</strong>: boto3 blocking I/O becomes cooperative via monkey-patching</li>
-<li><strong>Debuggable</strong>: Generated code is committed, has line numbers</li>
-<li><strong>Correct types</strong>: Both versions have proper type hints</li>
-</ul>
-<h3 id="negative">Negative<a class="headerlink" href="#negative" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Build complexity</strong>: Requires AST transformer and verification hooks</li>
-<li><strong>PR noise</strong>: Generated code changes appear in diffs</li>
-<li><strong>Two test suites</strong>: Both async and sync tests must pass</li>
-<li><strong>Transformer maintenance</strong>: New async patterns may need transformer updates</li>
-</ul>
-<h3 id="neutral">Neutral<a class="headerlink" href="#neutral" title="Permanent link">&para;</a></h3>
-<ul>
-<li>Generated files have header indicating they're auto-generated</li>
-<li>Developers must run <code>python scripts/generate_sync.py</code> after modifying async code</li>
-</ul>
-<h2 id="references">References<a class="headerlink" href="#references" title="Permanent link">&para;</a></h2>
-<ul>
-<li>Design doc: <code>docs/plans/2026-02-02-native-sync-unasync-design.md</code></li>
-<li>Implementation plan: <code>docs/plans/2026-02-02-native-sync-implementation.md</code></li>
-<li>httpx unasync: https://github.com/encode/httpx/tree/master/scripts</li>
-<li>httpcore unasync: https://github.com/encode/httpcore</li>
+<li>A change to the async source is complete only when the script has run again. A change made by hand
+  in a generated file is lost at the next run.</li>
+<li>Some async code has no faithful sync form that the script can write, for example <code>asyncio.gather</code>
+  with <code>return_exceptions</code>. The script then stops with an error that names the line, and the async
+  code has to be written in another way.</li>
 </ul>
 
 

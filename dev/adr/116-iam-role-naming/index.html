@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-116-iam-role-naming-convention" class="md-skip">
+        <a href="#adr-116-an-iam-role-is-named-after-its-stack-and-a-short-component" class="md-skip">
           Skip to content
         </a>
       
@@ -2792,21 +2792,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2821,45 +2810,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-aggregator-role-suffix-for-lambda-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep -aggregator-role suffix for Lambda only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#use-numeric-suffixes-role-1-role-2" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Use numeric suffixes (role-1, role-2)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3275,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3303,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3359,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3415,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3443,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3471,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3576,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3584,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3639,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3668,45 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-aggregator-role-suffix-for-lambda-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep -aggregator-role suffix for Lambda only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#use-numeric-suffixes-role-1-role-2" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Use numeric suffixes (role-1, role-2)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3737,33 +3945,30 @@
   
 
 
-<h1 id="adr-116-iam-role-naming-convention">ADR-116: IAM Role Naming Convention<a class="headerlink" href="#adr-116-iam-role-naming-convention" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-30
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/252">#252</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>IAM role names can exceed AWS's 64-character limit when using <code>role_name_format</code> with long stack names. The current implementation has two bugs:</p>
-<ol>
-<li>All roles embed <code>-aggregator-role</code> in their names instead of component-specific suffixes (e.g., AppRole becomes <code>{format}-aggregator-role-app</code> instead of something shorter)</li>
-<li>Validation checks stack name and format template separately, not the combined result</li>
-</ol>
-<p>With enterprise environments using permission boundaries (e.g., <code>role_name_format="PowerUserPB-{}"</code>), users hit the 64-char limit unexpectedly when derived roles append additional suffixes like <code>-readonly</code>.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>IAM role names must follow the pattern: <code>{format}.replace("{}", f"{stack_name}-{component}")</code> where component is one of: <code>aggr</code> (4 chars), <code>app</code> (3 chars), <code>admin</code> (5 chars), <code>read</code> (4 chars), and — added with the declarative-limits provisioner — <code>prov</code> (4 chars). All component names must be ≤ 8 characters to ensure users who choose valid stack names today won't break on library upgrades.</p>
+<h1 id="adr-116-an-iam-role-is-named-after-its-stack-and-a-short-component">ADR-116: An IAM role is named after its stack and a short component<a class="headerlink" href="#adr-116-an-iam-role-is-named-after-its-stack-and-a-short-component" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>AWS allows 64 characters for the name of an IAM role. Each of the stack's roles used to have
+<code>-aggregator-role</code> in its name, whatever the role was for, and some had another suffix after it. The
+stack's name and <code>role_name_format</code> were checked one by one and not together. So a valid stack name
+could still give a role name that was too long.</p>
+<p>Now a role is named <code>&lt;stack&gt;-&lt;component&gt;</code>. The components are <code>aggr</code> for the aggregator, <code>prov</code> for
+the provisioner, and <code>app</code>, <code>admin</code> and <code>read</code> for the roles that people and applications use. When
+<code>role_name_format</code> is set, this name is put into it, and the result is checked before anything is
+deployed.</p>
+<p>A component has at most eight characters. The name of a stack has at most 55, so with a hyphen
+between them the two always fit in 64. With the default role names, a component that a later release
+adds will fit too, for every stack that exists by then.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Number the roles, as in <code>role-1</code>.</strong> An operator could not tell from the name what a role is for.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Shorter role names leave room for longer stack names and format templates
-- Each role has a distinct, meaningful name (not all embedding "aggregator")
-- Validation catches length violations early with actionable error messages
-- 8-char invariant provides upgrade safety margin for future components</p>
-<p><strong>Negative:</strong>
-- Breaking change: existing role names change (e.g., <code>{stack}-aggregator-role</code> → <code>{stack}-aggr</code>)
-- CloudFormation will replace IAM roles during stack updates, causing brief Lambda failures</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-aggregator-role-suffix-for-lambda-only">Keep <code>-aggregator-role</code> suffix for Lambda only<a class="headerlink" href="#keep-aggregator-role-suffix-for-lambda-only" title="Permanent link">&para;</a></h3>
-<p>Rejected because: The current bug embeds this verbose suffix in all roles via incorrect logic, wasting character budget.</p>
-<h3 id="use-numeric-suffixes-role-1-role-2">Use numeric suffixes (role-1, role-2)<a class="headerlink" href="#use-numeric-suffixes-role-1-role-2" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Not self-documenting; operators can't identify role purpose from name.</p>
+<ul>
+<li>With a <code>role_name_format</code> the eight characters are no guarantee. The check knows the components of
+  today, and a longer one that is added later can make a name too long.</li>
+<li>The name of a component cannot change for stacks that exist. A new name means a new role, and
+  <code>zae-limiter upgrade</code> refuses a template that replaces a resource.</li>
+</ul>
 
 
 

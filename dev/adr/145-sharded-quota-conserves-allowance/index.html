@@ -18,7 +18,7 @@
         <link rel="prev" href="../142-hide-reset-after-config/">
       
       
-        <link rel="next" href="../147-client-side-rejection-cache/">
+        <link rel="next" href="../146-per-resource-cascade-policy/">
       
       
         
@@ -3156,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3184,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3240,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3296,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3324,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3352,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3489,21 +3489,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3521,71 +3510,38 @@
   
 </li>
       
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#full-capacity-per-shard-refill-divided" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Full capacity per shard, refill divided
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#borrow-tokens-from-a-sibling-on-rejection" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Borrow tokens from a sibling on rejection
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-grant-amount-with-no-holding-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A grant amount with no holding item
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#one-per-entity-allowance-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        One per-entity allowance item
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
     </ul>
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -3606,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3661,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3690,67 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#full-capacity-per-shard-refill-divided" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Full capacity per shard, refill divided
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#borrow-tokens-from-a-sibling-on-rejection" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Borrow tokens from a sibling on rejection
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-grant-amount-with-no-holding-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A grant amount with no holding item
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#one-per-entity-allowance-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        One per-entity allowance item
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3782,69 +3946,89 @@
 
 
 <h1 id="adr-145-a-sharded-quota-conserves-its-allowance">ADR-145: A sharded quota conserves its allowance<a class="headerlink" href="#adr-145-a-sharded-quota-conserves-its-allowance" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../148-multi-resource-acquire/">ADR-148</a>: a dropped move grants 0; by <a href="../149-reset-and-top-up/">ADR-149</a>: I1, I7, I8 count operator top-ups)
-<strong>Date:</strong> 2026-09-28
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/637">#637</a>, <a href="https://github.com/zeroae/zae-limiter/issues/642">#642</a>
-<strong>Related:</strong> ADR-133, ADR-134, ADR-137, <a href="../140-duration-window-shard-coherence/">ADR-140</a>, <a href="https://github.com/zeroae/zae-limiter/issues/587">#587</a>, <a href="https://github.com/zeroae/zae-limiter/issues/477">#477</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>A quota (ADR-137) never drips, so on a sharded entity each shard holds a slice of the
-period's allowance and nothing refills it before the next reset. When a doubling adds
-shards, the allowance must be divided among them without being created or destroyed.</p>
-<p>Until now the only record of a shard's slice was its balance. The #587 reclaim clamped
-every sibling to the new share and kept one share for the new shard, discarding the
-rest (#637: a full, unspent quota of 1000 fell to 187 spendable after a 1→32 walk). A
-new or seeded shard was granted a full share unless a sibling visibly held a surplus,
-so a share already granted at a lower count and spent was granted again (#642: 1250 and
-1300 admitted against 1000). Both follow from one gap: nothing records how much of the
-period's allowance each shard was handed.</p>
-<p>Balances alone cannot close it. A shard created after a reset is owed its own share,
-while a shard split off a sibling granted at a lower count is owed only what that
-sibling still holds; the two look identical in the tokens.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Every quota shard must record the shard count its current-period grant was sized at,
-and a new or seeded quota shard must be funded by an atomic move from the
-current-period sibling whose grant covers its slot, receiving fresh allowance only
-when no such sibling exists. This supersedes ADR-133's sizing and create-race clauses
-for quota limits; ADR-133 still governs dripping limits.</p>
+<p>Status: Accepted</p>
+<p>A quota does not refill between resets (<a href="../137-reset-replaces-drip/">ADR-137</a>). On a sharded entity
+each shard holds a part of the period's allowance, so when the shard count doubles, the new shards
+must be funded without creating or destroying allowance. The balances cannot say how. A shard
+created after a reset is owed a share of its own, while a shard split off a sibling is owed only
+what that sibling still holds, and both cases look the same in the tokens.</p>
+<p>So a quota shard records the shard count that its current grant was sized at, its grant count. A
+grant at count <code>g</code> on shard <code>i</code> covers every slot <code>j</code> where <code>j % g</code> equals <code>i % g</code>: the shard's own
+slot, and those split off it later. Seeding adds a quota to a shard that exists without it. When a
+quota is created or seeded on a shard of a sharded entity, the shard is funded by a move: it takes
+up to one share from the sibling whose current grant covers its slot. It gets a fresh share only
+when no such sibling exists. The aggregator funds the quota shards that it creates by the same rule,
+and leaves a shard to the client when it cannot size the funding safely.</p>
+<p>The <a href="https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-28-quota-shard-grant-design.md">design note</a>
+has the model, the races and the numbers. Code and tests cite the rules below by label. <code>C</code> is the
+quota's capacity in force and <code>S</code> is the shard count. A share is <code>C // S</code>.</p>
+<ul>
+<li><strong>I1.</strong> Within a period, tokens only move between shards. New ones come only from a reset or a
+  window roll, from a fresh share for a slot that no current grant covers, and from an operator's
+  top-up, which adds exactly its amount (<a href="../149-reset-and-top-up/">ADR-149</a>).</li>
+<li><strong>I2.</strong> Within a period, the grants made by a reset, a roll or as a fresh share cover separate
+  slots, so the shares that they stand for add up to at most <code>C</code>. A grant made by a move lies inside
+  its donor's. R6 and R7 give the two exceptions.</li>
+<li><strong>I3.</strong> A grant count is written when a grant is made, by a reset, roll, create or seed, and it is
+  the count that the grant was sized at. The only other writes record the size of an old grant that
+  has none recorded, and change nothing about that grant. The fast path never writes it.</li>
+<li><strong>I4.</strong> A write that makes a grant on an existing item requires that the item's shard count has
+  not risen since the grant was sized. A doubling that lands in between makes the write fail.</li>
+<li><strong>I5.</strong> A move is atomic: the donor's debit and the receiving shard's credit are in one
+  transaction. When the request itself is rejected, that transaction is still sent, with nothing
+  consumed.</li>
+<li><strong>I6.</strong> Only a sibling whose grant belongs to the current period may donate or cover a slot.</li>
+<li><strong>I7.</strong> A quota shard's ceiling is <code>C</code> divided by its grant count, plus the shard's part of this
+  period's top-ups. It is not <code>C // S</code>.</li>
+<li><strong>I8.</strong> Within a period, and while <code>C</code> does not change, three amounts add up to <code>C</code> plus the
+  period's top-ups: the tokens debited and not returned, the tokens that current grants still hold,
+  and the shares still to be granted. Integer division can lower that total. R6 and R7 give the two
+  cases that raise it. An operator's reset, or a collapse of the shards
+  (<a href="../157-collapse-over-sharded-buckets/">ADR-157</a>), ends the period early. When <code>C</code> is lowered
+  during the period, a split bucket can keep more than the new quota until its next reset (#994).</li>
+<li><strong>R5.</strong> A sibling that still stores the lower shard count after a doubling would reset at that
+  count and cover a slot that another shard was granted. Its count is therefore raised before a
+  fresh share is granted, and I4 stops a reset that a doubling overtakes. The raise also records the
+  size of an old grant that has none recorded.</li>
+<li><strong>R6.</strong> This label has two meanings. A client whose cached config is older than the quota creates
+  a shard without it, and a later request seeds it by the rule above. It is also the first period
+  after an upgrade from v0.14, whose items record no grant count. A doubling that raises such an
+  item's shard count without recording the size of its grant makes the grant read as smaller than it
+  was. A slot that the item still holds tokens for can then be granted again: at most one old share,
+  once. The item's next reset records its grant.</li>
+<li><strong>R7.</strong> This label has two meanings. A shard whose create lands after a doubling that it did not
+  plan for is raised to the new count at once. In that period one new share can be granted twice,
+  once. If the raise fails, this can repeat each period until a later raise reaches the shard. It is
+  also how an item with no grant count is read: as granted at the shard count it stores. An item
+  that holds more than one share at that count may have been granted at a smaller one. Whoever funds
+  another shard from it, or records the size of that old grant, uses the count that its balance
+  implies.</li>
+</ul>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Cut every sibling down to the new share, and give the new shard what was cut.</strong> We did this
+  (#587), and dropped it because it lost and created allowance. An unspent quota of 1000 fell to 187
+  over a walk from 1 to 32 shards (#637). A slot that a sibling had been granted and had spent was
+  granted again, which admitted 1250 and 1300 against 1000 (#642).</li>
+<li><strong>The full capacity on every shard.</strong> Each shard could then admit the whole quota in every period.</li>
+<li><strong>Borrow from a sibling when a shard rejects.</strong> An entity that is truly out would lose its
+  rejection without a read. How a limit is divided over shards is still open in #477.</li>
+<li><strong>Record the unclaimed remainder with no item that holds it.</strong> Two shards created at the same time
+  would both claim it.</li>
+<li><strong>One allowance item per entity.</strong> Every shard creation would write to that one item, which is the
+  hot partition that sharding exists to avoid.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- A doubling neither creates nor destroys quota allowance: per period, admitted plus
-  held plus still-grantable equals the configured capacity, apart from the bounded
-  residuals below.
-- #637 and #642 close together, including the aggregator's proactive clone.
-- The speculative fast path is untouched.</p>
-<p><strong>Negative:</strong>
-- A quota shard's ceiling is its grant, not <code>capacity // shard_count</code>, so balances
-  across shards can be uneven, and a draw on an empty shard can reject while the
-  entity holds tokens elsewhere, until the next reset.
-- A shard creation that moves tokens is a transaction, and can conflict with writes
-  on a busy donor.
-- A create is not pinned to the count it planned at: a doubling that lands before its write
-  cannot reach a shard that does not exist yet. The creator reads shard 0's count after the
-  write and raises the new shard (1 RCU per quota shard creation), so it never resets at the
-  stale count, but within that period one new share can be granted twice, once.
-- A shard written before the record exists is read as granted at its stored count (or a lower
-  one its balance implies), so #642's residual survives at most one period after upgrade. Within
-  that period a count raise that does not also record the old grant size — the client's plain
-  doubling propagation, the aggregator's when it cannot read the siblings, or any older writer —
-  can make such a shard read as covering fewer slots than it was granted for, and a later shard
-  can then be granted a slot it still holds tokens for: up to one old share, once, until its next
-  reset records the grant.
-- A rejected request that moves tokens onto a shard it creates or seeds commits the move with
-  nothing consumed, so the tokens are never lost; if it also opened a session window
-  (<a href="../139-duration-reset-windows/">ADR-139</a>), that window is anchored by a rejected request.
-- The aggregator does not pre-create a quota shard whose funding it cannot size safely from the
-  record it holds; the client creates that shard on first use.
-- The rule applies to the <code>divided</code> sharding regime; the choice of regime is #477.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="full-capacity-per-shard-refill-divided">Full capacity per shard, refill divided<a class="headerlink" href="#full-capacity-per-shard-refill-divided" title="Permanent link">&para;</a></h3>
-<p>Rejected: burst after idle reaches <code>shard_count × capacity</code>, and a quota would grant that per period.</p>
-<h3 id="borrow-tokens-from-a-sibling-on-rejection">Borrow tokens from a sibling on rejection<a class="headerlink" href="#borrow-tokens-from-a-sibling-on-rejection" title="Permanent link">&para;</a></h3>
-<p>Rejected: a genuinely exhausted entity would lose its free fast rejection; it belongs to #477.</p>
-<h3 id="a-grant-amount-with-no-holding-item">A grant amount with no holding item<a class="headerlink" href="#a-grant-amount-with-no-holding-item" title="Permanent link">&para;</a></h3>
-<p>Rejected: two concurrent creators both claim the same unheld remainder.</p>
-<h3 id="one-per-entity-allowance-item">One per-entity allowance item<a class="headerlink" href="#one-per-entity-allowance-item" title="Permanent link">&para;</a></h3>
-<p>Rejected: a write per shard creation on one hot item reintroduces the partition limit sharding avoids.</p>
+<ul>
+<li>Shards can be uneven until the next reset. A shard whose donor was spent starts with nothing, so a
+  request can be rejected on it while another shard still holds tokens.</li>
+<li>A donor is often the busiest shard, so a move can lose to other writes. It is planned again once.
+  After a second loss the slot gets 0, and so it does when the moves of a multi-resource acquire do
+  not fit in one transaction (<a href="../148-multi-resource-acquire/">ADR-148</a>). A shard that is stored with
+  0 stays empty until the next reset or top-up.</li>
+<li>A rejected request can open a session window, when the transaction that carries its move is the
+  one that starts the window (<a href="../139-duration-reset-windows/">ADR-139</a>).</li>
+</ul>
 
 
 
@@ -3898,13 +4082,13 @@ for quota limits; ADR-133 still governs dripping limits.</p>
         
         
           
-          <a href="../147-client-side-rejection-cache/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-147 Reject from the last bucket state seen, never admit from it">
+          <a href="../146-per-resource-cascade-policy/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-146 A policy in config decides cascade per entity and resource">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                ADR-147 Reject from the last bucket state seen, never admit from it
+                ADR-146 A policy in config decides cascade per entity and resource
               </div>
             </div>
             <div class="md-footer__button md-icon">

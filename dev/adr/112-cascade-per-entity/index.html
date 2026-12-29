@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-112-move-cascade-from-per-call-to-per-entity-configuration" class="md-skip">
+        <a href="#adr-112-cascade-is-stored-for-the-entity-not-passed-to-acquire" class="md-skip">
           Skip to content
         </a>
       
@@ -2570,85 +2570,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-cascade-as-per-call-parameter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep cascade as per-call parameter
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#store-as-enum-noneparentall_ancestors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Store as enum (none|parent|all_ancestors)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#store-on-parent-entity-instead-of-child" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Store on parent entity instead of child
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,85 +3886,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-cascade-as-per-call-parameter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep cascade as per-call parameter
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#store-as-enum-noneparentall_ancestors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Store as enum (none|parent|all_ancestors)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#store-on-parent-entity-instead-of-child" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Store on parent entity instead of child
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,40 +3923,24 @@
   
 
 
-<h1 id="adr-112-move-cascade-from-per-call-to-per-entity-configuration">ADR-112: Move Cascade from Per-Call to Per-Entity Configuration<a class="headerlink" href="#adr-112-move-cascade-from-per-call-to-per-entity-configuration" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (cascade-source clause partially superseded by <a href="../146-per-resource-cascade-policy/">ADR-146</a>)
-<strong>Date:</strong> 2026-01-25</p>
-<blockquote>
-<p><strong>Partially superseded by <a href="../146-per-resource-cascade-policy/">ADR-146</a>:</strong> whether
-<code>_do_acquire()</code> includes the parent is decided per (entity, resource) by a resolved
-policy; the entity's META <code>cascade</code> below is the default when no level sets one. The
-rest of this record (no per-call parameter, the child decides, the reserved-word alias)
-stands.</p>
-</blockquote>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>Cascade mode controls whether <code>acquire()</code> consumes tokens from both a child entity and its parent. Currently cascade is a per-call boolean parameter on <code>acquire(cascade=True)</code>, requiring callers to remember to pass it on every call. This is error-prone: forgetting <code>cascade=True</code> silently skips parent enforcement, and different call sites for the same entity may pass inconsistent values.</p>
-<p>Cascade is a property of the entity's relationship to its parent — it describes <em>how</em> the child participates in the hierarchy, not a per-request decision. Storing it on the entity makes the behavior consistent and eliminates a class of caller errors.</p>
-<p>The library is pre-1.0, so breaking parameter removal is acceptable without a deprecation period.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>The <code>cascade</code> parameter must be removed from <code>acquire()</code> and stored as a <code>cascade: bool = False</code> attribute on the child entity's <code>#META</code> record. <code>create_entity()</code> must accept <code>cascade</code> as a parameter. <code>_do_acquire()</code> must read <code>entity.cascade</code> to determine whether to include the parent in the transaction.</p>
-<p><code>cascade</code> is a DynamoDB reserved word and must use <code>ExpressionAttributeNames</code> aliases in all expressions, consistent with the existing handling of <code>name</code>, <code>resource</code>, <code>action</code>, and <code>timestamp</code> (ADR-111).</p>
-<p>Existing entities without the <code>cascade</code> attribute must deserialize with <code>cascade=False</code> (backward compatible default).</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Cascade behavior is consistent for all calls to the same entity
-- Callers cannot accidentally omit cascade
-- Entity metadata is self-describing — inspecting the entity reveals its cascade behavior
-- No new DynamoDB reads: <code>acquire()</code> already fetches the entity's <code>#META</code> record</p>
-<p><strong>Negative:</strong>
-- Breaking change: all callers passing <code>cascade=True</code> to <code>acquire()</code> must move it to <code>create_entity()</code>
-- Changing cascade for an existing entity requires entity recreation or a new <code>update_entity()</code> API</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-cascade-as-per-call-parameter">Keep cascade as per-call parameter<a class="headerlink" href="#keep-cascade-as-per-call-parameter" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Error-prone, inconsistent across call sites, and conflates a static entity property with a runtime decision.</p>
-<h3 id="store-as-enum-noneparentall_ancestors">Store as enum (<code>none|parent|all_ancestors</code>)<a class="headerlink" href="#store-as-enum-noneparentall_ancestors" title="Permanent link">&para;</a></h3>
-<p>Rejected because: The codebase only supports 2-level hierarchy. A boolean is sufficient; a future ADR can supersede if deeper cascading is needed.</p>
-<h3 id="store-on-parent-entity-instead-of-child">Store on parent entity instead of child<a class="headerlink" href="#store-on-parent-entity-instead-of-child" title="Permanent link">&para;</a></h3>
-<p>Rejected because: The child decides whether to cascade up. Storing on the parent would require the parent to know about all children's behavior, adding coordination overhead.</p>
+<h1 id="adr-112-cascade-is-stored-for-the-entity-not-passed-to-acquire">ADR-112: Cascade is stored for the entity, not passed to <code>acquire()</code><a class="headerlink" href="#adr-112-cascade-is-stored-for-the-entity-not-passed-to-acquire" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>An entity that cascades takes tokens from its parent too, in the same <code>acquire()</code>. Cascade used to
+be an argument of <code>acquire()</code>. A caller that forgot it skipped the parent's limits without an error,
+and two callers could treat the same entity differently.</p>
+<p>Whether an entity cascades follows from its place in the hierarchy and not from a single request. So
+the setting is stored with the entity. <code>create_entity()</code> takes it, the default is off, and
+<code>acquire()</code> has no argument for it.</p>
+<p><a href="../146-per-resource-cascade-policy/">ADR-146</a> later added a policy that can be set on a resource, or
+on an entity for one resource or for all of them. The entity's own setting is what holds when none
+of these policies is set. <code>create_entity()</code> sets it once, and only a policy can be changed later.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Store the setting on the parent.</strong> The child decides, so one parent can have children that
+  cascade and children that do not.</li>
+<li><strong>More choices than on and off, such as "all ancestors".</strong> An <code>acquire()</code> reaches the entity and
+  its parent, and no ancestor above the parent. So on and off cover every case.</li>
+</ul>
 
 
 

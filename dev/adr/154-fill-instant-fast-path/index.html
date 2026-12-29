@@ -15,6 +15,10 @@
         <link rel="canonical" href="https://zeroae.github.io/zae-limiter/dev/adr/154-fill-instant-fast-path/">
       
       
+        <link rel="prev" href="../153-admission-contract-for-dripping-limits/">
+      
+      
+        <link rel="next" href="../155-fill-instant-writers/">
       
       
         
@@ -25,7 +29,7 @@
     
     
       
-        <title>ADR-154: Fill-instant fast path for dripping limits - zae-limiter</title>
+        <title>ADR-154 A dripping limit stores when it is full again, and two writes admit against it - zae-limiter</title>
       
     
     
@@ -80,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-154-fill-instant-fast-path-for-dripping-limits" class="md-skip">
+        <a href="#adr-154-a-dripping-limit-stores-when-it-is-full-again-and-two-writes-admit-against-it" class="md-skip">
           Skip to content
         </a>
       
@@ -119,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-154: Fill-instant fast path for dripping limits
+              ADR-154 A dripping limit stores when it is full again, and two writes admit against it
             
           </span>
         </div>
@@ -1624,18 +1628,20 @@
       
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
         
           
           <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
@@ -1656,7 +1662,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3035,18 +3041,20 @@
                 
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" checked>
         
           
           <label class="md-nav__link" for="__nav_6_9" id="__nav_6_9_label" tabindex="0">
@@ -3067,7 +3075,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6_9">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3148,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3176,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3232,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3288,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3316,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3344,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3449,6 +3457,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3457,6 +3493,296 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3505,119 +3831,6 @@
     
   
   
-    <label class="md-nav__title" for="__toc">
-      <span class="md-nav__icon md-icon"></span>
-      Table of contents
-    </label>
-    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
-      
-        <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#gate-todays-fast-path-on-the-instant-the-bucket-could-be-full" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Gate today's fast path on the instant the bucket could be full
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#keep-tk-and-rf-and-add-a-full-side-write" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep tk and rf and add a full-side write
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#read-before-every-write" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Read before every write
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#store-the-fill-instant-as-an-offset-from-its-expression-instant" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Store the fill instant as an offset from its expression instant
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#a-store-with-a-server-side-max-such-as-redis" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        A store with a server-side max, such as Redis
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-    </ul>
-  
 </nav>
                   </div>
                 </div>
@@ -3643,90 +3856,70 @@
   
 
 
-<h1 id="adr-154-fill-instant-fast-path-for-dripping-limits">ADR-154: Fill-instant fast path for dripping limits<a class="headerlink" href="#adr-154-fill-instant-fast-path-for-dripping-limits" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-11-07
-<strong>Issue:</strong> Refs <a href="https://github.com/zeroae/zae-limiter/issues/808">#808</a>
-<strong>Partially supersedes:</strong> <a href="../115-add-based-writes-lazy-refill/">ADR-115</a> for dripping limits (refill materialised into <code>tk</code> under the shared <code>rf</code> lock, and its write paths)
-<strong>Amends:</strong> <a href="../002-integer-arithmetic-millitokens/">ADR-002</a> (a dripping limit's state is a scaled time, still an exact integer), <a href="../114-composite-bucket-items/">ADR-114</a> (the fill instant replaces <code>tk</code> for dripping limits), <a href="../134-random-shard-selection/">ADR-134</a> (a dripping limit's share on each of <code>S</code> shards is exactly <code>1/S</code> of its capacity and refill, never floored by <code>// shard_count</code>; random selection stands), <a href="../135-scheduled-limits/">ADR-135</a> (the fast path evaluates the stored schedule on the client), <a href="../147-client-side-rejection-cache/">ADR-147</a> (an image may choose which conditional write is sent), <a href="../151-non-enforcing-limits/">ADR-151</a> (on the fast path a soft limit is debited by a separate write after admission, given up after a fixed number of failed writes)
-<strong>Related:</strong> <a href="../146-per-resource-cascade-policy/">ADR-146</a>, <a href="../148-multi-resource-acquire/">ADR-148</a>, <a href="../153-admission-contract-for-dripping-limits/">ADR-153</a>, <a href="../155-fill-instant-writers/">ADR-155</a>, <a href="../156-dripping-shard-raises/">ADR-156</a>
-<strong>Design:</strong> <a href="../../contributing/fill-instant-proofs/">Fill-instant proofs</a> (the bounds, and the behaviour with many consumers)</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>A dripping limit's state is equivalent to its fill instant <code>z</code>, the moment its share is back
-at capacity: the balance at time <code>t</code> is <code>C − r × max(0, z − t)</code>. A strict admission of
-<code>c ≤ C</code> tokens at <code>t</code> admits iff <code>z ≤ t + (C − c)/r</code> and records <code>max(z, t) + c/r</code>; the <code>max</code>
-is how a full bucket forgets the time it sat full. Today's fast path adds <code>−c</code> to <code>tk</code> and
-never moves <code>rf</code>, so on a full bucket it records the not-full case and the next materialising
-pass credits the forgotten time (#808).</p>
-<p>DynamoDB cannot record that <code>max</code> in one write: an update may only add or subtract two
-operands, set constants, test attribute presence and <code>ADD</code>, and it cannot branch. With
-attributes affine in the bucket state (<code>tk</code>/<code>rf</code>, <code>vu</code>, a stored fill instant), the recorded
-fill instant is affine in the stored state and cannot follow the kink of <code>max(z, t)</code> across
-<code>z = t</code>; a single write that never over-admits must record every admission on a full bucket as
-emptying it. Each side alone is exact in one write (if <code>z ≥ t</code>, add <code>c/r</code>; if <code>z &lt; t</code>, set
-<code>t + c/r</code>), so one write suffices when the client knows the side. With several consumers it
-cannot always know: admissions only move <code>z</code> later, so an image showing the bucket not full
-stays right, but one showing it full can be overtaken.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>A dripping limit must store, on each bucket shard and in place of <code>tk</code>, its own fill instant
-scaled by its undivided refill amount in force so that every quantity is an exact integer,
-without using the shared <code>rf</code> as its refill baseline; every fast-path admission must use, per
-hard limit, one of two writes whose condition proves which side of the write's clock reading
-<code>t</code> that instant lies on (not full: add <code>c/r</code> under <code>t ≤ z ≤ t + (C − c)/r</code>; full: set
-<code>t + c/r</code> under <code>z &lt; t</code>), pinned as ADR-155 requires and kept beside today's guards, while a
-soft limit takes no part and is debited afterwards by the debit pair ADR-155 gives a positive
-adjustment, given up after a fixed number of failed writes. The client must not send the full
-write when <code>c</code> exceeds the per-shard capacity in force (rejecting without a write), predicts each
-side from its images and an estimate of the shard's utilisation, retries with the same <code>t</code> from
-the image each failed write returns, answers a request still undecided after a fixed number of
-writes as contended (#724), and never lets an image decide an admission.</p>
+<h1 id="adr-154-a-dripping-limit-stores-when-it-is-full-again-and-two-writes-admit-against-it">ADR-154: A dripping limit stores when it is full again, and two writes admit against it<a class="headerlink" href="#adr-154-a-dripping-limit-stores-when-it-is-full-again-and-two-writes-admit-against-it" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>The fast path used to subtract from a dripping limit's stored balance and leave the refill to the
+slow path. A full bucket gains nothing while it waits, but a subtraction cannot record that. So the
+next slow pass paid out the idle time as refill, and a bucket that had been idle admitted almost
+twice its capacity (#808).</p>
+<p>So a dripping limit stores its fill instant <code>z</code>, the moment at which its share on the shard is full
+again. With capacity <code>C</code> and refill rate <code>r</code>, the balance at time <code>t</code> is <code>C − r × max(0, z − t)</code>.
+That is exact at any moment, so nothing has to write refill into it. An admission of <code>c</code> tokens has
+to move <code>z</code> to <code>max(z, t) + c/r</code>. One DynamoDB write cannot record that maximum
+(<a href="../../contributing/fill-instant-proofs/">proofs</a>, Theorem 2). It can when its condition proves on
+which side of <code>t</code> the fill instant lies, so there are two writes:</p>
+<ul>
+<li><strong>The not-full write</strong> adds <code>c/r</code> to <code>z</code>, on the condition <code>t ≤ z ≤ t + (C − c)/r</code>.</li>
+<li><strong>The full write</strong> sets <code>z</code> to <code>t + c/r</code>, on the condition <code>z &lt; t</code>. It does not test the amount,
+  so an admission does not send it for a request larger than the shard's share.</li>
+</ul>
+<p>The client predicts the side of each hard dripping limit from the last image it saw of the shard,
+and from how often earlier requests found it full. When a write fails, it chooses again from the
+image that the failure returns. It keeps the same <code>t</code>, because admissions by others only move the
+fill instant later (Theorem 3(b)). An image can pick the write or reject the request, but only a
+write whose condition held admits it. Refunds that land in between can keep a request undecided
+(Theorem 3(c)), so after a limited number of writes it gets the contended 429 (#724). That number
+covers the whole request, with its cascade parent and its other resources, except on the paths that</p>
+<h1 id="930-lists-what-the-two-writes-cannot-express-such-as-a-schedule-boundary-since-the-last-write">930 lists. What the two writes cannot express, such as a schedule boundary since the last write,<a class="headerlink" href="#930-lists-what-the-two-writes-cannot-express-such-as-a-schedule-boundary-since-the-last-write" title="Permanent link">&para;</a></h1>
+<p>goes to the slow path.</p>
+<p>On the fast path a dripping soft limit takes no part in the admission. It is debited afterwards by
+the debit pair: the same two writes without the upper bound
+(<a href="../155-fill-instant-writers/">ADR-155</a>). Quotas keep their balance and their resets
+(<a href="../137-reset-replaces-drip/">ADR-137</a>), so one bucket item can hold both forms. A quota, hard or
+soft, is debited in the admission write.</p>
+<p>The fill instant is scaled by the refill amount of the whole limit, which makes it an exact integer
+(<a href="../002-integer-arithmetic-millitokens/">ADR-002</a>). A shard's share is then exact as well. It is not
+rounded down, so a bucket with many shards does not end up with a refill rate of zero.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Keep the balance and the refill time, and add a write for a full bucket.</strong> The limits on an item
+  share one refill time, and a condition cannot test whether a balance plus its refill has reached
+  the capacity.</li>
+<li><strong>Read the bucket before every write.</strong> Every request would take two round trips. The two writes
+  usually take one.</li>
+<li><strong>Store the fill instant as an offset from the moment it was computed.</strong> That needs an image
+  before any write, and one more value to pin. It is the remedy if the largest limits allowed (#570)
+  grow.</li>
+<li><strong>A store that can take a maximum on the server, such as Redis.</strong> It would replace DynamoDB and
+  not repair the use of it (#149).</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Meets ADR-153's bound for any number of consumers, in one round trip whenever every limit's
-  side is predicted and two when no other write lands in between; today's fallback after a
-  failed fast-path write is three. Only a hard limit can reject (ADR-151).
-- Nothing refills a dripping limit and no write can lift it above capacity, so the aggregator's
-  refill and trim (#317), the self-trimming credit (#721) and #808 go away for these limits.
-- No share is divided by the shard count (amending ADR-134's <code>// shard_count</code> shares), so a
-  heavily sharded entity's per-shard rate can no longer floor to zero.</p>
-<p><strong>Negative:</strong>
-- Every hard limit on the write must be predicted, the reserved <code>wcu</code> included, from a
-  per-shard utilisation estimate kept beside ADR-147's cache. A bucket near full written by many
-  processes mispredicts often, a cascade parent most of all; a parent still undecided after the
-  cap refunds the child, as a failed parent write does today (ADR-146). In a multi-resource
-  acquire (ADR-148) one wrong guess cancels the merged transaction, and the cap counts every
-  resource's limits.
-- A request whose writes keep being overtaken, which takes tokens returned between them, is
-  answered as contended though tokens may remain: an under-admission. A request naming a soft
-  limit costs one more write. A soft debit still failing after its fixed number of writes, or
-  meeting a backend error, is logged and dropped, its debt and <code>tc</code> alike: only reporting (usage
-  and the overdraw) is lost, since a soft limit never rejects.
-- Every other writer changes with it (ADR-155, ADR-156), and <code>RepositoryProtocol</code>'s write
-  builders change, which breaks custom backends (ADR-108). An item without a fill instant is
-  converted from its <code>tk</code> and <code>rf</code> on its next slow pass. The schema version moves to 0.11.0
-  for ADR-009's tracking, which refuses no 0.x client; with no gate (ADR-153), an older client
-  or Lambda would seed <code>tk</code> beside a converted item and admit twice.
-- At the #570 ceilings the refill amount in force reaches 1e24 millitokens, so a 2100 stamp
-  scales to about 4.1e36 against DynamoDB's largest exact integer, just under 1e38. So amounts
-  passed to <code>acquire()</code>, <code>consume()</code>, <code>adjust()</code> or <code>release()</code> above <code>MAX_TOKENS</code> are rejected
-  with <code>ValidationError</code>, and a value that would still overflow is refused without ever taking
-  the <code>on_unavailable=ALLOW</code> path, as <code>PermissionDenied</code> is (#751).
-- Quotas keep <code>tk</code> and their resets (ADR-137, ADR-145), so one item can carry both forms.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="gate-todays-fast-path-on-the-instant-the-bucket-could-be-full">Gate today's fast path on the instant the bucket could be full<a class="headerlink" href="#gate-todays-fast-path-on-the-instant-the-bucket-could-be-full" title="Permanent link">&para;</a></h3>
-<p>Rejected because: a caller below its limit refills to full between requests, so it would take
-the slow path on every request.</p>
-<h3 id="keep-tk-and-rf-and-add-a-full-side-write">Keep <code>tk</code> and <code>rf</code> and add a full-side write<a class="headerlink" href="#keep-tk-and-rf-and-add-a-full-side-write" title="Permanent link">&para;</a></h3>
-<p>Rejected because: <code>rf</code> is shared by every limit on the item, and a condition cannot test
-whether <code>tk + r × (t − rf)</code> has reached capacity.</p>
-<h3 id="read-before-every-write">Read before every write<a class="headerlink" href="#read-before-every-write" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it costs two round trips on every request, where this design costs two only
-on a misprediction.</p>
-<h3 id="store-the-fill-instant-as-an-offset-from-its-expression-instant">Store the fill instant as an offset from its expression instant<a class="headerlink" href="#store-the-fill-instant-as-an-offset-from-its-expression-instant" title="Permanent link">&para;</a></h3>
-<p>Rejected for now because: bounded amounts already keep it storable, while an offset needs an
-image before any write and one more pin; it is the remedy if the #570 ceilings ever rise.</p>
-<h3 id="a-store-with-a-server-side-max-such-as-redis">A store with a server-side <code>max</code>, such as Redis<a class="headerlink" href="#a-store-with-a-server-side-max-such-as-redis" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it replaces the DynamoDB backend rather than fixing it (#149).</p>
+<ul>
+<li>Each hard dripping limit of a request has to be predicted, the reserved <code>wcu</code> limit included. A
+  wrong prediction costs one more write and one more round trip. A nearly full bucket that many
+  processes write to, such as a cascade parent, is often predicted wrong.</li>
+<li>A request can get the contended 429 while tokens remain.</li>
+<li>A dripping soft limit's debit that keeps failing is given up. The request is then missing from its
+  usage and its debt, even when an <code>acquire(limits=...)</code> override made that limit hard (#871).</li>
+<li>At the largest limits allowed (#570), a date in 2100 is stored as about 4.1e36, and the largest
+  integer that DynamoDB stores exactly is just under 1e38. To keep that headroom, an amount above
+  <code>MAX_TOKENS</code> raises <code>ValidationError</code>. A number that would still not fit is refused, also under
+  <code>on_unavailable=ALLOW</code> (#824).</li>
+<li>An item from before v0.18.0 keeps its balance until its next slow pass converts it. An older
+  client or Lambda on the same table would store a balance beside the fill instant and admit against
+  it as well, and v0.18.0 does not refuse one
+  (<a href="../153-admission-contract-for-dripping-limits/">ADR-153</a>).</li>
+</ul>
 
 
 
@@ -3758,6 +3951,44 @@ image before any write and one more pin; it is the remedy if the #570 ceilings e
       
         <footer class="md-footer">
   
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../153-admission-contract-for-dripping-limits/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-153 A dripping limit admits within one stated bound over any window">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                ADR-153 A dripping limit admits within one stated bound over any window
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../155-fill-instant-writers/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-155 Every write of a fill instant is exact, in one of three forms">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                ADR-155 Every write of a fill instant is exact, in one of three forms
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
     
   
   <div class="md-footer-meta md-typeset">

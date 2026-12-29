@@ -29,7 +29,7 @@
     
     
       
-        <title>ADR-133 Client-Side Shard Creation - zae-limiter</title>
+        <title>ADR-133 The client creates a missing bucket shard itself - zae-limiter</title>
       
     
     
@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-133-client-side-shard-bucket-creation" class="md-skip">
+        <a href="#adr-133-the-client-creates-a-missing-bucket-shard-itself" class="md-skip">
           Skip to content
         </a>
       
@@ -123,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-133 Client-Side Shard Creation
+              ADR-133 The client creates a missing bucket shard itself
             
           </span>
         </div>
@@ -3165,7 +3165,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3183,7 +3183,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3209,32 +3209,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#rationale" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Rationale
+        Considered Options
       
     </span>
   </a>
@@ -3249,67 +3227,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#related-tracked-separately" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Related (tracked separately)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#option-b-require-the-aggregator-for-write-sharding" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Option B — require the aggregator for write sharding
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#create-the-new-shard-with-full-undivided-tokens" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Create the new shard with full (undivided) tokens
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#re-draw-a-random-shard-on-the-slow-path" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Re-draw a random shard on the slow path
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3336,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3392,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3448,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3476,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3504,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3609,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3617,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3672,32 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#rationale" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Rationale
+        Considered Options
       
     </span>
   </a>
@@ -3712,67 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#related-tracked-separately" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Related (tracked separately)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#option-b-require-the-aggregator-for-write-sharding" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Option B — require the aggregator for write sharding
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#create-the-new-shard-with-full-undivided-tokens" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Create the new shard with full (undivided) tokens
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#re-draw-a-random-shard-on-the-slow-path" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Re-draw a random shard on the slow path
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3803,129 +3945,52 @@
   
 
 
-<h1 id="adr-133-client-side-shard-bucket-creation">ADR-133: Client-Side Shard Bucket Creation<a class="headerlink" href="#adr-133-client-side-shard-bucket-creation" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (partially superseded by <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a> for quota limits; create shape amended by <a href="../150-move-entity-to-new-parent/">ADR-150</a>; partially superseded by <a href="../153-admission-contract-for-dripping-limits/">ADR-153</a> and <a href="../156-dripping-shard-raises/">ADR-156</a> for dripping limits: a raise funds new shards from their parents, and a missing shard is created empty)
-<strong>Date:</strong> 2026-09-11
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/439">#439</a></p>
-<blockquote>
-<p><strong>Partially superseded by <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>:</strong> this record's token
-sizing (<code>capacity_milli // shard_count</code>) and its create-race routing (consumption-only retry)
-apply to <strong>dripping</strong> limits only. A quota limit's starting tokens, its per-shard ceiling
-(<code>C // gc</code>) and a lost create race that carries a move follow ADR-145; ADR-134's per-shard-share
-wording reads the same way. Shard targeting, the undivided <code>wcu</code> and the
-<code>attribute_not_exists(PK)</code> guard still apply to every bucket.</p>
-</blockquote>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>GHSA-76rv-2r9v-c5m6 mitigates DynamoDB hot partitions with pre-shard buckets: every
-bucket carries a reserved <code>wcu</code> limit, and when a speculative write exhausts it the client
-doubles <code>shard_count</code> on shard 0 and retries on another shard. That retry could never
-succeed in a fresh deployment: the speculative <code>UpdateItem</code> requires <code>attribute_exists(PK)</code>,
-the slow path's <code>batch_get_*</code> reads hardcoded shard 0, and <code>_commit_initial()</code> created
-buckets on shard 0 only. The sole writer of a shard N&gt;0 item was the aggregator's
-<code>propagate_shard_count()</code> (Path 2), whose own comment — "Client already created this
-shard" — shows the original design expected the client to create shards. With
-<code>--no-aggregator</code>, or a lagging stream, every <code>BUCKET_MISSING</code> re-read and re-wrote
-shard 0: writes stayed on the hot partition and about half of all acquires paid a full
-slow-path fallback for nothing.</p>
-<p><strong>Option A</strong>: the client creates shard N&gt;0 items itself. <strong>Option B</strong>: require the aggregator.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>The client slow path must read and, when missing, create the <strong>same shard the speculative
-attempt selected</strong> (Option A). <code>Repository.select_shard()</code> is the single place a shard is
-drawn; the slow path receives that shard rather than drawing again. A shard N&gt;0 item is
-created with <strong>effective per-shard tokens</strong> — <code>capacity_milli // shard_count</code> for
-application limits, <code>wcu</code> undivided, stored <code>cp</code>/<code>ra</code> undivided — exactly as the
-aggregator's Path 2 does, and stamped with the cached <code>shard_count</code>. The create keeps
-<code>attribute_not_exists(PK)</code>; if the aggregator wins the race, the transaction's condition
-failure routes to the existing consumption-only retry on that same shard, whose
-<code>tk &gt;= consumed</code> condition is the same admission gate the speculative write uses.</p>
-<h2 id="rationale">Rationale<a class="headerlink" href="#rationale" title="Permanent link">&para;</a></h2>
-<p>The <code>security</code> label and the advisory make this a mitigation that must work in <strong>every</strong>
-deployment. <code>--no-aggregator</code> is a supported mode (it is what the test suite's shared
-minimal stack runs), so Option B would leave a documented security control inert there.</p>
-<p><strong>Capacity bound.</strong> Every refiller — the aggregator's <code>try_refill_bucket()</code> and the client
-slow path, which carries <code>shard_count</code> on <code>BucketState</code> — caps each shard at
-<code>capacity_milli // shard_count</code>, so N shards admit at most <code>capacity</code> per window, never
-<code>N x capacity</code>. That holds only while every shard agrees on the count, so a client winning a
-bump propagates it. Neither a bump nor Path 2 touches shard 0's balance when the count
-doubles, so shard 0 may hold <code>capacity</code> while shard 1 starts at <code>capacity/2</code>: a one-time
-transient of up to <strong>1.5x</strong>, decaying as shard 0 drains, not a reconciliation scheme.</p>
-<p><strong>Race with the aggregator.</strong> Both create under <code>attribute_not_exists(PK)</code>, so exactly one
-succeeds; the client losing costs one extra conditional write and never over-admits. The
-transaction still carries one item per (entity, resource, shard), so the 100-item limit is
-unaffected; one cancelled by a <em>sibling</em> item re-issues its Put from its per-index reason.</p>
-<p><strong>Cost</strong> (non-cascade, one user limit, warm cache; a cold config cache adds ~1.5 RCU):</p>
-<table>
-<thead>
-<tr>
-<th>Path</th>
-<th>RT</th>
-<th>RCU</th>
-<th>WCU</th>
-<th>Notes</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>(a) Speculative hit on an existing shard</td>
-<td>1</td>
-<td>0</td>
-<td>1</td>
-<td>Unchanged steady state</td>
-</tr>
-<tr>
-<td>(b) First acquire on a not-yet-created shard</td>
-<td>4</td>
-<td>2.5</td>
-<td>2</td>
-<td>Failed conditional (1 WCU), disable walk (3-key BatchGet, 1.5 RCU), META + bucket BatchGet (1 RCU), single-item transaction downgraded to <code>PutItem</code> (1 WCU); <strong>once per shard</strong></td>
-</tr>
-<tr>
-<td>(b') …after a wcu-driven doubling</td>
-<td>5</td>
-<td>2.5</td>
-<td>3</td>
-<td>(b) plus the <code>shard_count</code> bump, once per doubling</td>
-</tr>
-<tr>
-<td>(c) Previous broken fallback</td>
-<td>4</td>
-<td>2.5</td>
-<td>2</td>
-<td>Same per-call cost as (b), paid on <strong>every</strong> acquire that drew a missing shard, every write landing on shard 0</td>
-</tr>
-</tbody>
-</table>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Write sharding engages with or without the aggregator, and without stream lag.
-- The <code>BUCKET_MISSING</code> fallback is now self-healing: one create, then fast-path hits.
-- A shard-retry that finds a missing shard creates it instead of fast-rejecting the caller.</p>
-<p><strong>Negative:</strong>
-- The slow path now carries a shard and its count through read, <code>LeaseEntry</code> and write;
-  <code>batch_get_*</code> keys grow to <code>(entity_id, resource, shard_id)</code>.
-- A cascading child never takes the child-only shard retry (it would bypass the parent);
-  it pays the slow path instead — a rare-path extra round trip for correctness.
-- Non-speculative clients (<code>speculative_writes=False</code>) never consume <code>wcu</code> and so never
-  trigger doubling; they stay on shard 0.</p>
-<p><strong>Known limitation — per-shard request ceiling.</strong> No shard holds more than its share, so a
-single request above <code>capacity // shard_count</code> is unadmittable on <em>every</em> shard while the
-entity is still under its configured limit. Statuses report the share, not the undivided
-config, so <code>RateLimitExceeded</code> is honest; <code>MAX_SHARD_COUNT</code> (32) bounds how small a share gets.</p>
-<h2 id="related-tracked-separately">Related (tracked separately)<a class="headerlink" href="#related-tracked-separately" title="Permanent link">&para;</a></h2>
+<h1 id="adr-133-the-client-creates-a-missing-bucket-shard-itself">ADR-133: The client creates a missing bucket shard itself<a class="headerlink" href="#adr-133-the-client-creates-a-missing-bucket-shard-itself" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>DynamoDB limits how many writes one partition takes each second. A bucket that gets near that limit
+is split into more shards, each with a partition key of its own. That protects the table from one
+busy entity (GHSA-76rv-2r9v-c5m6), so it has to work in every deployment, and a stack can run
+without the aggregator (<code>--no-aggregator</code>). So the client splits a busy bucket and creates the
+missing shards itself. When the stack has an aggregator, it may do either one first.</p>
+<p>When the fast path draws a shard that does not exist yet, the slow path creates that same shard. The
+create costs several times an ordinary request, but it is paid once per shard, unless the shard is
+deleted later. Each create requires that the item does not exist, so when two writers create one
+shard, one of them wins. A request that loses is decided on the item that won.</p>
+<p>Every shard carries a write budget, the reserved <code>wcu</code> limit. When it is spent and the shard's
+writes arrive at a high rate, a request that its own limits would admit splits the bucket. When the
+budget has refilled by the time of the request, or the rate is not high, the bucket is not split,
+and the slow path handles the request on the same shard. On a bucket that still stores the budget as
+a balance, as before v0.18, that pass also records the refilled budget, so that an idle shard does
+not look busy. A bucket that stores the instant at which the budget is full again needs no such
+write (<a href="../154-fill-instant-fast-path/">ADR-154</a>).</p>
+<p>A bucket that holds only quotas doubles its shard count, and each new shard is created afterwards,
+by the aggregator or by the first request that draws it. A bucket with a limit that drips gets all
+its new shards at once, in the write that splits it (<a href="../156-dripping-shard-raises/">ADR-156</a>).</p>
+<p>A shard stores each limit's full capacity and refill, and its share is worked out from the shard
+count. <code>wcu</code> is not divided, because each partition has a budget of its own. What a new shard holds
+at first is decided in <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a> for a quota, and in
+ADR-156 for a limit that drips.</p>
+<p>Neither the client nor the aggregator splits a bucket past 32 shards (<code>MAX_SHARD_COUNT</code>). A busy
+bucket must not double its count forever, because each doubling halves what one shard may hold.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>_sync_bucket_params()</code> reconciles shard 0 only (<a href="https://github.com/zeroae/zae-limiter/issues/468">#468</a>);
-  the parallel cascade fast path always writes the parent on shard 0 (<a href="https://github.com/zeroae/zae-limiter/issues/474">#474</a>);
-  the per-shard ceiling has no event or metric (<a href="https://github.com/zeroae/zae-limiter/issues/475">#475</a>).</li>
+<li><strong>New shards created by the aggregator alone.</strong> We did this, and dropped it because without an
+  aggregator, or with one that lagged, nobody created the missing shard, and its writes went back to
+  the busy one (#439).</li>
+<li><strong>A new shard that starts with a full share, while the old shards keep their balances.</strong> We did
+  this, and dropped it because one doubling could let a bucket admit up to 1.5 times its limit.</li>
+<li><strong>A second random draw on the slow path.</strong> It can land on a shard that exists, and then the
+  missing one is still missing.</li>
 </ul>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="option-b-require-the-aggregator-for-write-sharding">Option B — require the aggregator for write sharding<a class="headerlink" href="#option-b-require-the-aggregator-for-write-sharding" title="Permanent link">&para;</a></h3>
-<p>Rejected because: a security mitigation cannot depend on an optional component being
-deployed and its stream being caught up.</p>
-<h3 id="create-the-new-shard-with-full-undivided-tokens">Create the new shard with full (undivided) tokens<a class="headerlink" href="#create-the-new-shard-with-full-undivided-tokens" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it multiplies admitted capacity by <code>shard_count</code> and diverges from Path 2.</p>
-<h3 id="re-draw-a-random-shard-on-the-slow-path">Re-draw a random shard on the slow path<a class="headerlink" href="#re-draw-a-random-shard-on-the-slow-path" title="Permanent link">&para;</a></h3>
-<p>Rejected because: a second draw can land on shard 0 again, and a <code>BUCKET_MISSING</code> on shard N
-would then never create shard N — the same failure with extra randomness.</p>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>When a limit drips and is enforced, a request for more than one shard's share of it is refused on
+  every shard, even when the entity has that much left in total. The error reports the share, not
+  the whole limit.</li>
+<li>A client made with <code>speculative_writes=False</code> never splits a bucket, because it does not spend
+  <code>wcu</code>. Its requests go to shard 0 even after another client has split the bucket, so it reaches
+  only that shard's share (#898).</li>
+</ul>
 
 
 
@@ -3979,13 +4044,13 @@ would then never create shard N — the same failure with extra randomness.</p>
         
         
           
-          <a href="../134-random-shard-selection/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-134 Random Shard Selection">
+          <a href="../134-random-shard-selection/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-134 Each request draws its bucket shard at random">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                ADR-134 Random Shard Selection
+                ADR-134 Each request draws its bucket shard at random
               </div>
             </div>
             <div class="md-footer__button md-icon">

@@ -15,6 +15,10 @@
         <link rel="canonical" href="https://zeroae.github.io/zae-limiter/dev/adr/146-per-resource-cascade-policy/">
       
       
+        <link rel="prev" href="../145-sharded-quota-conserves-allowance/">
+      
+      
+        <link rel="next" href="../147-client-side-rejection-cache/">
       
       
         
@@ -25,7 +29,7 @@
     
     
       
-        <title>ADR-146: Per-resource cascade policy, resolved like disabled - zae-limiter</title>
+        <title>ADR-146 A policy in config decides cascade per entity and resource - zae-limiter</title>
       
     
     
@@ -80,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-146-per-resource-cascade-policy-resolved-like-disabled" class="md-skip">
+        <a href="#adr-146-a-policy-in-config-decides-cascade-per-entity-and-resource" class="md-skip">
           Skip to content
         </a>
       
@@ -119,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-146: Per-resource cascade policy, resolved like disabled
+              ADR-146 A policy in config decides cascade per entity and resource
             
           </span>
         </div>
@@ -1624,18 +1628,20 @@
       
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
         
           
           <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
@@ -1656,7 +1662,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3035,18 +3041,20 @@
                 
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" checked>
         
           
           <label class="md-nav__link" for="__nav_6_9" id="__nav_6_9_label" tabindex="0">
@@ -3067,7 +3075,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6_9">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3148,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3176,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3232,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3288,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3316,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3344,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3446,6 +3454,103 @@
                 
   
   
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#considered-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Considered Options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
   
   
     <li class="md-nav__item">
@@ -3457,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3512,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3538,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives considered
       
     </span>
   </a>
@@ -3582,97 +3945,50 @@
   
 
 
-<h1 id="adr-146-per-resource-cascade-policy-resolved-like-disabled">ADR-146: Per-resource cascade policy, resolved like <code>disabled</code><a class="headerlink" href="#adr-146-per-resource-cascade-policy-resolved-like-disabled" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../150-move-entity-to-new-parent/">ADR-150</a>: an owner stamp older than the stored generation is not written)
-<strong>Date:</strong> 2026-10-05
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/676">#676</a>
-<strong>Supersedes:</strong> <a href="../112-cascade-per-entity/">ADR-112</a> in part (where the cascade decision comes from)
-<strong>Related:</strong> <a href="../112-cascade-per-entity/">ADR-112</a>, <a href="../125-resource-disable/">ADR-125</a>, <a href="../141-reset-after-version-gate/">ADR-141</a>, <a href="https://github.com/zeroae/zae-limiter/issues/674">#674</a>, <a href="https://github.com/zeroae/zae-limiter/issues/675">#675</a>, <a href="https://github.com/zeroae/zae-limiter/issues/677">#677</a>, <a href="https://github.com/zeroae/zae-limiter/issues/684">#684</a>, <a href="https://github.com/zeroae/zae-limiter/issues/686">#686</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p><code>cascade</code> is set once per entity at <code>create_entity()</code>, stored on the entity's META record,
-copied onto every bucket item the entity owns, and cached per entity in
-<code>Repository._entity_cache</code> as <code>(cascade, parent_id, shard_counts)</code>. It applies to <strong>every</strong>
-resource the entity acquires and cannot be changed.</p>
-<p>The LLM gateway use case (#674) needs it to differ by resource for the same entity:</p>
-<table>
-<thead>
-<tr>
-<th>Resource</th>
-<th>Cascade</th>
-<th>Why</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>One per model (<code>gpt-4</code>, <code>claude-sonnet</code>, …)</td>
-<td><strong>on</strong></td>
-<td>The org's per-model limit protects the provider's quota</td>
-</tr>
-<tr>
-<td><code>llm</code> (the shared cost budget)</td>
-<td><strong>off</strong></td>
-<td>The budget is per user; cascading it costs a write per call for nothing</td>
-</tr>
-</tbody>
-</table>
-<p>The same shape is already solved for <code>disabled</code> (ADR-125): a tri-state value on config
-items, resolved by an independent walk, denormalised onto bucket items so the fast path
-decides with no config read, and stamped eagerly by a fan-out when it changes.</p>
-<p>Three facts about the current code shape the decision:</p>
+<h1 id="adr-146-a-policy-in-config-decides-cascade-per-entity-and-resource">ADR-146: A policy in config decides cascade per entity and resource<a class="headerlink" href="#adr-146-a-policy-in-config-decides-cascade-per-entity-and-resource" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>An entity's <code>cascade</code> flag is set when the entity is created and covers every resource that it uses
+(<a href="../112-cascade-per-entity/">ADR-112</a>). One entity can need both answers (#674). A model's resource
+should cascade, because the organisation's limit on that model protects the provider's quota. A cost
+budget per user should not, because the parent has no such budget to check, and charging it costs a
+write on every call.</p>
+<p>So the config of a resource, and of an entity, can hold a cascade policy: on, off, or absent, which
+means inherit. It is resolved in the order that <code>disabled</code> uses
+(<a href="../125-resource-disable/">ADR-125</a>): the entity's config for the resource, the entity's <code>_default_</code>
+config, then the resource's config. The first level that sets a policy decides, whichever level
+supplies the limits. When none sets one, the entity's own flag decides, so nothing changes for a
+stack that has no policy. An entity with no parent never cascades. System config cannot hold a
+policy.</p>
+<p>The fast path reads no config, so the policy that applies to a bucket's entity and resource is
+stamped on the bucket. A bucket in constant use may never leave the fast path, so changing a policy
+also writes to the buckets that it can reach. This fan-out resolves the policy for each bucket's own
+entity and resource, so a change on a resource does not overwrite an entity's own policy. A bucket
+is also stamped when it is created, and again by most slow-path writes.</p>
+<p>Storing a policy is refused unless the stack's Lambdas are known to understand it (v0.16.0 or
+later), and it raises the minimum client version of the stack
+(<a href="../141-reset-after-version-gate/">ADR-141</a>). An older provisioner would erase the policy on its
+next apply, and an older client would ignore it.</p>
+<p>The <a href="https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-05-cascade-policy-design.md">design note</a>
+has the decisions in detail.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>resolve_disabled()</code> already reads, in full, the three config items the walk needs
-  (entity(resource), entity(<code>_default_</code>), resource), on every slow path. A second value
-  on those items costs no extra read.</li>
-<li>Every bucket item already carries <code>cascade</code> and <code>parent_id</code>, and since #684 the slow
-  path's rf-locked write re-stamps both from the owner's META on every pass.</li>
-<li>The aggregator never reads <code>cascade</code>; its Path 2 clone copies the item verbatim.</li>
+<li><strong>A flag on the entity that can be changed.</strong> One value per entity cannot say that models cascade
+  and the budget does not.</li>
+<li><strong>A policy on the resource only.</strong> It could not exempt one entity, and reading the entity levels
+  costs nothing more, since the slow path already reads those items for <code>disabled</code>.</li>
 </ul>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p><code>cascade</code> must be decided per (entity, resource): a tri-state policy on resource and entity
-config items (absent inherits; not on system config) resolved by the ADR-125 walk, falling
-back to the entity's META <code>cascade</code> when no level sets one, and never cascading for an entity
-without a parent. The effective policy must be stamped on every bucket item by every
-slow-path write and by an eager fan-out on each change (resolving each bucket's own entity
-and resource from strongly consistent reads), and the fast path must decide from that stamp
-with no config read. Writing a policy must pass the ADR-141 version gate at 0.16.0 and raise
-<code>client_min_version</code> to at least 0.16.0, capped at a development writer's own build and never
-lowering it. The repository methods it adds are required members of <code>RepositoryProtocol</code>, not
-a capability-gated option (ADR-109).</p>
-<p><strong>Partially supersedes ADR-112.</strong> Whether the parent is included is decided per
-(entity, resource) by the resolved policy; ADR-112's META <code>cascade</code> remains the default when
-no level sets one. ADR-112's other decisions stand: no per-call parameter, the child decides,
-and <code>cascade</code> is aliased as a reserved word.</p>
-<p>The decisions in detail — cache, self-healing stamps, fan-out, gate, surfaces, the
-<code>limits plan</code> warning, #677 — and the cost table are in
-<code>docs/plans/2026-10-05-cascade-policy-design.md</code>. They were agreed with the owner on
-2026-10-04 during the v0.16.0 planning for #674.</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive</strong>
-- Cascade can differ per resource for one entity, with no new mechanism: the same
-  config shape, walk, stamp and fan-out as <code>disabled</code>.
-- Fully backward compatible when no policy is set.
-- No cost on the fast or slow path.</p>
-<p><strong>Negative</strong>
-- A policy change is O(buckets), not O(1), like disabling.
-- The ADR-125 race remains: an acquire that read config before a policy write can create
-  a bucket the fan-out misses. It is corrected on that bucket's next slow pass, but a
-  bucket that only takes the fast path keeps the old policy until then.
-- A v0.14 client ignores <code>client_min_version</code> and would decide cascade from META. A
-  pre-0.16 admin's full-replace config write drops the policy (same accepted risk as
-  ADR-142's hidden config).
-- A cache entry per (entity, resource) is larger than one per entity.</p>
-<h2 id="alternatives-considered">Alternatives considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Make the entity flag mutable (<code>set_cascade(entity_id, bool)</code>)</strong>: one value per entity
-  cannot express "models cascade, budget does not", which is the whole use case.</li>
-<li><strong>Cascade as a property of the resource only</strong>: cannot exempt or include one entity;
-  the walk costs nothing extra, so there is no reason to give up per-entity control.</li>
-<li><strong>Two <code>acquire()</code> calls (one cascading, one not)</strong>: two leases, two round trips and
-  two reconciles per request; rejected by the owner during #674 planning.</li>
-<li><strong>Read the policy on the fast path</strong>: adds a config read to every call; the item
-  stamp already exists for this purpose.</li>
-<li><strong>Lazy, self-healing only (no fan-out)</strong>: a bucket that only takes the fast path
-  would never pick up the change.</li>
+<li>Changing a policy costs a write for each bucket that it reaches, as disabling does.</li>
+<li>An acquire that read config before the change can create a bucket that the fan-out misses. That
+  bucket keeps the old policy until its next slow-path write.</li>
+<li>A client process follows the last stamp that it saw for the entity and resource, or the entity's
+  flag when it has seen none. When that is wrong, the bucket's own stamp corrects it. The correction
+  costs one write to refund the parent, or one more round trip to charge it.</li>
+<li>The repository methods behind the policy are required of every storage backend. They are not an
+  optional capability (<a href="../109-backend-capability-matrix/">ADR-109</a>).</li>
+<li>A v0.14 client ignores the minimum version. It decides by the entity's flag, and when it replaces
+  a config item, the policy on that item is lost.</li>
 </ul>
 
 
@@ -3705,6 +4021,44 @@ and <code>cascade</code> is aliased as a reserved word.</p>
       
         <footer class="md-footer">
   
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../145-sharded-quota-conserves-allowance/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-145 A sharded quota conserves its allowance">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                ADR-145 A sharded quota conserves its allowance
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../147-client-side-rejection-cache/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-147 Reject from the last bucket state seen, never admit from it">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                ADR-147 Reject from the last bucket state seen, never admit from it
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
     
   
   <div class="md-footer-meta md-typeset">

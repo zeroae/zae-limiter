@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-120-bucket-param-sync" class="md-skip">
+        <a href="#adr-120-a-changed-entity-limit-is-written-to-the-entitys-buckets-at-once" class="md-skip">
           Skip to content
         </a>
       
@@ -2959,21 +2959,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2988,45 +2977,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#require-bucket-deletion-before-limit-change" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Require bucket deletion before limit change
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#lazy-sync-on-next-acquire" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Lazy sync on next acquire
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3275,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3303,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3359,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3415,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3443,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3471,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3576,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3584,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3639,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3668,45 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#require-bucket-deletion-before-limit-change" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Require bucket deletion before limit change
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#lazy-sync-on-next-acquire" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Lazy sync on next acquire
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3737,28 +3945,43 @@
   
 
 
-<h1 id="adr-120-bucket-param-sync">ADR-120: Bucket Param Sync<a class="headerlink" href="#adr-120-bucket-param-sync" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (partially superseded by <a href="../155-fill-instant-writers/">ADR-155</a> for dripping limits: a parameter sync is a read and a pinned write that re-expresses fill instants)
-<strong>Date:</strong> 2026-02-02
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/294">#294</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>When entity limits change via <code>set_limits()</code>, existing buckets retain stale static parameters (capacity, burst, refill_amount, refill_period) until the bucket is recreated. This causes confusing behavior where operators update limits but the change doesn't take effect until the bucket expires or is manually deleted.</p>
-<p>For example, an operator doubles an entity's rate limit from 100 to 200 RPM, but the entity continues to be limited at 100 RPM because the bucket still has the old capacity value.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>When <code>set_limits()</code> updates entity config, existing bucket static parameters (capacity, burst, refill_amount, refill_period) are synchronized via conditional update. The update uses <code>attribute_exists(PK)</code> to skip if the bucket doesn't exist yet.</p>
+<h1 id="adr-120-a-changed-entity-limit-is-written-to-the-entitys-buckets-at-once">ADR-120: A changed entity limit is written to the entity's buckets at once<a class="headerlink" href="#adr-120-a-changed-entity-limit-is-written-to-the-entitys-buckets-at-once" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A bucket has its own copy of the limits it enforces, because most requests are admitted without a
+read of the stored limits. <code>set_limits()</code> used to change only the stored limits. An operator raised
+a limit from 100 to 200 a minute, and the entity was still held to 100 until its bucket was created
+again.</p>
+<p>So <code>set_limits()</code> stores the limits and then writes them to each bucket the entity already has for
+that resource, on every shard. Limits set for all of an entity's resources reach its buckets on
+every resource, and each bucket gets the limits that apply to its own resource. Each shard keeps its
+balance, or is cut to its new ceiling when that is lower. A higher limit adds no tokens at once.</p>
+<p><code>RateLimiter.delete_limits()</code> does the same with the limits the entity falls back to, if it has any.
+Some gaps are left (#921, #984, #989), and the consequences below name them.</p>
+<p>Two later decisions build on this one. <a href="../153-admission-contract-for-dripping-limits/">ADR-153</a> does
+the same for the limits of a resource and of the system. The first version wrote the new limits to a
+bucket without a read. A fill instant only has a meaning together with its limit's numbers, so for a
+bucket that has one the sync now reads it, converts it, and writes on the condition that nothing has
+changed (<a href="../155-fill-instant-writers/">ADR-155</a>).</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Delete the buckets, so that new ones are created.</strong> The tokens already spent would be forgotten.</li>
+<li><strong>Let the next <code>acquire()</code> bring the bucket up to date.</strong> It would have to read the stored limits
+  on each request to know that they changed.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Limit changes take effect immediately on existing buckets
-- Operators get predictable behavior when updating limits
-- No manual intervention required to apply new limits</p>
-<p><strong>Negative:</strong>
-- Additional DynamoDB write on <code>set_limits()</code> (conditional update)
-- Write may fail silently if bucket doesn't exist (by design)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="require-bucket-deletion-before-limit-change">Require bucket deletion before limit change<a class="headerlink" href="#require-bucket-deletion-before-limit-change" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Poor operator experience—requires manual intervention and loses current token state.</p>
-<h3 id="lazy-sync-on-next-acquire">Lazy sync on next acquire<a class="headerlink" href="#lazy-sync-on-next-acquire" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Adds complexity to the hot path (<code>acquire</code>) and delays when the change takes effect.</p>
+<ul>
+<li>The limits are stored before the buckets are written. When a write to a bucket fails, the call
+  raises <code>FanoutIncomplete</code> with the number of buckets it did write. Calling <code>set_limits()</code> again
+  completes the rest.</li>
+<li>A request in flight can create a bucket from the old limits just after the sync has looked for
+  buckets. That bucket can keep the old limits until the entity's limits are set again.</li>
+<li><code>Repository.delete_limits()</code> and <code>zae-limiter entity delete-limits</code> leave the deleted limits on
+  the buckets (#984). So does <code>RateLimiter.delete_limits()</code> for all of an entity's resources, when
+  the system has no default limits (#921).</li>
+<li>When <code>set_limits()</code> or <code>RateLimiter.delete_limits()</code> has to work out which limits apply to a
+  bucket, it reads them through the config cache. So it can write ones that another process has just
+  replaced (#989).</li>
+</ul>
 
 
 

@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-125-resource-and-entity-disable" class="md-skip">
+        <a href="#adr-125-a-resource-or-an-entity-can-be-disabled-and-its-limits-stay-stored" class="md-skip">
           Skip to content
         </a>
       
@@ -3181,32 +3181,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#scope" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Scope
+        Considered Options
       
     </span>
   </a>
@@ -3221,67 +3199,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#limit-with-capacity-0" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Limit with capacity: 0
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#config-only-flag-with-no-denormalization" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Config-only flag with no denormalization
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#stream-driven-fan-out-via-the-aggregator" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Stream-driven fan-out via the aggregator
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#reserved-synthetic-always-failing-limit-wcu-style" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Reserved synthetic always-failing limit (wcu-style)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3308,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3336,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3392,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3448,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3476,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3504,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3609,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3617,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3672,32 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#scope" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Scope
+        Considered Options
       
     </span>
   </a>
@@ -3712,67 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#limit-with-capacity-0" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Limit with capacity: 0
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#config-only-flag-with-no-denormalization" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Config-only flag with no denormalization
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#stream-driven-fan-out-via-the-aggregator" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Stream-driven fan-out via the aggregator
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#reserved-synthetic-always-failing-limit-wcu-style" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Reserved synthetic always-failing limit (wcu-style)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3803,87 +3945,57 @@
   
 
 
-<h1 id="adr-125-resource-and-entity-disable">ADR-125: Resource and Entity Disable<a class="headerlink" href="#adr-125-resource-and-entity-disable" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../151-non-enforcing-limits/">ADR-151</a>: <code>disabled</code> gains a fourth value, <code>bypass</code>)
-<strong>Date:</strong> 2026-08-30
-<strong>Issue:</strong> TBD — link the tracking issue once filed</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>Operators need to turn a resource off, at the resource level and per entity, without
-deleting its limit configuration. Two designs were considered: a <code>disabled</code> flag stored
-beside <code>limits</code>, and reusing a limit with <code>capacity: 0</code>.</p>
-<p><code>capacity: 0</code> does not work. <code>acquire()</code> defaults to <code>speculative_writes=True</code>, whose
-admission test is a conditional <code>UpdateItem</code> on the bucket item with
-<code>b_{limit}_tk &gt;= :consumed</code> — tokens, not capacity, and no config read at all.
-<code>_sync_bucket_params</code> (ADR-120) propagates changed <code>cp</code>/<code>ra</code>/<code>rp</code> to an existing bucket
-but never resets <code>tk</code>, and it only fires for entity-level <code>set_limits</code>/<code>delete_limits</code>
-— <code>set_resource_defaults</code> and <code>set_system_defaults</code> have no fan-out. A bucket holding a
-balance therefore keeps admitting traffic against a "disabled" resource. <code>capacity: 0</code>
-would also require loosening <code>Limit.__post_init__</code>'s positive-only invariants, destroys
-the configured capacity it overwrites, and surfaces a permanently-off resource as a
-retryable 429 with a finite <code>retry_after_seconds</code> that never comes good.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<ol>
-<li>
-<p>Store <code>disabled</code> as a <strong>tri-state</strong> attribute on existing config items: absent means
-   inherit, <code>true</code>/<code>false</code> are explicit. Config items already carry non-limit siblings
-   (<code>on_unavailable</code>, <code>resource</code>, <code>entity_id</code>), and <code>_deserialize_composite_limits</code>
-   discovers limits by scanning for <code>l_*_cp</code>, so a sibling attribute is invisible to it.</p>
-</li>
-<li>
-<p>Resolve <code>disabled</code> by an <strong>independent walk</strong> over entity(resource) →
-   entity(<code>_default_</code>) → resource. First explicit value wins, regardless of whether that
-   level defines limits. This is what makes an entity-level <code>disabled: false</code> re-admit a
-   specific entity to a disabled resource.</p>
-</li>
-<li>
-<p><strong>Denormalize</strong> the resolved value onto bucket items and enforce it by adding
-   <code>attribute_not_exists(#disabled)</code> to the speculative <code>ConditionExpression</code>. Bucket
-   items already denormalize <code>cascade</code>, <code>parent_id</code> and <code>shard_count</code> for exactly this
-   reason, and the same expression already carries a non-token guard for TTL.</p>
-</li>
-<li>
-<p>Enforce <strong>eagerly</strong>: the disable call writes config and then fans out to every
-   affected bucket before returning, via GSI2 (<code>GSI2PK={ns}/RESOURCE#{name}</code>,
-   <code>GSI2SK begins_with BUCKET#</code>) for resource scope and GSI3
-   (<code>GSI3PK={ns}/ENTITY#{id}</code>) for entity scope.</p>
-</li>
-<li>
-<p>Raise a distinct <code>ResourceDisabled</code> exception rather than <code>RateLimitExceeded</code>.
-   Disabled is closer to a 403 than a 429 and nothing should tell a client to retry.</p>
-</li>
-</ol>
-<h2 id="scope">Scope<a class="headerlink" href="#scope" title="Permanent link">&para;</a></h2>
-<p>System-level <code>disabled</code> is <strong>not</strong> implemented. A system-level kill switch would have to
-fan out across every bucket in the namespace (GSI4) and its blast radius warrants its own
-decision. Resolution stops at the resource level.</p>
+<h1 id="adr-125-a-resource-or-an-entity-can-be-disabled-and-its-limits-stay-stored">ADR-125: A resource or an entity can be disabled, and its limits stay stored<a class="headerlink" href="#adr-125-a-resource-or-an-entity-can-be-disabled-and-its-limits-stay-stored" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>An operator has to be able to turn a resource off, for everyone or for one entity, and to turn it on
+again with the limits it had. A limit with a capacity of 0 would not do that. The old capacity would
+be lost, and a refused caller would be told to try again later, although waiting does not help.</p>
+<p>So <code>disabled</code> is a setting of its own, stored beside the limits. It can be set on a resource, on an
+entity for one resource, and on an entity for all resources (<code>_default_</code>), also where no limits are
+stored. It is <code>true</code>, <code>false</code>, or absent, which means that the next level decides.
+<a href="../151-non-enforcing-limits/">ADR-151</a> later added a fourth value, <code>bypass</code>.</p>
+<p>A walk over the levels finds the value that applies. It goes from the entity for the resource, to
+the entity for all resources, to the resource. The first level with a value decides, whichever level
+the limits come from. So <code>disabled: false</code> on an entity re-admits that entity to a resource that is
+off for everyone else, which is called a carve-out. There is no system level. It would reach every
+bucket of a namespace, and that needs a decision of its own (#759).</p>
+<p>Most requests are admitted by one conditional write that reads no config. So the result of the walk
+is stamped on the bucket, and that write fails on a bucket stamped as disabled. Before a bucket
+exists there is no stamp, so the request that creates it makes the walk itself, as most requests on
+the slow path do. It does not trust the config cache for that.</p>
+<p>The stamps are written at once. The calls that disable, enable, bypass or clear store the setting,
+fan out to the buckets it concerns, and return the number of buckets they wrote. The same fan-out
+follows when <code>set_limits()</code> or <code>set_resource_defaults()</code> is given <code>disabled</code>, and when a level that
+had a value is deleted. In a fan-out for a resource, an entity with a value of its own keeps it.</p>
+<p><code>acquire()</code> raises <code>ResourceDisabled</code>, which is not a rate limit error. A service should answer it
+with 403 and not with 429, because waiting does not help. It is raised even when <code>on_unavailable</code> is
+<code>allow</code>.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>The setting in config alone, with no stamp.</strong> The write that admits most requests would not see
+  it.</li>
+<li><strong>Let the aggregator stamp the buckets.</strong> The call would return before the resource is off, and
+  nothing would say when it is.</li>
+<li><strong>A reserved limit that always fails, like <code>wcu</code>.</strong> It would have a balance too, which would have
+  to be emptied on each bucket.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Takes effect on the default fast path, which is the only path that matters in steady state.
-- Limits survive the disable; re-enabling is one attribute.
-- Token-bucket invariants in <code>models.py</code> and <code>bucket.py</code> are untouched.
-- Callers can distinguish "intentionally off" from "temporarily saturated".</p>
-<p><strong>Negative:</strong>
-- Disable is O(buckets for the resource) writes, not O(1). Bounded by entity count x shards.
-- A narrow race exists between the config write and the fan-out query: an <code>acquire()</code>
-  already in flight can create a bucket the fan-out's GSI query does not see. Mitigated by
-  a second fan-out pass; the residual window is one in-flight acquire.
-- <code>set_resource_defaults</code> / <code>set_limits</code> become read-before-write to preserve <code>disabled</code>,
-  costing 1 extra RCU on an infrequent admin path.
-- The provisioner's Lambda-side fan-out does not evaluate per-entity overrides; the
-  handler orders resource changes before entity changes so a carve-out re-stamps last.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="limit-with-capacity-0">Limit with <code>capacity: 0</code><a class="headerlink" href="#limit-with-capacity-0" title="Permanent link">&para;</a></h3>
-<p>Rejected — see Context. Does not reach the fast path, and overloads a real bucket parameter.</p>
-<h3 id="config-only-flag-with-no-denormalization">Config-only flag with no denormalization<a class="headerlink" href="#config-only-flag-with-no-denormalization" title="Permanent link">&para;</a></h3>
-<p>Rejected because the fast path never reads config; the flag would only take effect on the
-slow path, which steady-state traffic does not use.</p>
-<h3 id="stream-driven-fan-out-via-the-aggregator">Stream-driven fan-out via the aggregator<a class="headerlink" href="#stream-driven-fan-out-via-the-aggregator" title="Permanent link">&para;</a></h3>
-<p>Rejected for the initial implementation because it makes disable asynchronous with no
-completion signal. A kill switch should not return before it has taken effect. Worth
-revisiting as a repair mechanism for the in-flight-acquire race.</p>
-<h3 id="reserved-synthetic-always-failing-limit-wcu-style">Reserved synthetic always-failing limit (<code>wcu</code>-style)<a class="headerlink" href="#reserved-synthetic-always-failing-limit-wcu-style" title="Permanent link">&para;</a></h3>
-<p>Rejected because it still rides on <code>tk</code> and inherits the same stale-balance problem
-unless tokens are explicitly zeroed.</p>
+<ul>
+<li>The cost of a call grows with the number of buckets it stamps.</li>
+<li>There is a race. A request in flight can create a bucket after the fan-out has looked for buckets.
+  The fan-out looks twice to make that less likely. It also reads the settings with eventual
+  consistency, and an old answer can make it pass over a bucket (#965). A bucket it misses can keep
+  its old stamp until the call is made again.</li>
+<li>When a write fails part-way, some buckets have the new stamp and others do not. The call raises
+  <code>FanoutIncomplete</code> with the number it wrote, and making the call again completes the rest. That
+  does not hold for a deletion, because a second call finds nothing to delete (#917).</li>
+<li><code>set_limits()</code> and <code>set_resource_defaults()</code> replace the whole stored item. They read it first, so
+  that they can keep a <code>disabled</code> that the caller did not mention.</li>
+<li>A request that cascades is refused when the parent is disabled, even if the entity has a carve-out
+  of its own. The error names the parent.</li>
+<li>Under <code>on_unavailable=allow</code>, a request can be admitted although its parent is disabled, when the
+  write to the child's own bucket fails with an error (#924).</li>
+</ul>
 
 
 
@@ -3937,13 +4049,13 @@ unless tokens are explicitly zeroed.</p>
         
         
           
-          <a href="../133-client-shard-creation/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-133 Client-Side Shard Creation">
+          <a href="../133-client-shard-creation/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-133 The client creates a missing bucket shard itself">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                ADR-133 Client-Side Shard Creation
+                ADR-133 The client creates a missing bucket shard itself
               </div>
             </div>
             <div class="md-footer__button md-icon">

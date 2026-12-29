@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-114-composite-bucket-items" class="md-skip">
+        <a href="#adr-114-one-composite-item-holds-all-the-limits-of-a-bucket" class="md-skip">
           Skip to content
         </a>
       
@@ -2681,85 +2681,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-separate-items-use-updateitem-instead-of-putitem" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep separate items, use UpdateItem instead of PutItem
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#merge-entity-metadata-into-composite-bucket-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Merge entity metadata into composite bucket item
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#nested-map-per-limit-limitsrpmtokens_milli" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Nested map per limit (limits.rpm.tokens_milli)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,85 +3886,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-separate-items-use-updateitem-instead-of-putitem" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep separate items, use UpdateItem instead of PutItem
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#merge-entity-metadata-into-composite-bucket-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Merge entity metadata into composite bucket item
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#nested-map-per-limit-limitsrpmtokens_milli" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Nested map per limit (limits.rpm.tokens_milli)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,58 +3923,30 @@
   
 
 
-<h1 id="adr-114-composite-bucket-items">ADR-114: Composite Bucket Items<a class="headerlink" href="#adr-114-composite-bucket-items" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../154-fill-instant-fast-path/">ADR-154</a>: a dripping limit's fill instant replaces its <code>tk</code> on the item)
-<strong>Date:</strong> 2026-01-28
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/248">#248</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>Each rate limit (rpm, tpm) for an entity+resource is stored as a separate DynamoDB
-item with SK <code>#BUCKET#{resource}#{limit_name}</code>. For an entity with N limits,
-<code>acquire()</code> reads N+1 items via BatchGetItem and writes N items via
-TransactWriteItems. The transaction 2x WCU tax means 2 limits with cascade costs
-11 CU per acquire, scaling linearly with limit count.</p>
-<p>GSI2 produces N entries per entity+resource (one per limit), inflating resource
-aggregation queries. The per-limit item design also prevents atomic operations
-across limits — each item is updated independently within the transaction.</p>
-<p>Entity metadata (<code>#META</code>) must remain a separate item because it carries GSI1 keys
-for parent→children queries. Merging META into bucket items would duplicate it
-across resources and break GSI1 deduplication. The existing 60s config cache
-already skips META reads on cache hits.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>All limits for an entity+resource must be stored in a single composite DynamoDB
-item with SK <code>#BUCKET#{resource}</code>. Per-limit attributes must use the prefix
-<code>b_{limit_name}_{field}</code> with short field names: <code>tk</code> (tokens), <code>cp</code> (capacity),
-<code>ra</code> (refill amount), <code>rp</code> (refill period), <code>tc</code> (total consumed).
-GSI2SK must be per-entity (<code>BUCKET#{entity_id}</code>), not per-limit.</p>
-<blockquote>
-<p><strong>Note (v0.9.0, GHSA-76rv-2r9v-c5m6):</strong> pre-shard buckets moved the resource and a shard
-index into the partition key, so the item is now keyed <code>PK={ns}/BUCKET#{entity_id}#{resource}#{shard}</code>,
-<code>SK=#STATE</code>, with <code>GSI2SK=BUCKET#{entity_id}#{shard_id}</code> — one composite item per
-entity+resource+<strong>shard</strong>. One item holding every limit, and the <code>b_{limit_name}_{field}</code>
-attribute prefix, are unchanged. See <a href="../133-client-shard-creation/">ADR-133</a> and
-<a href="../134-random-shard-selection/">ADR-134</a>.</p>
-</blockquote>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Acquire cost is constant regardless of limit count (1 item read, 1 item write)
-- Non-cascade acquire drops from 5.5 CU to 2 CU; cascade drops from 11 CU to 6 CU
-- GSI2 entries reduced from N per entity+resource to 1
-- All limits for an entity+resource are atomically readable and writable</p>
-<p><strong>Negative:</strong>
-- Breaking schema change requiring migration (new SK format)
-- Per-limit attributes use short names (<code>tk</code>, <code>cp</code>) that are less readable than current names
-- Deserialization must enumerate prefixed attributes to reconstruct BucketState objects
-- Adding or removing limits requires updating a shared item rather than creating/deleting items</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-separate-items-use-updateitem-instead-of-putitem">Keep separate items, use UpdateItem instead of PutItem<a class="headerlink" href="#keep-separate-items-use-updateitem-instead-of-putitem" title="Permanent link">&para;</a></h3>
-<p>Rejected because: fixes lost updates but does not reduce item count, CU cost, or
-GSI2 inflation — the core scaling problem remains.</p>
-<h3 id="merge-entity-metadata-into-composite-bucket-item">Merge entity metadata into composite bucket item<a class="headerlink" href="#merge-entity-metadata-into-composite-bucket-item" title="Permanent link">&para;</a></h3>
-<p>Rejected because: duplicates META across resources, breaks GSI1 parent→children
-queries, and requires fan-out writes on metadata changes.</p>
-<h3 id="nested-map-per-limit-limitsrpmtokens_milli">Nested map per limit (limits.rpm.tokens_milli)<a class="headerlink" href="#nested-map-per-limit-limitsrpmtokens_milli" title="Permanent link">&para;</a></h3>
-<p>Rejected because: DynamoDB cannot use atomic ADD on nested paths without
-overlapping SET+ADD errors (ADR-111, issue #168).</p>
+<h1 id="adr-114-one-composite-item-holds-all-the-limits-of-a-bucket">ADR-114: One composite item holds all the limits of a bucket<a class="headerlink" href="#adr-114-one-composite-item-holds-all-the-limits-of-a-bucket" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>Each limit used to have an item of its own. With limits <code>rpm</code> and <code>tpm</code>, an <code>acquire()</code> read two
+bucket items and wrote two. Each further limit added one more of both. Several items can only be
+written together in a transaction, and a transaction costs twice as much as plain writes.</p>
+<p>Now one item holds all the limits an entity has on a resource. It is called a composite item. Each
+limit has attributes named <code>b_&lt;limit&gt;_&lt;field&gt;</code>, for example for its capacity and its consumption.
+The time of the last refill, <code>rf</code>, is one attribute that the limits share. A further limit makes the
+item larger, but it adds no item to read or to write. Stored limits are kept the same way: the
+limits of one config level are one composite item.</p>
+<p>Two later decisions changed what is around this one and left it in place. A bucket that is split
+into shards has one composite item for each shard (<a href="../133-client-shard-creation/">ADR-133</a>). A
+dripping limit stores a fill instant in place of its balance
+(<a href="../154-fill-instant-fast-path/">ADR-154</a>).</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>One item for each limit, changed with <code>UpdateItem</code> in place of <code>PutItem</code>.</strong> That prevents lost
+  updates, but the number of items stays the same.</li>
+<li><strong>The entity's own record inside the bucket item.</strong> An entity has a bucket for each resource it
+  uses, so its record would exist many times. A change to the record would have to be written to
+  each copy, and the index that lists a parent's children would list a child once for each copy.</li>
+<li><strong>A nested map for each limit.</strong> One update cannot set a map and add to a value in it
+  (<a href="../111-flatten-all-records/">ADR-111</a>).</li>
+</ul>
 
 
 

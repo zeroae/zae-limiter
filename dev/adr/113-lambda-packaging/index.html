@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-113-lambda-packaging" class="md-skip">
+        <a href="#adr-113-the-aggregators-and-provisioners-zips-hold-only-what-they-use-of-the-library" class="md-skip">
           Skip to content
         </a>
       
@@ -2598,21 +2598,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -2627,78 +2616,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#lambda-layers" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Lambda Layers
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#separate-pypi-package-zae-limiter-lambda" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Separate PyPI package (zae-limiter-lambda)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#docker-based-builds-samcdk" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Docker-based builds (SAM/CDK)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#pip-platform-with-only-binary" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        pip --platform with --only-binary
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#bundle-full-zae_limiter-with-all-deps" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Bundle full zae_limiter with all deps
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3308,7 +3225,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3336,7 +3253,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3392,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3448,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3476,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3504,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3609,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3617,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3672,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3701,78 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#lambda-layers" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Lambda Layers
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#separate-pypi-package-zae-limiter-lambda" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Separate PyPI package (zae-limiter-lambda)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#docker-based-builds-samcdk" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Docker-based builds (SAM/CDK)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#pip-platform-with-only-binary" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        pip --platform with --only-binary
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#bundle-full-zae_limiter-with-all-deps" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Bundle full zae_limiter with all deps
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3803,63 +3945,36 @@
   
 
 
-<h1 id="adr-113-lambda-packaging">ADR-113: Lambda Packaging<a class="headerlink" href="#adr-113-lambda-packaging" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-01-27
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/154">#154</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The Lambda aggregator previously bundled the entire <code>zae_limiter</code> package with all runtime dependencies into the Lambda zip. This resulted in a ~17 MB deployment package containing libraries like <code>aioboto3</code>, <code>aiohttp</code>, <code>click</code>, <code>pip</code>, and other packages that the aggregator never uses. The aggregator only needs <code>boto3</code> (provided by the Lambda runtime), <code>aws-lambda-powertools</code>, and <code>zae_limiter.schema</code>.</p>
-<p>The project needed a packaging approach that:
-- Produces a small Lambda zip (~1-2 MB instead of ~17 MB)
-- Only bundles what the aggregator actually uses
-- Works cross-platform (macOS/Windows host building for Linux Lambda)
-- Does not require Docker
-- Is compatible with LocalStack free tier (no Lambda Layers)</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<ol>
-<li>
-<p><strong>Separate the aggregator</strong> into its own top-level package <code>zae_limiter_aggregator</code> (installed alongside <code>zae_limiter</code> from the same wheel).</p>
-</li>
-<li>
-<p><strong>Minimal Lambda zip</strong> — The Lambda builder copies only:</p>
-</li>
-<li><code>zae_limiter_aggregator/</code> (all <code>.py</code> files)</li>
-<li><code>zae_limiter/__init__.py</code> (empty stub — avoids importing <code>aioboto3</code>)</li>
-<li><code>zae_limiter/schema.py</code> (full copy — only imports <code>typing</code>, no external deps)</li>
-<li>
-<p><code>[lambda]</code> extra dependencies via <code>aws-lambda-builders</code> (only <code>aws-lambda-powertools</code>)</p>
-</li>
-<li>
-<p><strong>Empty <code>__init__.py</code> stub</strong> — Python's import system executes <code>zae_limiter/__init__.py</code> when the aggregator does <code>from zae_limiter.schema import ...</code>. The real <code>__init__.py</code> imports <code>aioboto3</code> which isn't available in Lambda. The empty stub avoids this.</p>
-</li>
-<li>
-<p><strong><code>aws-lambda-builders</code></strong> remains a base dependency for cross-platform pip installs of the <code>[lambda]</code> extra.</p>
-</li>
-</ol>
+<h1 id="adr-113-the-aggregators-and-provisioners-zips-hold-only-what-they-use-of-the-library">ADR-113: The aggregator's and provisioner's zips hold only what they use of the library<a class="headerlink" href="#adr-113-the-aggregators-and-provisioners-zips-hold-only-what-they-use-of-the-library" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>The aggregator's zip used to hold all of <code>zae_limiter</code> and all its dependencies. It was about 17 MB,
+and the aggregator imported little of it.</p>
+<p>So the stack's two Lambda functions each have a package of their own, <code>zae_limiter_aggregator</code> and
+<code>zae_limiter_provisioner</code>, in the same wheel as the library. A function's zip holds its package,
+copies of the <code>zae_limiter</code> modules it imports, and the packages of the <code>[lambda]</code> extra. The
+provisioner's zip has PyYAML too. <code>boto3</code> comes with the Lambda runtime. The aggregator's zip is now
+under 2 MB. The worker of a load test is in another stack, and its zip does hold the whole library.</p>
+<p>The real <code>zae_limiter/__init__.py</code> imports the whole library, and with it packages that are not in
+the zip. So the zip has an empty <code>__init__.py</code> in its place.</p>
+<p><code>aws-lambda-builders</code> downloads the extra's packages for Lambda's Linux, whatever system the deploy
+runs on. The modules are copied from the installed library, so a development build can be deployed.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Lambda layers.</strong> The free tier of LocalStack does not support them, and local development uses
+  LocalStack.</li>
+<li><strong>A separate package on PyPI for the Lambda code.</strong> Two packages would have to be released
+  together.</li>
+<li><strong>A build in Docker.</strong> Every machine that deploys would need Docker.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Lambda zip size reduced from ~17 MB to ~1-2 MB (aws-lambda-powertools + source files only)
-- No <code>aioboto3</code>, <code>aiohttp</code>, <code>botocore</code>, <code>click</code>, <code>pip</code> in the Lambda zip
-- <code>boto3</code> provided by Lambda runtime — no need to bundle
-- Cross-platform builds work without Docker
-- Compatible with LocalStack free tier (no Lambda Layers required)
-- Dev/unreleased versions work because local packages are copied, not downloaded from PyPI
-- Clean separation of concerns: aggregator is independently importable</p>
-<p><strong>Negative:</strong>
-- Two packages to manage in the wheel (<code>zae_limiter</code> + <code>zae_limiter_aggregator</code>)
-- Empty <code>__init__.py</code> stub is a packaging workaround (not a true standalone package)
-- <code>aws-lambda-builders</code> and <code>pip</code> remain as base dependencies</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="lambda-layers">Lambda Layers<a class="headerlink" href="#lambda-layers" title="Permanent link">&para;</a></h3>
-<p>Rejected because: LocalStack free tier does not support Lambda Layers, breaking local development.</p>
-<h3 id="separate-pypi-package-zae-limiter-lambda">Separate PyPI package (zae-limiter-lambda)<a class="headerlink" href="#separate-pypi-package-zae-limiter-lambda" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Requires shipping a zip file artifact and keeping two packages in sync, adding maintenance burden.</p>
-<h3 id="docker-based-builds-samcdk">Docker-based builds (SAM/CDK)<a class="headerlink" href="#docker-based-builds-samcdk" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Requires Docker installed on the build machine, adding a heavy dependency for what should be a lightweight CLI operation.</p>
-<h3 id="pip-platform-with-only-binary">pip --platform with --only-binary<a class="headerlink" href="#pip-platform-with-only-binary" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Only works for packages with pre-built wheels; fails for packages requiring compilation, and aws-lambda-builders already wraps this approach with better error handling.</p>
-<h3 id="bundle-full-zae_limiter-with-all-deps">Bundle full zae_limiter with all deps<a class="headerlink" href="#bundle-full-zae_limiter-with-all-deps" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Produces ~17 MB zip with unnecessary packages (aioboto3, aiohttp, click, pip) that the aggregator never imports.</p>
+<ul>
+<li>When one of the two functions starts to import another module of <code>zae_limiter</code>, that module has to
+  be added to the list its builder copies. A test reads the built zip and fails when an import is
+  missing.</li>
+<li><code>aws-lambda-builders</code> and <code>pip</code> are dependencies of every install, also of one that never deploys.</li>
+<li>The packages are chosen for the Python version of the machine that deploys, and the function can
+  run another version (#792).</li>
+</ul>
 
 
 

@@ -3156,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3184,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3265,21 +3265,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3294,100 +3283,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#eventbridge-driven-materialization-of-limits-at-each-boundary" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        EventBridge-driven materialization of limits at each boundary
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#schedule-stored-as-its-own-item-referenced-by-identifier-from-buckets" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Schedule stored as its own item, referenced by identifier from buckets
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#client-resolves-the-schedule-from-cached-config-the-item-stores-no-schedule" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Client resolves the schedule from cached config; the item stores no schedule
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#materialize-effective-capacity-and-refill-amount-onto-the-bucket-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Materialize effective capacity and refill amount onto the bucket item
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#cron-entries-read-as-state-transitions-rather-than-as-match-patterns" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cron entries read as state transitions rather than as match patterns
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#one-namespace-level-timezone-or-utc-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        One namespace-level timezone, or UTC only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#clearing-an-allowance-by-deleting-the-bucket-item-471" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Clearing an allowance by deleting the bucket item (#471)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3414,7 +3309,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3470,7 +3365,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3498,7 +3393,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3526,7 +3421,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3631,6 +3526,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3639,6 +3562,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3694,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3723,100 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#eventbridge-driven-materialization-of-limits-at-each-boundary" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        EventBridge-driven materialization of limits at each boundary
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#schedule-stored-as-its-own-item-referenced-by-identifier-from-buckets" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Schedule stored as its own item, referenced by identifier from buckets
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#client-resolves-the-schedule-from-cached-config-the-item-stores-no-schedule" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Client resolves the schedule from cached config; the item stores no schedule
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#materialize-effective-capacity-and-refill-amount-onto-the-bucket-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Materialize effective capacity and refill amount onto the bucket item
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#cron-entries-read-as-state-transitions-rather-than-as-match-patterns" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cron entries read as state transitions rather than as match patterns
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#one-namespace-level-timezone-or-utc-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        One namespace-level timezone, or UTC only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#clearing-an-allowance-by-deleting-the-bucket-item-471" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Clearing an allowance by deleting the bucket item (#471)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3848,87 +3946,50 @@
 
 
 <h1 id="adr-135-scheduled-limits-are-resolved-at-read-time">ADR-135: Scheduled limits are resolved at read time<a class="headerlink" href="#adr-135-scheduled-limits-are-resolved-at-read-time" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../153-admission-contract-for-dripping-limits/">ADR-153</a>: refill is integrated across windows, resource- and system-level changes fan out, the slow path takes a dripping limit's capacity, refill and schedule from the item; by <a href="../154-fill-instant-fast-path/">ADR-154</a>: the fast path evaluates the stored schedule)
-<strong>Date:</strong> 2026-09-15
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/222">#222</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>A limit holds the value it was last given until someone calls <code>set_limits()</code>. A deployment that
-wants capacity to vary by time of day, day of week or calendar period has one option today: an
-out-of-tree cron job that swaps the numbers at each tick. That job is infrastructure the library
-does not know about, it has no atomicity against concurrent traffic, and at every boundary there
-is a window in which the superseded limit is still enforced. Moving the same job in-stack — an
-EventBridge rule driving the provisioner to rewrite affected buckets at each tick — relocates the
-problem rather than solving it: the cost is O(buckets) writes per tick per scheduled resource,
-and boundary precision is bounded by scheduler and Lambda latency.</p>
-<p>The constraint that decides the shape is the speculative fast path (ADR-115): the common
-<code>acquire()</code> is a single conditional <code>UpdateItem</code> that reads no configuration and runs none of
-this project's code. Any design requiring the client to know a schedule in order to admit a
-request surrenders that, and with it the advertised per-request cost.</p>
-<p>A schedule also has to answer a second question the token bucket cannot express at any
-configuration — when a calendar allowance returns in one lump rather than dripping back. What
-that reset means for the refill rate is settled by ADR-137, and what kind of window a reset may
-name is settled by ADR-138. This record does not restate either.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>A limit carries its own cron schedule; the schedule is denormalized onto the bucket item, and
-every refiller resolves the base parameters and the schedule to effective parameters at read
-time, materializing only the token balance. The fast path evaluates no schedule and is gated
-solely by an item-level valid-until stamp naming the earliest instant at which any limit on that
-item changes effective parameters.</p>
+<p>Status: Accepted</p>
+<p>Some limits must change with the hour, the day of the week or the calendar. Without schedules, an
+operator needs a job that rewrites the limits at each change, and the old limit stays in force until
+that job has run.</p>
+<p>So a limit can carry a cron schedule. The schedule is copied onto the bucket item, beside the
+limit's base values: its capacity, refill amount and refill period. Whoever reads the bucket works
+out the values in force at that moment from the two. No job has to rewrite a bucket when a window
+opens or closes, and an idle bucket costs nothing. The schedule never overwrites the base values, so
+an operator can change them at any time and the schedule still applies to the new ones.</p>
+<p>An entry says how the limit differs while the current minute matches its cron pattern. The first
+entry that matches wins, and when none matches the base values are in force. A limit can also have a
+reset schedule, which says when its whole allowance comes back.
+<a href="../137-reset-replaces-drip/">ADR-137</a> and <a href="../138-fixed-reset-windows-only/">ADR-138</a> cover those.</p>
+<p>The fast path reads no config for this, because the item has the schedule. When a window has opened
+or closed since a shard was last brought up to date, an enforced request that spends the scheduled
+limit there is sent to the slow path, which brings the shard up to date. A limit that drips refills
+at the rate of each window it passed through. On the slow path, such a limit uses the schedule on
+its item, and a quota uses the one in the config. A changed schedule is written to the buckets in
+use, as any other change of a limit is (<a href="../153-admission-contract-for-dripping-limits/">ADR-153</a>).</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>A job in the stack that rewrites the limits at each change</strong>, started by EventBridge. It would
+  write to every affected bucket at each change, and the change would take effect only as punctually
+  as the scheduler and the Lambda function run.</li>
+<li><strong>A schedule stored once, which the buckets refer to.</strong> Each reader would need one more read to
+  find it.</li>
+<li><strong>A schedule in the config alone.</strong> The aggregator reads the bucket and no config, so it would not
+  know the schedule.</li>
+<li><strong>The values in force stored on the bucket.</strong> They would overwrite the base values, which are
+  needed to work out the next window.</li>
+<li><strong>Cron entries that mark when a value changes, not when it holds.</strong> The limit in force would then
+  depend on which changes had already fired.</li>
+<li><strong>One timezone for a namespace, or UTC only.</strong> A namespace can span regions, and business hours
+  written in UTC move by an hour when the local clocks change.</li>
+<li><strong>A reset that deletes the bucket</strong> (#471). The bucket's counter of consumed tokens would be lost
+  with it, and usage snapshots are computed from that counter
+  (<a href="../010-total-consumed-counter/">ADR-010</a>).</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong></p>
 <ul>
-<li>Steady-state cost is unchanged: the fast-path condition gains one comparison against an
-  attribute that is absent on every unscheduled bucket, and still reads no configuration.</li>
-<li>The item carries its own schedule, so the aggregator refills a scheduled bucket without
-  reading configuration at all and needs no client involvement. The slow path instead applies
-  the configuration it has just resolved, which is the fresher of the two; the two readers can
-  therefore disagree for as long as an item is stale, which is by design and not a race.</li>
-<li>Boundary cost is paid once per in-flight request at the boundary, not once per bucket, and an
-  idle bucket costs nothing until it is next used.</li>
-<li>Base parameters stay on the item, so actor-written changes (<code>set_limits</code>, the manifest
-  provisioner, future adaptive and webhook paths) and the schedule compose without ordering:
-  an actor writes the base, the schedule transforms it.</li>
-<li>A calendar allowance is expressible without deleting bucket items, so the total-consumed
-  counter stays monotonic and usage aggregation is unaffected.</li>
+<li>Nothing runs when a window opens or closes, so a bucket item read straight from the table can show
+  the balance of an earlier window. <code>check_availability()</code> works out the current one.</li>
+<li>Both Lambda packages carry the timezone database, because the Lambda runtime may not have one.</li>
 </ul>
-<p><strong>Negative:</strong></p>
-<ul>
-<li>A boundary takes effect on the first request after it, not at the instant itself. An idle
-  bucket re-materializes when it wakes, so a display reading the item directly can be stale.</li>
-<li>A resource- or system-level schedule change reaches existing buckets only when their TTL
-  expires and they are recreated, because re-materialization reads the item's own stamp and
-  never configuration. Entity-level changes fan out immediately.</li>
-<li>At most one read-time function may apply to a bucket, which forecloses combining a schedule
-  with a future ramp-up or utilization-adaptive limit on the same bucket. The rule is validated
-  at configuration-write time only; a writer going directly to the table can defeat it.</li>
-<li>Timezone-correct evaluation obliges the Lambda packages to carry the <code>tzdata</code> wheel, since the
-  runtime image is not guaranteed to ship a zoneinfo database.</li>
-<li>The valid-until stamp is capped at a bounded forward scan, so a schedule whose next boundary is
-  beyond the cap costs one slow-path pass per active bucket per cap period even when nothing
-  changed.</li>
-</ul>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="eventbridge-driven-materialization-of-limits-at-each-boundary">EventBridge-driven materialization of limits at each boundary<a class="headerlink" href="#eventbridge-driven-materialization-of-limits-at-each-boundary" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it costs O(buckets) writes per tick per scheduled resource and bounds boundary
-precision by scheduler latency, which is the out-of-tree cron job moved in-stack.</p>
-<h3 id="schedule-stored-as-its-own-item-referenced-by-identifier-from-buckets">Schedule stored as its own item, referenced by identifier from buckets<a class="headerlink" href="#schedule-stored-as-its-own-item-referenced-by-identifier-from-buckets" title="Permanent link">&para;</a></h3>
-<p>Rejected because: the aggregator would need an extra read per refill, and "which schedule
-applies" becomes a second resolution walk beside the existing config hierarchy.</p>
-<h3 id="client-resolves-the-schedule-from-cached-config-the-item-stores-no-schedule">Client resolves the schedule from cached config; the item stores no schedule<a class="headerlink" href="#client-resolves-the-schedule-from-cached-config-the-item-stores-no-schedule" title="Permanent link">&para;</a></h3>
-<p>Rejected because: the aggregator keeps refilling from stale item parameters until a client slow
-path syncs them, so a reduction over-refills on the fast path for up to a refill window.</p>
-<h3 id="materialize-effective-capacity-and-refill-amount-onto-the-bucket-item">Materialize effective capacity and refill amount onto the bucket item<a class="headerlink" href="#materialize-effective-capacity-and-refill-amount-onto-the-bucket-item" title="Permanent link">&para;</a></h3>
-<p>Rejected because: the fast path never reads them, so it buys nothing, and overwriting the base
-destroys the only copy needed to compute the next window.</p>
-<h3 id="cron-entries-read-as-state-transitions-rather-than-as-match-patterns">Cron entries read as state transitions rather than as match patterns<a class="headerlink" href="#cron-entries-read-as-state-transitions-rather-than-as-match-patterns" title="Permanent link">&para;</a></h3>
-<p>Rejected because: the active entry then depends on firing history, so a clock skew across a tick
-lets the client and the aggregator disagree about the limit in force.</p>
-<h3 id="one-namespace-level-timezone-or-utc-only">One namespace-level timezone, or UTC only<a class="headerlink" href="#one-namespace-level-timezone-or-utc-only" title="Permanent link">&para;</a></h3>
-<p>Rejected because: a multi-tenant namespace spans regions, and hand-converting local business
-hours to UTC drifts by an hour twice a year.</p>
-<h3 id="clearing-an-allowance-by-deleting-the-bucket-item-471">Clearing an allowance by deleting the bucket item (#471)<a class="headerlink" href="#clearing-an-allowance-by-deleting-the-bucket-item-471" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it discards the total-consumed counter with the item, and usage aggregation
-derives consumption from that counter's deltas.</p>
 
 
 
@@ -3965,7 +4026,7 @@ derives consumption from that counter's deltas.</p>
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../134-random-shard-selection/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-134 Random Shard Selection">
+          <a href="../134-random-shard-selection/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-134 Each request draws its bucket shard at random">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -3975,20 +4036,20 @@ derives consumption from that counter's deltas.</p>
                 Previous
               </span>
               <div class="md-ellipsis">
-                ADR-134 Random Shard Selection
+                ADR-134 Each request draws its bucket shard at random
               </div>
             </div>
           </a>
         
         
           
-          <a href="../136-entity-config-bucket-ttl/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-136 Entity Configuration Determines Bucket TTL">
+          <a href="../136-entity-config-bucket-ttl/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-136 Buckets on an entity&#39;s own limits never expire">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                ADR-136 Entity Configuration Determines Bucket TTL
+                ADR-136 Buckets on an entity's own limits never expire
               </div>
             </div>
             <div class="md-footer__button md-icon">

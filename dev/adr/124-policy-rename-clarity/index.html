@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-124-rename-iam-policies-for-clarity" class="md-skip">
+        <a href="#adr-124-the-iam-policies-are-named-for-what-they-allow" class="md-skip">
           Skip to content
         </a>
       
@@ -2848,85 +2848,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#permission-matrix" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Permission Matrix
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-old-names-with-updated-documentation" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep old names with updated documentation
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#add-a-fourth-policy-tier-for-entity-management" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Add a fourth policy tier for entity management
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,85 +3886,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#permission-matrix" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Permission Matrix
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-old-names-with-updated-documentation" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep old names with updated documentation
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#add-a-fourth-policy-tier-for-entity-management" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Add a fourth policy tier for entity management
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,139 +3923,27 @@
   
 
 
-<h1 id="adr-124-rename-iam-policies-for-clarity">ADR-124: Rename IAM Policies for Clarity<a class="headerlink" href="#adr-124-rename-iam-policies-for-clarity" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (permission matrix superseded by <a href="../152-acquire-policies-grant-item-actions/">ADR-152</a>; the policy names stand)
-<strong>Date:</strong> 2026-02-02
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/307">#307</a>
-<strong>Amends:</strong> ADR-117</p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>ADR-117 introduced three IAM managed policies: <code>AppPolicy</code>, <code>AdminPolicy</code>, and <code>ReadOnlyPolicy</code>. The naming implied a separation between "application" and "admin" operations, but this distinction was artificial:</p>
+<h1 id="adr-124-the-iam-policies-are-named-for-what-they-allow">ADR-124: The IAM policies are named for what they allow<a class="headerlink" href="#adr-124-the-iam-policies-are-named-for-what-they-allow" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>The managed policies of <a href="../117-managed-policies-by-default/">ADR-117</a> were first called App, Admin
+and ReadOnly. The first two names misled people. An application that creates entities, for example
+one for each new user, needed the Admin policy, because the App policy did not allow that.</p>
+<p>So each policy is named for what it allows:</p>
 <ul>
-<li><code>AppPolicy</code> was intended for applications running <code>acquire()</code>, but couldn't create entities (<code>PutItem</code> missing)</li>
-<li><code>AdminPolicy</code> was described as "for ops team managing config"</li>
+<li>Acquire-only, <code>-acq</code>, is for an application that calls <code>acquire()</code> and changes no entities or
+  limits.</li>
+<li>Full access, <code>-full</code>, is for whatever writes more than that, an application or an operator.</li>
+<li>Read-only, <code>-read</code>, is for monitoring.</li>
 </ul>
-<p>In practice, applications that create entities on-demand (e.g., for new users) need <code>AdminPolicy</code>, not <code>AppPolicy</code>. The middle ground of "can create entities but can't set limits" doesn't exist as a real use case.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Rename policies to reflect their actual purpose:</p>
-<table>
-<thead>
-<tr>
-<th>Old Name</th>
-<th>New Name</th>
-<th>Default Suffix</th>
-<th>Purpose</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>AppPolicy</code></td>
-<td><code>AcquireOnlyPolicy</code></td>
-<td><code>-acq</code></td>
-<td>Minimal: <code>acquire()</code> path only</td>
-</tr>
-<tr>
-<td><code>AdminPolicy</code></td>
-<td><code>FullAccessPolicy</code></td>
-<td><code>-full</code></td>
-<td>All operations</td>
-</tr>
-<tr>
-<td><code>ReadOnlyPolicy</code></td>
-<td><code>ReadOnlyPolicy</code></td>
-<td><code>-read</code></td>
-<td>Read-only monitoring</td>
-</tr>
-</tbody>
-</table>
-<p>Additionally:
-- Add <code>BatchGetItem</code> to <code>ReadOnlyPolicy</code> (it's a read operation)
-- Add <code>Scan</code> and <code>DescribeTable</code> to <code>FullAccessPolicy</code> (true full access)</p>
-<h2 id="permission-matrix">Permission Matrix<a class="headerlink" href="#permission-matrix" title="Permanent link">&para;</a></h2>
-<table>
-<thead>
-<tr>
-<th>Action</th>
-<th style="text-align: center;">ReadOnly</th>
-<th style="text-align: center;">AcquireOnly</th>
-<th style="text-align: center;">FullAccess</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>GetItem</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>BatchGetItem</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>Query</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>Scan</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>DescribeTable</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>TransactWriteItems</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>PutItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>UpdateItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>DeleteItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>BatchWriteItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-</tbody>
-</table>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Names set correct expectations (no false promise of "app" vs "admin" split)
-- <code>FullAccessPolicy</code> is truly full access (includes monitoring operations)
-- <code>ReadOnlyPolicy</code> includes all read operations</p>
-<p><strong>Negative:</strong>
-- Breaking change for users referencing old policy names/ARNs
-- CloudFormation export names change (<code>-AppPolicyArn</code> → <code>-AcquireOnlyPolicyArn</code>)</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-old-names-with-updated-documentation">Keep old names with updated documentation<a class="headerlink" href="#keep-old-names-with-updated-documentation" title="Permanent link">&para;</a></h3>
-<p>Rejected because: Names like "AppPolicy" actively mislead users about what the policy permits, regardless of documentation.</p>
-<h3 id="add-a-fourth-policy-tier-for-entity-management">Add a fourth policy tier for entity management<a class="headerlink" href="#add-a-fourth-policy-tier-for-entity-management" title="Permanent link">&para;</a></h3>
-<p>Rejected because: The "can create entities but can't set limits" use case doesn't exist in practice.</p>
+<p>The policies for a single namespace come in the same three kinds, named <code>-ns-acq</code>, <code>-ns-full</code> and
+<code>-ns-read</code>. They do not allow a scan, which reads the whole table.</p>
+<p><a href="../152-acquire-policies-grant-item-actions/">ADR-152</a> later changed what acquire-only allows. It now
+allows writes under the partition key of a bucket, and none to config, entity, audit or version
+records, apart from a gap that ADR-152 names.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>A fourth policy that can create entities and cannot set limits.</strong> Nobody had a use for it.</li>
+</ul>
 
 
 

@@ -84,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-115-add-based-writes-with-lazy-refill" class="md-skip">
+        <a href="#adr-115-writers-add-to-a-buckets-balance-and-do-not-replace-it" class="md-skip">
           Skip to content
         </a>
       
@@ -2709,85 +2709,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#putitem-with-optimistic-locking-version-counter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PutItem with optimistic locking (version counter)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#per-limit-refill-timestamps" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Per-limit refill timestamps
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#add-for-consumption-no-optimistic-lock" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        ADD for consumption, no optimistic lock
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3286,7 +3214,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3314,7 +3242,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3370,7 +3298,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3426,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,85 +3886,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#putitem-with-optimistic-locking-version-counter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PutItem with optimistic locking (version counter)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#per-limit-refill-timestamps" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Per-limit refill timestamps
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#add-for-consumption-no-optimistic-lock" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        ADD for consumption, no optimistic lock
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3759,58 +3923,47 @@
   
 
 
-<h1 id="adr-115-add-based-writes-with-lazy-refill">ADR-115: ADD-Based Writes with Lazy Refill<a class="headerlink" href="#adr-115-add-based-writes-with-lazy-refill" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../150-move-entity-to-new-parent/">ADR-150</a>: a bucket create is a transaction with an owner check; by <a href="../151-non-enforcing-limits/">ADR-151</a>: a soft limit may go negative on admission; partially superseded by <a href="../154-fill-instant-fast-path/">ADR-154</a> for dripping limits: a fill instant, not refill materialised into <code>tk</code> under the <code>rf</code> lock)
-<strong>Date:</strong> 2026-01-28
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/248">#248</a>
-<strong>Depends on:</strong> <a href="../114-composite-bucket-items/">ADR-114</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The current write pattern uses PutItem (full item replacement) inside
-TransactWriteItems. Under concurrent writes, the last writer overwrites previous
-writers' consumption and the <code>total_consumed_milli</code> counter — a lost update bug.
-Token balance and aggregator accuracy both degrade under contention.</p>
-<p>Refill is currently computed and stored in the token balance on each write. When
-two writers read the same state and both apply refill, the winning PutItem
-correctly reflects one refill window, but the losing writer's consumption is lost
-entirely. Separating refill from consumption in the write path would allow atomic
-consumption tracking independent of refill timing.</p>
-<p>The composite bucket item (ADR-114) provides a single item per entity+resource,
-enabling a shared refill timestamp that doubles as an optimistic lock for all
-limits simultaneously.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Writers must use DynamoDB ADD to atomically decrement token balances and increment
-consumption counters. Stored <code>tk</code> must not be kept continuously refilled; every reader
-must compute effective tokens at read time as <code>min(stored_tk + elapsed * rate, capacity)</code>,
-and only a writer holding the <code>rf</code> lock may materialize that refill into <code>tk</code>. A single
-shared <code>rf</code> attribute must serve as both the refill baseline and the optimistic
-lock. The repository must implement four write paths: Create (PutItem with
-<code>attribute_not_exists</code>), Normal (ADD with refill+consumption, condition <code>rf =
-:expected</code>), Retry (ADD consumption only, condition <code>tk &gt;= :consumed</code> per limit),
-and Adjust (unconditional ADD, may go negative).</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- No lost updates: concurrent consumptions are correctly counted via atomic ADD
-- No double refill: single <code>rf</code> lock ensures only one writer claims each refill window
-- Retry requires no re-read (1 WCU, consumption-only ADD)
-- Negative tokens prevented on acquire (condition <code>tk &gt;= :consumed</code>); allowed on adjust by design
-- Aggregator sees correct consumption counters regardless of contention
-- Lock condition is always <code>rf = :expected</code> regardless of limit count</p>
-<p><strong>Negative:</strong>
-- Four write paths increase repository complexity
-- Retry path may reject requests that were initially approved on stale data
-- Under high contention (~500ms window), refill is slightly under-counted (limiter becomes more restrictive, not less)
-- Lease adjust becomes the only path that can push tokens negative, changing the current invariant</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="putitem-with-optimistic-locking-version-counter">PutItem with optimistic locking (version counter)<a class="headerlink" href="#putitem-with-optimistic-locking-version-counter" title="Permanent link">&para;</a></h3>
-<p>Rejected because: full item replacement still loses concurrent writers'
-consumption — ADD is required for correct concurrent accounting.</p>
-<h3 id="per-limit-refill-timestamps">Per-limit refill timestamps<a class="headerlink" href="#per-limit-refill-timestamps" title="Permanent link">&para;</a></h3>
-<p>Rejected because: grows condition expression with limit count, risks partial
-refill window claims, and adds an attribute per limit. Single <code>rf</code> is simpler
-and free since all limits are updated on every acquire.</p>
-<h3 id="add-for-consumption-no-optimistic-lock">ADD for consumption, no optimistic lock<a class="headerlink" href="#add-for-consumption-no-optimistic-lock" title="Permanent link">&para;</a></h3>
-<p>Rejected because: without the <code>rf</code> lock, concurrent writers each compute and ADD
-refill independently, causing double-refill proportional to contention.</p>
+<h1 id="adr-115-writers-add-to-a-buckets-balance-and-do-not-replace-it">ADR-115: Writers add to a bucket's balance and do not replace it<a class="headerlink" href="#adr-115-writers-add-to-a-buckets-balance-and-do-not-replace-it" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A writer used to replace the whole bucket item. When two requests wrote at the same time, the second
+replaced what the first had written. Tokens and part of the consumption counter were lost.</p>
+<p>So a writer sends the change and not the result. DynamoDB's <code>ADD</code> lowers the balance and raises the
+consumption counter, whatever another writer did in between. Refill is not written as time passes. A
+reader works it out from <code>rf</code>, the time of the last refill, and a writer may store it only on the
+condition that <code>rf</code> is still what it read. Of two writers that saw the same refill, one stores it
+and the other's write fails.</p>
+<p>Most requests are admitted by a single conditional write, with no read before it. The first three
+paths below are for a request that this write does not settle. A lease that later corrects its use
+or gives tokens back takes the fourth:</p>
+<ul>
+<li>Path 1, create. The first request on a bucket writes the whole item, on the condition that there
+  is none yet. A check of the entity's own record is in the same transaction
+  (<a href="../150-move-entity-to-new-parent/">ADR-150</a>).</li>
+<li>Path 2, normal. After a read, one write adds the refill and takes the tokens, on the condition
+  that <code>rf</code> is what was read.</li>
+<li>Path 3, retry. When path 2 fails because another writer was first, a second write takes the tokens
+  and leaves the refill out. It needs no new read. Its condition is that the balance covers the
+  request.</li>
+<li>Path 4, adjust. A correction or a refund is an <code>ADD</code> to an item that must exist. A correction may
+  take the balance below zero. A refund that would lift it above the limit's ceiling also marks the
+  item, and the next write of path 2 then trims the balance.</li>
+</ul>
+<p>Two later decisions changed parts of this. A dripping limit stores a fill instant in place of a
+balance (<a href="../154-fill-instant-fast-path/">ADR-154</a>), and the writers of a fill instant follow
+<a href="../155-fill-instant-writers/">ADR-155</a>. A soft limit is debited without a condition on its balance
+(<a href="../151-non-enforcing-limits/">ADR-151</a>), so a request can take it below zero too.</p>
+<p>What is said above about the balance, <code>rf</code> and path 3 now holds for quotas, where a reset takes the
+place of refill. A request that loses path 2 on a dripping limit is decided again from the item as
+it is now.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Replace the item, with a version number as the lock.</strong> The writer that loses would have to read
+  the item again before it could take its tokens.</li>
+<li><strong>A refill time for each limit.</strong> The condition of each write would grow with the number of
+  limits. One time is enough, because path 2 writes the refill of all the bucket's limits at once.</li>
+<li><strong><code>ADD</code> with no condition on <code>rf</code>.</strong> Writers that read the same state would each add the same
+  refill.</li>
+</ul>
 
 
 

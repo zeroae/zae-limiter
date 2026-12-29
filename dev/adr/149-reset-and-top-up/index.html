@@ -15,6 +15,10 @@
         <link rel="canonical" href="https://zeroae.github.io/zae-limiter/dev/adr/149-reset-and-top-up/">
       
       
+        <link rel="prev" href="../148-multi-resource-acquire/">
+      
+      
+        <link rel="next" href="../150-move-entity-to-new-parent/">
       
       
         
@@ -25,7 +29,7 @@
     
     
       
-        <title>ADR-149: Reset and top-up are in-place, rf-locked passes over every shard - zae-limiter</title>
+        <title>ADR-149 Reset and top-up change every shard in place, in one transaction - zae-limiter</title>
       
     
     
@@ -80,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-149-reset-and-top-up-are-in-place-rf-locked-passes-over-every-shard" class="md-skip">
+        <a href="#adr-149-reset-and-top-up-change-every-shard-in-place-in-one-transaction" class="md-skip">
           Skip to content
         </a>
       
@@ -119,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-149: Reset and top-up are in-place, rf-locked passes over every shard
+              ADR-149 Reset and top-up change every shard in place, in one transaction
             
           </span>
         </div>
@@ -1624,18 +1628,20 @@
       
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
         
           
           <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
@@ -1656,7 +1662,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3035,18 +3041,20 @@
                 
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" checked>
         
           
           <label class="md-nav__link" for="__nav_6_9" id="__nav_6_9_label" tabindex="0">
@@ -3067,7 +3075,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6_9">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3148,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3176,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3232,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3288,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3316,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3344,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3449,6 +3457,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3457,6 +3493,355 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#considered-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Considered Options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3512,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3538,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3582,91 +3945,63 @@
   
 
 
-<h1 id="adr-149-reset-and-top-up-are-in-place-rf-locked-passes-over-every-shard">ADR-149: Reset and top-up are in-place, rf-locked passes over every shard<a class="headerlink" href="#adr-149-reset-and-top-up-are-in-place-rf-locked-passes-over-every-shard" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../155-fill-instant-writers/">ADR-155</a>: a dripping limit's reset and top-up set its fill instant from the read, pinned on it, not by a token delta)
-<strong>Date:</strong> 2026-10-09
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/470">#470</a>
-<strong>Amends:</strong> <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a> (I1, I7, I8: a top-up is an operator grant above the plan), <a href="../139-duration-reset-windows/">ADR-139</a> (a session top-up with no live window opens one at the top-up instant: an operator action, not an admitted request, anchors it)
-<strong>Related:</strong> <a href="../125-resource-disable/">ADR-125</a>, <a href="../137-reset-replaces-drip/">ADR-137</a>, <a href="../139-duration-reset-windows/">ADR-139</a>, <a href="../140-duration-window-shard-coherence/">ADR-140</a>, <a href="../141-reset-after-version-gate/">ADR-141</a>, <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>, <a href="../147-client-side-rejection-cache/">ADR-147</a>, <a href="https://github.com/zeroae/zae-limiter/pull/471">#471</a>, <a href="https://github.com/zeroae/zae-limiter/issues/674">#674</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The #674 use case needs a plan upgrade, a purchase of more allowance, or a session reset to
-take effect <strong>immediately</strong> for one (entity, resource). Today nothing does that: <code>set_limits()</code>
-changes a bucket's parameters but never adds tokens, so an upgraded quota (which does not drip,
-ADR-137) keeps its old remaining balance until the next reset, and a purchase has no
-representation at all.</p>
-<p>PR #471 resets by deleting the bucket items. That loses the consumption counter the aggregator
-diffs (#179), the <code>disabled</code> stamp, <code>shard_count</code> and the ADR-145 grant record, and an in-flight
-<code>adjust()</code> (an unconditional <code>ADD</code>) recreates a skeleton item with no parameters.</p>
-<p>Three facts about the current code constrain an in-place write. Every refill clamps a balance to
-its ceiling, which for a quota is <code>C // gc</code>, so a credit above the ceiling is trimmed by the next
-pass of any writer. <code>rf</code> is one attribute per item, so a write that moves it without materialising
-every limit on the item skips their refill and any pending reset edge. And a sharded quota holds
-its allowance in slices whose sum ADR-145 conserves, so a credit to one shard is a mint unless it
-is counted.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Reset and top-up of an (entity, resource) must be in-place, <code>rf</code>-locked passes over every
-existing shard in one transaction, recorded by one operation record per call. A quota may be
-topped up above its ceiling only through <code>b_{q}_tu</code>, which ends with the period and is gated at
-0.17.0.</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Plan upgrades, purchases and session resets take effect on the next request, on every shard.
-- Each shard write is a zero-consumption slow-path pass: every limit materialised, the named
-  ones changed by a token delta (never a set), <code>tc</code>, <code>disabled</code> and the parent untouched, and
-  the shard's next acquire forced through one materialising pass. Nothing the item carries is
-  lost; the fast path stays 0 RCU + 1 WCU and reads nothing new.
-- The operation record (put only if absent, in the same transaction) lets exactly one write per
-  id commit and resolves an unclear failure; a caller may supply the id as an idempotency key.
-- A reset starts a new period: a quota's grant is recorded at the planned count; a session
-  window is marked ended and applied, its balance left for the next opener to restore.
-- A quota top-up adds exactly N. A dripping limit's is capped at its ceiling: it has no period
-  to bound extra headroom, so raising its rate is <code>set_limits</code>' job.
-- ADR-145 is amended, not replaced: a top-up is an operator grant above the plan, so I1 gains
-  it as a source, I7's ceiling becomes <code>C // gc + tu</code>, and I8 reads admitted plus held plus
-  still-grantable equals the capacity plus the top-ups granted.
-- The aggregator and concurrent slow paths are excluded by the <code>rf</code> lock they already honour;
-  older clients and aggregators, which would clamp <code>tu</code> away, by the ADR-141 gate.
-- Imperative only (no manifest or CloudFormation surface); audited; this process's rejection
-  cache (ADR-147) is cleared. Details and costs: <code>docs/plans/2026-10-09-reset-and-top-up-design.md</code>.</p>
-<p><strong>Negative:</strong>
-- Cost is O(shards) reads and two write units per shard, plus two for the operation record
-  and two for the audit event, which ride in the same transaction so a grant and its audit
-  commit together: even a one-shard operation is a three-item transaction (6 WRU where one
-  <code>UpdateItem</code> and a separate audit <code>PutItem</code> were 2), against one delete per shard in #471.
-- Without an idempotency key, an error from a reset or top-up leaves its outcome unknown to the
-  caller; the operation record lives three days.
-- <code>reset_bucket</code> / <code>top_up</code> are required <code>RepositoryProtocol</code> members, not capability-gated (ADR-109), and their audit event rides in the same transaction, so a backend that implements them must also write audit events (ADR-108 lists audit as optional elsewhere). A top-up that creates the bucket takes its bypass and soft stamps from config read uncached (ADR-151 decision 4).
-- A record is tied to the entity's incarnation (#716's <code>pinc</code>), read before the write rather
-  than checked inside it: an entity deleted and recreated during one call can see a key retry
-  applied once more. Closing it would put a <code>ConditionCheck</code> on META in every reset and
-  top-up (+2 WCU a call); v0.17.0 grants <code>dynamodb:ConditionCheckItem</code> (ADR-150), but its
-  check also pins the parent generation, so every <code>set_parent</code> would cancel resets in flight.
-  Left open. A top-up that creates the bucket already carries ADR-150's check.
-- After a plan upgrade a quota's ceiling is at most one top-up wider than the entitlement until
-  the next reset; it under-clamps refunds, never mints.
-- A conflicting writer on any shard aborts the whole transaction; the operation retries a
-  bounded number of times and then fails.
-- A topped-up balance can sit on shards a request does not draw, so a draw can reject while
-  the entity holds purchased tokens elsewhere, as ADR-145 already accepts for quotas.
-- Another process's rejection cache can refuse for up to its TTL after a reset elsewhere.
-- Reset and top-up are operator actions by contract. IAM cannot stop a principal that may
-  acquire from writing its own buckets, so an application can grant itself allowance; a policy
-  can only keep it out of the library's calls, not off the items.
-- Every reset and roll writer, client and aggregator, gains one attribute to clear, and ADR-145's
-  conservation fuzz test and writer registry gain a term.
-- A credit landing between the read and the write can lift a balance above its target until the
-  forced materialising pass clamps it.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
+<h1 id="adr-149-reset-and-top-up-change-every-shard-in-place-in-one-transaction">ADR-149: Reset and top-up change every shard in place, in one transaction<a class="headerlink" href="#adr-149-reset-and-top-up-change-every-shard-in-place-in-one-transaction" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>A purchase of more allowance, or a reset of a user's session, must take effect at once (#674).
+Raising a quota's limit does not do that. It adds no tokens, so the quota keeps its old balance
+until its next reset (<a href="../137-reset-replaces-drip/">ADR-137</a>).</p>
+<p>So an operator can reset one entity's balance on one resource, or add tokens to it, and either call
+writes to every shard of the bucket in one transaction. Each write first brings its shard up to
+date, as an acquire's slow path does, so that no refill and no pending reset is lost. When something
+that the plan relies on has changed since the read, the whole transaction fails, and the call reads
+and plans again, a few times at most. When there is no bucket yet, a reset writes no shard, and a
+top-up of a quota creates shard 0.</p>
+<p>The same transaction puts an audit event and one operation record. Only one transaction with a given
+record id can commit, so after an unclear failure the record says whether the call took effect. A
+caller can pass its own id as an idempotency key. The record is kept for three days.</p>
+<p>A quota's top-up adds exactly the amount asked for, above the plan if need be. Each shard records
+its part, which raises the shard's ceiling until the period ends (I7 of
+<a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>). An older client or Lambda would cut the
+balance back to the plan. So this top-up is behind a version gate: the Lambdas must be at v0.17.0 or
+later, and the minimum client version is raised to it (<a href="../141-reset-after-version-gate/">ADR-141</a>).
+A dripping limit has no period that would end the extra tokens, so its top-up stops at its ceiling.</p>
+<p>A reset of a session quota ends its window, and a later request opens a new one. A top-up of a
+session quota with no open window opens one, so that the purchase starts the session. Here an
+operator opens the window, not a request (<a href="../139-duration-reset-windows/">ADR-139</a>).</p>
+<p>The <a href="https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-reset-and-top-up-design.md">design note</a>
+has the decisions D1 to D7 and the sections that code and tests cite. By its D3, a plan upgrade is a
+new limit followed by a reset, not by a top-up, because a top-up would survive a downgrade until the
+next reset.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Delete the bucket items (#471):</strong> loses the consumption counter, <code>disabled</code>, <code>shard_count</code>
-  and the grant record, and in-flight adjustments recreate a corrupt item.</li>
-<li><strong>Set the balance without materialising the item:</strong> moving <code>rf</code> skips other limits' refill
-  and pending reset edges; not moving it lets a stale aggregator refill land on top.</li>
-<li><strong>Top-up capped at the ceiling only:</strong> cannot express a purchase beyond the plan.</li>
-<li><strong>Purchase as a raised configured capacity:</strong> persists into later periods and needs a second
-  admin write to undo.</li>
-<li><strong>Independent per-shard writes:</strong> a partial reset leaves overlapping quota grants, which
-  over-admits.</li>
+<li><strong>Delete the bucket items (#471).</strong> The next request would create a full bucket. But the
+  consumption counter, the <code>disabled</code> stamp, the shard count and the record of each shard's grant
+  would be lost.</li>
+<li><strong>Write each shard on its own.</strong> A reset that stopped part-way would leave quota grants that
+  overlap, which over-admits.</li>
+<li><strong>Stop a quota's top-up at its ceiling too.</strong> It could not express a purchase beyond the plan.</li>
+<li><strong>Sell the purchase as a higher limit.</strong> It would last into later periods, until a second change
+  took it back.</li>
+</ul>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Without an idempotency key, an error leaves the caller not knowing whether the call took effect,
+  and a second call may apply it twice.</li>
+<li>The record belongs to one creation of the entity. If the entity is deleted and created again
+  during a call, a retry with the same key may apply the call once more. A check of the entity
+  inside the transaction would prevent that, but the owner check of
+  <a href="../150-move-entity-to-new-parent/">ADR-150</a> also pins the parent, so every move would cancel
+  resets in flight.</li>
+<li>A top-up is split over the shards. A request can be rejected on one shard while another still
+  holds purchased tokens.</li>
+<li>Another process can refuse a request for up to <code>rejection_cache_ttl</code> after the reset or top-up
+  (<a href="../147-client-side-rejection-cache/">ADR-147</a>).</li>
+<li>Only operators are meant to call these methods, and an acquire policy refuses their transaction
+  because of the audit event in it. A principal that may acquire can still raise its buckets'
+  balances with a direct write (<a href="../152-acquire-policies-grant-item-actions/">ADR-152</a>).</li>
+<li>A bucket of more than 98 shards does not fit in one transaction, so both calls fail on it (#992).</li>
+<li>Both methods, and the audit event that they write, are required of every storage backend. They are
+  not an optional capability (<a href="../109-backend-capability-matrix/">ADR-109</a>).</li>
 </ul>
 
 
@@ -3699,6 +4034,44 @@ topped up above its ceiling only through <code>b_{q}_tu</code>, which ends with 
       
         <footer class="md-footer">
   
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../148-multi-resource-acquire/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-148 One acquire may debit several resources, all or none">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                ADR-148 One acquire may debit several resources, all or none
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../150-move-entity-to-new-parent/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-150 A move writes the new parent to every bucket of the entity">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                ADR-150 A move writes the new parent to every bucket of the entity
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
     
   
   <div class="md-footer-meta md-typeset">

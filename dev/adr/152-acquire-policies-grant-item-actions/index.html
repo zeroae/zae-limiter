@@ -15,6 +15,10 @@
         <link rel="canonical" href="https://zeroae.github.io/zae-limiter/dev/adr/152-acquire-policies-grant-item-actions/">
       
       
+        <link rel="prev" href="../151-non-enforcing-limits/">
+      
+      
+        <link rel="next" href="../153-admission-contract-for-dripping-limits/">
       
       
         
@@ -25,7 +29,7 @@
     
     
       
-        <title>ADR-152: Acquire policies grant the item actions they write with - zae-limiter</title>
+        <title>ADR-152 Acquire policies grant the item actions they write with - zae-limiter</title>
       
     
     
@@ -119,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-152: Acquire policies grant the item actions they write with
+              ADR-152 Acquire policies grant the item actions they write with
             
           </span>
         </div>
@@ -1624,18 +1628,20 @@
       
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
         
           
           <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
@@ -1656,7 +1662,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3035,18 +3041,20 @@
                 
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" checked>
         
           
           <label class="md-nav__link" for="__nav_6_9" id="__nav_6_9_label" tabindex="0">
@@ -3067,7 +3075,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6_9">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3148,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3176,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3232,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3288,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3316,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3344,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3449,6 +3457,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3457,6 +3493,355 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#considered-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Considered Options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3512,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3541,56 +3915,6 @@
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-adr-124s-matrix-and-document-that-acq-cannot-write" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep ADR-124's matrix and document that -acq cannot write
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#grant-the-write-actions-on-every-item" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Grant the write actions on every item
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#route-every-acquire-write-through-transactwriteitems" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Route every acquire() write through TransactWriteItems
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3622,143 +3946,48 @@
 
 
 <h1 id="adr-152-acquire-policies-grant-the-item-actions-they-write-with">ADR-152: Acquire policies grant the item actions they write with<a class="headerlink" href="#adr-152-acquire-policies-grant-the-item-actions-they-write-with" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted
-<strong>Date:</strong> 2026-10-20
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/750">#750</a>, <a href="https://github.com/zeroae/zae-limiter/issues/756">#756</a>
-<strong>Supersedes:</strong> <a href="../124-policy-rename-clarity/">ADR-124</a> (its permission matrix only; the policy names stand)
-<strong>Related:</strong> <a href="../117-managed-policies-by-default/">ADR-117</a>, <a href="../150-move-entity-to-new-parent/">ADR-150</a></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>ADR-124 renamed the managed policies and fixed their permission matrix. That matrix gave
-<code>AcquireOnlyPolicy</code> (<code>-acq</code>) <code>TransactWriteItems</code> but no <code>PutItem</code> or <code>UpdateItem</code>, on the
-assumption that <code>TransactWriteItems</code> authorises the items inside a transaction. The
-namespace-scoped <code>NamespaceAcquirePolicy</code> (<code>-ns-acq</code>) was given <code>UpdateItem</code> but no <code>PutItem</code>.</p>
-<p>AWS does not authorise a transaction that way. Each item is authorised by its own action:
-"Permissions for Put, Update, Delete, and Get actions are governed by the permissions used for
-the underlying PutItem, UpdateItem, DeleteItem, and GetItem operations. For the ConditionCheck
-action, you can use the dynamodb:ConditionCheckItem permission"
-(<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html">Using IAM with DynamoDB transactions</a>).
-<code>acquire()</code> writes with <code>UpdateItem</code> (the speculative fast path, adjustments, rollbacks, and
-every <code>Update</code> in the slow path's transaction) and with <code>PutItem</code> (every bucket create). A
-principal holding only <code>-acq</code> could therefore not write at all, and one holding only <code>-ns-acq</code>
-could never create a bucket. IAM defines no <code>TransactWriteItems</code> action at all: the DynamoDB
-<a href="https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json">service reference</a>
-lists none, so the entry granted nothing. The optional <code>{stack}-app</code> role carries <code>-acq</code> alone. moto and
-LocalStack do not evaluate IAM, so no test below real AWS could see it.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>The policy names from ADR-124 are unchanged. The table-level permission matrix must be the
-following. Each namespace-scoped policy (<code>-ns-read</code>, <code>-ns-acq</code>, <code>-ns-full</code>) mirrors its
-table-level counterpart within its <code>dynamodb:LeadingKeys</code> condition: it must grant the same
-item actions (<code>GetItem</code>, <code>BatchGetItem</code>, <code>Query</code>, <code>ConditionCheckItem</code>, <code>PutItem</code>, <code>UpdateItem</code>,
-<code>DeleteItem</code>, as the row allows), and leaves out the table-wide ones (<code>Scan</code>, <code>DescribeTable</code>).
-<code>-ns-full</code> also grants <code>BatchWriteItem</code> (#742: <code>delete_entity</code> deletes with it); IAM checks
-<code>LeadingKeys</code> on every item of a batch, so it reaches only the keys <code>PutItem</code> and <code>DeleteItem</code>
-already reach. No policy lists <code>TransactWriteItems</code>, which IAM does not define.</p>
-<table>
-<thead>
-<tr>
-<th>Action</th>
-<th style="text-align: center;">ReadOnly (<code>-read</code>)</th>
-<th style="text-align: center;">AcquireOnly (<code>-acq</code>)</th>
-<th style="text-align: center;">FullAccess (<code>-full</code>)</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>GetItem</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>BatchGetItem</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>Query</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>Scan</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>DescribeTable</code></td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>ConditionCheckItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>PutItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅ bucket items</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>UpdateItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅ bucket items</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>DeleteItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-<tr>
-<td><code>BatchWriteItem</code></td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">❌</td>
-<td style="text-align: center;">✅</td>
-</tr>
-</tbody>
-</table>
-<p><code>-acq</code> gains <code>PutItem</code> and <code>UpdateItem</code>; <code>-ns-acq</code> gains <code>PutItem</code>. An acquire policy must grant
-every item action <code>acquire()</code> issues, whether alone or inside a transaction, and must grant
-<code>PutItem</code> and <code>UpdateItem</code> on bucket items only: <code>dynamodb:LeadingKeys</code> <code>*/BUCKET#*</code> (and
-<code>{namespace id}/BUCKET#*</code> for <code>-ns-acq</code>), with <code>Null</code> false on the key. Every write <code>acquire()</code>
-issues is a bucket item, whose partition key is <code>{ns}/BUCKET#…</code>; namespace and entity ids contain
-no <code>/</code> or <code>#</code>, so the only other items the grant reaches are those sharing a bucket's partition:
-ADR-149's operation records (<code>SK=#OP#…</code>, in shard 0's partition). An acquire principal can
-therefore write such a record, which can only make a later reset or top-up reusing that key
-return the stored result instead of applying (an under-grant); it raises no balance it could not
-already raise (see Negative).</p>
+<p>Status: Accepted</p>
+<p>AWS checks each item of a DynamoDB transaction against that item's own action, such as <code>PutItem</code> or
+<code>UpdateItem</code>. IAM defines no action for the transaction itself. The acquire policies were first
+written as if <code>TransactWriteItems</code> covered the writes. So an application that held only
+<code>AcquireOnlyPolicy</code> could not write a bucket at all, and one that held only <code>NamespaceAcquirePolicy</code>
+could not create one (#750).</p>
+<p>So an acquire policy grants every item action that <code>acquire()</code> uses. These are the reads,
+<code>ConditionCheckItem</code> for the owner check of <a href="../150-move-entity-to-new-parent/">ADR-150</a>, and
+<code>PutItem</code> and <code>UpdateItem</code>. The two write actions are granted only where the partition key looks
+like a bucket's (#756). Every item that <code>acquire()</code> writes is a bucket item, and a condition on the
+partition key works also in a policy that covers all namespaces. So an application's role cannot
+write config, entity records, audit events or the version record, apart from the gap named below
+(#995).</p>
+<p>Each namespace policy grants the item actions of its table-wide counterpart inside the principal's
+namespace, without the table-wide <code>Scan</code> and <code>DescribeTable</code>. All three can also read the shared
+prefix <code>_/</code>, and the full-access one can write there. No policy lists <code>TransactWriteItems</code>. The
+policy names are those of <a href="../124-policy-rename-clarity/">ADR-124</a>, and the CloudFormation template
+has the actions of each.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Grant the two write actions on every item.</strong> This was our first choice, because we believed that
+  a policy for the whole table could not single out buckets. It would let an application's role
+  write config and the version record.</li>
+<li><strong>Send every write of <code>acquire()</code> as a transaction.</strong> The items would still need the same actions,
+  and every write would cost twice as much.</li>
+</ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- <code>acquire()</code> works under the template's acquire policies and the <code>{stack}-app</code> role, as their
-  names promise.
-- The matrix states what AWS actually evaluates, and a real-AWS test pins it.</p>
-<p><strong>Negative:</strong>
-- A principal holding only an acquire policy cannot create entities, set limits, reset or top
-  up a bucket, or register a namespace on a first <code>Repository.open()</code>: those write config,
-  entity, audit, registry or version items, which are operator actions (<code>-full</code>, <code>-ns-full</code>).
-  Breaking for an application that did them with an acquire policy alone.
-- Least privilege, not a boundary: a principal that may acquire still writes its own bucket
-  items, so it can raise their balances with a direct write (ADR-149).</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-adr-124s-matrix-and-document-that-acq-cannot-write">Keep ADR-124's matrix and document that <code>-acq</code> cannot write<a class="headerlink" href="#keep-adr-124s-matrix-and-document-that-acq-cannot-write" title="Permanent link">&para;</a></h3>
-<p>Rejected because: a policy named for <code>acquire()</code> that cannot run <code>acquire()</code> is the misleading
-name ADR-124 set out to remove.</p>
-<h3 id="grant-the-write-actions-on-every-item">Grant the write actions on every item<a class="headerlink" href="#grant-the-write-actions-on-every-item" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it lets an application role write config, entity records, audit events and
-the version record (#756). This ADR first rejected the bucket-only pattern on the belief that a
-table-level pattern cannot single out buckets; <code>*/BUCKET#*</code> does, since <code>LeadingKeys</code> patterns
-match across the namespace id.</p>
-<h3 id="route-every-acquire-write-through-transactwriteitems">Route every <code>acquire()</code> write through <code>TransactWriteItems</code><a class="headerlink" href="#route-every-acquire-write-through-transactwriteitems" title="Permanent link">&para;</a></h3>
-<p>Rejected because: AWS authorises a transaction's items by the same per-item actions, so it would
-still need <code>PutItem</code> / <code>UpdateItem</code>, and it doubles the cost of every write.</p>
+<ul>
+<li>A principal that holds only an acquire policy cannot create entities, set limits, reset or top up
+  a bucket, or run the first <code>Repository.open()</code>, which registers the namespace. Those need
+  <code>FullAccessPolicy</code> or <code>NamespaceFullAccessPolicy</code>.</li>
+<li>This is least privilege, not a security boundary. A principal that may acquire can write its own
+  bucket items, so it can raise their balances with a direct write.</li>
+<li>The operation records of <a href="../149-reset-and-top-up/">ADR-149</a> share a bucket's partition key, so the
+  grant reaches them too. A principal can write a false one, and a later reset or top-up with that
+  key then does nothing.</li>
+<li>The table-wide policy allows the two write actions under every partition key with <code>/BUCKET#</code> in
+  it. So the items of an entity whose ID contains this are within reach, its limits and audit events
+  among them (#995).</li>
+<li>moto and LocalStack do not evaluate IAM. Only a test on real AWS shows that a policy grants too
+  little.</li>
+</ul>
 
 
 
@@ -3790,6 +4019,44 @@ still need <code>PutItem</code> / <code>UpdateItem</code>, and it doubles the co
       
         <footer class="md-footer">
   
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../151-non-enforcing-limits/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-151 Expiring stamps on the bucket decide soft limits and bypass">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../153-admission-contract-for-dripping-limits/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-153 A dripping limit admits within one stated bound over any window">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                ADR-153 A dripping limit admits within one stated bound over any window
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
     
   
   <div class="md-footer-meta md-typeset">

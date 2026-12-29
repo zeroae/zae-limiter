@@ -15,6 +15,10 @@
         <link rel="canonical" href="https://zeroae.github.io/zae-limiter/dev/adr/151-non-enforcing-limits/">
       
       
+        <link rel="prev" href="../150-move-entity-to-new-parent/">
+      
+      
+        <link rel="next" href="../152-acquire-policies-grant-item-actions/">
       
       
         
@@ -25,7 +29,7 @@
     
     
       
-        <title>ADR-151: Soft limits and bypass, decided on the bucket item - zae-limiter</title>
+        <title>ADR-151 Expiring stamps on the bucket decide soft limits and bypass - zae-limiter</title>
       
     
     
@@ -80,7 +84,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#adr-151-soft-limits-and-bypass-decided-on-the-bucket-item" class="md-skip">
+        <a href="#adr-151-expiring-stamps-on-the-bucket-decide-soft-limits-and-bypass" class="md-skip">
           Skip to content
         </a>
       
@@ -119,7 +123,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              ADR-151: Soft limits and bypass, decided on the bucket item
+              ADR-151 Expiring stamps on the bucket decide soft limits and bypass
             
           </span>
         </div>
@@ -1624,18 +1628,20 @@
       
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
         
           
           <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
@@ -1656,7 +1662,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3035,18 +3041,20 @@
                 
   
   
+    
   
   
+  
     
     
     
     
     
-    <li class="md-nav__item md-nav__item--nested">
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_9" checked>
         
           
           <label class="md-nav__link" for="__nav_6_9" id="__nav_6_9_label" tabindex="0">
@@ -3067,7 +3075,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="false">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_9_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_6_9">
             <span class="md-nav__icon md-icon"></span>
             
@@ -3148,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3176,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3232,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3288,7 +3296,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3316,7 +3324,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3344,7 +3352,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3449,6 +3457,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3457,6 +3493,355 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#considered-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Considered Options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3512,21 +3897,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
+        Considered Options
       
     </span>
   </a>
@@ -3538,17 +3912,6 @@
     <span class="md-ellipsis">
       
         Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
       
     </span>
   </a>
@@ -3582,96 +3945,90 @@
   
 
 
-<h1 id="adr-151-soft-limits-and-bypass-decided-on-the-bucket-item">ADR-151: Soft limits and bypass, decided on the bucket item<a class="headerlink" href="#adr-151-soft-limits-and-bypass-decided-on-the-bucket-item" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (amended by <a href="../154-fill-instant-fast-path/">ADR-154</a>: on the fast path a soft limit is debited after admission; by <a href="../156-dripping-shard-raises/">ADR-156</a>: a raise copies <code>bypass</code> and soft deadlines onto new shards)
-<strong>Date:</strong> 2026-10-09
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/467">#467</a>, <a href="https://github.com/zeroae/zae-limiter/issues/311">#311</a>
-<strong>Amends:</strong> <a href="../115-add-based-writes-lazy-refill/">ADR-115</a> (a soft limit may go negative on admission, not only on adjust), <a href="../125-resource-disable/">ADR-125</a> (<code>disabled</code> gains a fourth value, <code>bypass</code>), <a href="../139-duration-reset-windows/">ADR-139</a> (a window opens on the first <em>enforced</em> admitted request; a bypassed one does not anchor it), <a href="../147-client-side-rejection-cache/">ADR-147</a> (local rejection never rejects on a soft or bypassed limit)
-<strong>Related:</strong> <a href="../100-centralized-config/">ADR-100</a>, <a href="../114-composite-bucket-items/">ADR-114</a>, <a href="../141-reset-after-version-gate/">ADR-141</a>, <a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>, <a href="../146-per-resource-cascade-policy/">ADR-146</a>, <a href="https://github.com/zeroae/zae-limiter/issues/674">#674</a>
-<strong>Design:</strong> <code>docs/plans/2026-10-09-non-enforcing-limits-design.md</code></p>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>Operators need two ways to run a limit without enforcing it. A <strong>soft</strong> limit (#467) is metered
-exactly like a hard one — tokens are debited, the bucket may go into debt — but it never causes
-<code>RateLimitExceeded</code>; billing-style <code>tpm</code> beside a hard <code>rpm</code>, and shadow rollout of a new limit,
-both need it. <strong>Bypass</strong> (#311) is an administrative waiver for one entity or resource: every
-request is admitted, no token is debited, and consumption is still counted. ADR-125 shipped the
-deny half of #311 (<code>disabled</code>); bypass is what remains.</p>
-<p>The two differ in kind. Soft-ness belongs to one limit and must change with the limit's own
-definition, which resolves override-not-merge through the four config levels. Bypass is an
-access decision about an (entity, resource), exactly like <code>disabled</code> and the cascade policy,
-which already resolve by one walk and are stamped on bucket items so the fast path decides with
-no config read (ADR-125, ADR-146).</p>
-<p>The fast path cannot read config, and a bypass write has a different update shape (no <code>tk</code>
-debit), so the client must know it is bypassing before it builds the write. Soft-ness, by
-contrast, can be decided by the server: the write may admit a limit when the item says it is
-soft. Either flag left stale on a bucket is dangerous in one direction only — a stale soft or
-bypass stamp after enforcement is restored admits without limit.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
+<h1 id="adr-151-expiring-stamps-on-the-bucket-decide-soft-limits-and-bypass">ADR-151: Expiring stamps on the bucket decide soft limits and bypass<a class="headerlink" href="#adr-151-expiring-stamps-on-the-bucket-decide-soft-limits-and-bypass" title="Permanent link">&para;</a></h1>
+<p>Status: Accepted</p>
+<p>Operators need two ways to run a limit without enforcing it. A soft limit (#467) is charged like any
+other limit and may go into debt, but it does not reject. It serves a <code>tpm</code> that is only billed
+beside an <code>rpm</code> that is enforced, or a new limit that is tried out first. Bypass (#311) is a waiver
+for one entity or one resource. Its limits admit every request and count it, but they are not
+charged.</p>
+<p>The fast path reads no config, so both are stamped on the bucket, as <code>disabled</code> is
+(<a href="../125-resource-disable/">ADR-125</a>). A stamp that is left behind after enforcement is restored
+would admit without limit, so both of these stamps expire.</p>
 <ol>
-<li>Soft-ness must be a property of a limit: stored beside the limit's other config fields,
-   resolved with the limit, and denormalised per limit onto every bucket item that carries it.
-   The speculative write must admit a limit whose item marks it soft without testing its
-   balance, while still debiting it; no admission path, local rejection (ADR-147) or reported
-   retry hint may treat a soft limit as a reason to reject.</li>
-<li>Bypass must be a fourth value of the ADR-125 <code>disabled</code> config attribute, resolved by the
-   same single walk (first explicit value wins; no system level), and stamped on bucket items
-   as a separate attribute that pre-0.17 clients ignore. A bypassed write must debit no
-   limit's balance, must still add every declared limit's consumption to its counter, and must
-   still debit and enforce the reserved <code>wcu</code> limit.</li>
-<li>The client must learn bypass from the stamp on the items its own writes return, and every
-   bypass-shaped write must be conditioned on a live stamp, so a cleared bypass is
-   detected by the server and never admits without enforcement. A request whose write debited
-   a bucket that turns out to be bypassed must be refunded.</li>
-<li>Every change of either flag must reach existing buckets eagerly: bypass by the ADR-125
-   fan-out, soft-ness by the entity-level parameter sync and, for resource- and system-level
-   changes, by a change-only fan-out. A bucket created or seeded by the slow path must take
-   its stamps from config read uncached in that pass, never from the config cache, and a slow
-   pass must set or remove a stamp that config disagrees with.</li>
-<li>Each entity resolves both flags independently; a child's soft limit or bypass never
-   extends to its cascade parent.</li>
-<li>A bypassed pass must not open, join or roll a session window, and must not reset a quota;
-   a soft quota's reset restores its allowance and forgives its debt. ADR-145's grant rules
-   are unchanged: a bucket created under bypass is funded exactly as an enforced one.</li>
-<li>Storing a soft limit or a bypass value must pass the ADR-141 version gate at 0.17.0 and
-   ratchet <code>client_min_version</code> to 0.17.0, as ADR-146 does.</li>
-<li>Every bypass and soft stamp must carry a deadline no later than T after the config read
-   that justified it, and the fast path must honour a stamp only before its deadline; past it
-   the request takes the slow path, which renews or removes it from config read uncached. Only
-   a write built from a fresh config read may set or extend a deadline; the aggregator may copy
-   a stamp, never extend it. T is a writer-side setting, 60 seconds by default.</li>
+<li><strong>Soft-ness belongs to the limit.</strong> It is stored with the limit's other values and resolved with
+   them, and each bucket carries a stamp per soft limit. On the fast path, a limit whose stamp is
+   live does not reject a request. The rejection cache
+   (<a href="../147-client-side-rejection-cache/">ADR-147</a>) and the reported wait leave it out too. The limit
+   is still debited. If it drips, the fast path debits it with a second write after the admission
+   (<a href="../154-fill-instant-fast-path/">ADR-154</a>).</li>
+<li><strong>Bypass is a fourth value of the config field <code>disabled</code>,</strong> beside <code>true</code>, <code>false</code> and no value.
+   It resolves by the same walk, in which the first level with a value wins and system config cannot
+   set one. On the bucket it is a separate stamp, <code>bypass</code>, which clients older than v0.17.0 ignore.
+   A bypassed write debits none of the entity's limits, and it adds the request to the usage
+   counters of the limits that the bucket holds. On the fast path it still debits and obeys the
+   reserved write limit <code>wcu</code>.</li>
+<li><strong>A process learns bypass from the items that its writes return.</strong> It must know before it builds
+   a write, because a bypassed write has another shape. On the fast path, a bypassed write needs a
+   live stamp. So it fails after the bypass is lifted, and the request is sent again as an enforced
+   write. An enforced write that meets the stamp there fails without a debit, and is sent again as a
+   bypassed one. On an item from before v0.18.0 it can land instead, and its debit is then refunded.</li>
+<li><strong>A change is written to the existing buckets at once.</strong> Bypass uses the fan-out of ADR-125.
+   Soft-ness goes with an entity's limit change, and by a fan-out of its own when resource or system
+   config changes it. When the slow path creates a bucket, or adds a limit to one, it takes the
+   stamps from config that it read from the table in that pass, never from the config cache. A slow
+   pass that has read config this way also corrects a stamp that disagrees with it, even when it
+   rejects the request.</li>
+<li><strong>Each entity resolves both for itself.</strong> A soft limit or a bypass of a child does not extend to
+   its cascade parent.</li>
+<li><strong>A bypassed request touches no period.</strong> It does not open, join or roll a session window, and it
+   does not reset a quota. A bucket created under bypass gets its share as any other does
+   (<a href="../145-sharded-quota-conserves-allowance/">ADR-145</a>). The reset of a soft quota restores the
+   allowance and forgives the debt.</li>
+<li><strong>Storing either one is behind a version gate.</strong> The Lambdas must be at v0.17.0 or later, and the
+   minimum client version is raised to it (<a href="../141-reset-after-version-gate/">ADR-141</a>), because an
+   older limits provisioner can erase the setting on its next apply.</li>
+<li><strong>Each of the two stamps has a deadline, at most T after the config read that justified it.</strong> T
+   is the writer's <code>stamp_ttl</code>, 60 seconds by default. The fast path honours a stamp only before its
+   deadline. After it, the request takes the slow path, which renews or removes the stamp from
+   config that it reads from the table. A write that sets or extends a deadline must be built from
+   config that did not come from the config cache. A change of an entity's limits for all its
+   resources can still break this (#989). The aggregator, and the raise of a shard count
+   (<a href="../156-dripping-shard-raises/">ADR-156</a>), copy a stamp with the deadline that it has.</li>
 </ol>
-<p>The write shapes, fan-out paths, reporting fields, overdraw signal, surfaces and costs are in
-the design document.</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Soft limits cost nothing extra on the fast path: one more condition term per declared limit,
-  0 RCU, 1 WCU, and no client knowledge of which limits are soft.
-- Bypass on a warm process costs 0 RCU + 1 WCU and leaves <code>tk</code> untouched, so restoring
-  enforcement needs no reset and leaves no debt.
-- Usage snapshots stay correct under both, because they are built from <code>tc</code> (#179).
-- Bypass and <code>disabled</code> cannot disagree: one attribute, one walk, one precedence.</p>
-<p><strong>Negative:</strong>
-- The first bypassed request per process per (entity, resource) costs one refund write, and the
-  first request after bypass is cleared costs one failed write.
-- A soft-ness change at resource or system level is O(buckets) writes, and a system-level one
-  discovers every bucket in the namespace.
-- A bypassed or soft bucket pays one slow pass per shard per T to renew its stamp, and a stamp
-  a fan-out missed keeps its old meaning for up to T plus clock skew between processes.
-- A bucket created without a stamp (an old client, a clone of an older image) enforces until the next fan-out or slow pass: under-admission, never over-admission.
-- The new <code>RepositoryProtocol</code> members and keywords are required, not capability-gated (ADR-109): a custom backend must implement them.
-- A soft limit's debt is per shard: one shard can be overdrawn while siblings hold tokens.
-- Clients older than v0.15 ignore <code>client_min_version</code> and enforce soft and bypassed limits.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
+<p>The <a href="https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-non-enforcing-limits-design.md">design note</a>
+has the sections that code and tests cite. Its own decisions D1 to D12 are not the eight above.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Per-call non-gating (<code>consume={"tpm": None}</code>)</strong>: rejected in #455; the debt gates the next caller.</li>
-<li><strong>Soft as an independent tri-state walk</strong>: it would detach soft-ness from the limit it modifies, so an entity override of <code>tpm</code> would silently inherit a resource's soft flag.</li>
-<li><strong>Bypass as a sibling attribute to <code>disabled</code></strong>: two values per level with no defined precedence, which #311 rules out.</li>
-<li><strong>Reuse the bucket <code>disabled</code> stamp for bypass</strong>: every pre-0.17 client would read a bypassed bucket as disabled and return 403.</li>
-<li><strong>Debit <code>tk</code> under bypass and reset on clear</strong>: a reset is a <code>SET</code> that breaks ADR-145 conservation for quotas.</li>
-<li><strong>Decide bypass by server condition only</strong>: the update expression cannot omit the <code>tk</code> debit conditionally.</li>
-<li><strong>Propagate resource-level soft changes by bucket TTL</strong>: a soft-to-hard change would admit without limit for up to seven reset periods.</li>
-<li><strong>AuditEvent per overdraw</strong>: one extra write per overdrawn request, on the hot path.</li>
-<li><strong>Bound the stamp with <code>vu</code></strong>: writers that clear or re-stamp <code>vu</code> for other reasons (the slow path's <code>clear_vu</code>, the aggregator's boundary re-stamp) would drop or extend it without reading config.</li>
+<li><strong>Let each call name the limits that do not reject (#455).</strong> The debt that such a call leaves
+  would still reject the next caller.</li>
+<li><strong>Resolve soft-ness by a walk of its own, as <code>disabled</code> does.</strong> An entity's own hard <code>tpm</code> would
+  then take the soft flag of the resource's <code>tpm</code>.</li>
+<li><strong>Give bypass its own config field beside <code>disabled</code>.</strong> One level could then set both, and nothing
+  would say which one wins.</li>
+<li><strong>Stamp the bucket's <code>disabled</code> for bypass too.</strong> Every client older than v0.17.0 would refuse the
+  entity.</li>
+<li><strong>Debit under bypass too, and reset the balance when it is lifted.</strong> The reset would give a quota
+  its whole allowance again in the middle of a period.</li>
+<li><strong>Let <code>vu</code> expire the stamp.</strong> <code>vu</code> is the instant after which the fast path must not use the
+  item. Other writers move or remove it for reasons of their own, without reading config.</li>
+</ul>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>While it is in use, a soft or bypassed bucket pays about one slow pass per shard every T, to renew
+  its stamp.</li>
+<li>A stamp that a fan-out missed keeps its old meaning until its deadline, plus the clock difference
+  between processes. In that time it can admit without limit.</li>
+<li>A bucket with no stamp enforces, until a fan-out or a slow pass that reads config from the table
+  sets one.</li>
+<li>A soft limit's debt is per shard. One shard can be overdrawn while others hold tokens.</li>
+<li>A limit that an existing bucket does not hold yet is not counted under a bypass (#988).</li>
+<li>The second write of a soft limit is given up after a few failed attempts. That request is then
+  neither debited nor counted on that limit.</li>
+<li>A client older than v0.17.0 ignores both stamps and enforces. The minimum version stops it only
+  when it opens the stack, and a client older than v0.15.0 does not check it.</li>
+<li>Every storage backend must implement both. They are not an optional capability
+  (<a href="../109-backend-capability-matrix/">ADR-109</a>).</li>
 </ul>
 
 
@@ -3704,6 +4061,44 @@ the design document.</p>
       
         <footer class="md-footer">
   
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../150-move-entity-to-new-parent/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-150 A move writes the new parent to every bucket of the entity">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                ADR-150 A move writes the new parent to every bucket of the entity
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../152-acquire-policies-grant-item-actions/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-152 Acquire policies grant the item actions they write with">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                ADR-152 Acquire policies grant the item actions they write with
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
     
   
   <div class="md-footer-meta md-typeset">

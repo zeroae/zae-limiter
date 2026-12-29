@@ -3156,7 +3156,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-133 Client-Side Shard Creation
+    ADR-133 The client creates a missing bucket shard itself
   
 
     
@@ -3184,7 +3184,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-134 Random Shard Selection
+    ADR-134 Each request draws its bucket shard at random
   
 
     
@@ -3240,7 +3240,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-136 Entity Configuration Determines Bucket TTL
+    ADR-136 Buckets on an entity's own limits never expire
   
 
     
@@ -3321,85 +3321,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-the-positive-rate-rule-and-silently-ignore-the-stored-rate-when-a-reset-is-present" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep the positive-rate rule and silently ignore the stored rate when a reset is present
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#let-both-mechanisms-run-and-document-the-interaction" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Let both mechanisms run and document the interaction
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#subtract-the-drips-contribution-at-each-reset" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Subtract the drip's contribution at each reset
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3426,7 +3354,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-138 Calendar reset covers fixed windows only
+    ADR-138 A reset schedule names the same calendar instants for every entity
   
 
     
@@ -3454,7 +3382,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-139 Duration reset windows anchored to first use
+    ADR-139 A session quota's window starts at the entity's own first use
   
 
     
@@ -3482,7 +3410,7 @@
   <span class="md-ellipsis">
     
   
-    ADR-140 Shards of one entity share one duration window
+    ADR-140 The shards of a bucket share one session window
   
 
     
@@ -3587,6 +3515,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../146-per-resource-cascade-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-146 A policy in config decides cascade per entity and resource
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../147-client-side-rejection-cache/" class="md-nav__link">
         
   
@@ -3595,6 +3551,286 @@
     
   
     ADR-147 Reject from the last bucket state seen, never admit from it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../148-multi-resource-acquire/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-148 One acquire may debit several resources, all or none
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../149-reset-and-top-up/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-149 Reset and top-up change every shard in place, in one transaction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../150-move-entity-to-new-parent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-150 A move writes the new parent to every bucket of the entity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../151-non-enforcing-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-151 Expiring stamps on the bucket decide soft limits and bypass
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../152-acquire-policies-grant-item-actions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-152 Acquire policies grant the item actions they write with
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../153-admission-contract-for-dripping-limits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-153 A dripping limit admits within one stated bound over any window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../154-fill-instant-fast-path/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-154 A dripping limit stores when it is full again, and two writes admit against it
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../155-fill-instant-writers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-155 Every write of a fill instant is exact, in one of three forms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../156-dripping-shard-raises/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-156 A raise splits a dripping balance between the old shards and the new
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../157-collapse-over-sharded-buckets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow
   
 
     
@@ -3650,85 +3886,13 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#context" class="md-nav__link">
+  <a href="#considered-options" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Context
+        Considered Options
       
     </span>
   </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#decision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decision
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#consequences" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Consequences
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#alternatives-considered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Alternatives Considered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Alternatives Considered">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#keep-the-positive-rate-rule-and-silently-ignore-the-stored-rate-when-a-reset-is-present" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Keep the positive-rate rule and silently ignore the stored rate when a reset is present
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#let-both-mechanisms-run-and-document-the-interaction" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Let both mechanisms run and document the interaction
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#subtract-the-drips-contribution-at-each-reset" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Subtract the drip's contribution at each reset
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3760,78 +3924,39 @@
 
 
 <h1 id="adr-137-a-limit-drips-or-resets-never-both">ADR-137: A limit drips or resets, never both<a class="headerlink" href="#adr-137-a-limit-drips-or-resets-never-both" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted (zero-rate clause partially superseded by <a href="../139-duration-reset-windows/">ADR-139</a>)
-<strong>Date:</strong> 2026-09-15
-<strong>Issue:</strong> <a href="https://github.com/zeroae/zae-limiter/issues/222">#222</a></p>
-<blockquote>
-<p><strong>Partially superseded by <a href="../139-duration-reset-windows/">ADR-139</a>:</strong> a <code>refill_amount</code> of zero is
-accepted when exactly one of <code>reset_schedule</code> or <code>reset_after</code> is present, not <code>reset_schedule</code>
-alone. A limit still recovers by drip or by reset, never both and never neither; a duration
-window is the second kind of reset. The same reading applies to ADR-136's "a limit that neither
-drips nor resets". The rest of this decision is unchanged.</p>
-</blockquote>
-<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
-<p>The token bucket refills continuously and in proportion to elapsed time, so any positive
-refill rate returns tokens constantly. <code>reset_schedule</code> (design §3.6) instead sets the balance
-to the effective capacity at a calendar instant. Both mechanisms are refill; they were
-specified independently and their interaction was never stated.</p>
-<p>With both active on one limit, a caller obtains roughly twice the intended allowance in a
-period: the reset grants a full balance, the caller spends it, and the drip then returns the
-same allowance again over the remainder of the period. The reset is not at fault — it is a
-set, not an add, so repeated or missed edges apply once. The surplus comes from the drip
-running underneath it.</p>
-<p>The two express different products. A drip expresses a <strong>rate</strong>: "no more than N per minute,
-smoothed, and you recover gradually." A reset expresses an <strong>allowance</strong>: "N per calendar
-period, and when it is gone you wait." The motivating case is a paid plan with session and
-weekly caps, where exhausting a cap stops the caller until the reset rather than returning a
-trickle. Configuration cannot currently express the second, because <code>Limit</code> requires
-<code>refill_amount</code> to be positive, and lengthening the refill period only makes the drip slower,
-never absent.</p>
-<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>A <code>refill_amount</code> of zero is valid, and means the limit does not drip; it is accepted only
-when <code>reset_schedule</code> is non-empty, and rejected otherwise. A limit therefore recovers by drip
-or by reset edge, never by both and never by neither.</p>
-<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
-<p><strong>Positive:</strong>
-- Calendar allowances become expressible, which they were not before at any configuration.
-- "No drip" is stated in the configuration rather than inferred from the presence of a reset,
-  so a reader of <code>refill_amount</code> is never misled by a value that silently does nothing.
-- Pairing the two in validation makes a bucket that can never recover unconstructible, and
-  fails at construction rather than at the first exhausted acquire.
-- Widening <code>&gt; 0</code> to <code>&gt;= 0</code> is additive: every existing caller passes a positive value and is
-  unaffected, and no limit without a <code>reset_schedule</code> changes behaviour.
-- Satisfies the project requirement that one bucket carry exactly one dynamic rate-limit
-  mechanism.</p>
-<p><strong>Negative:</strong>
-- <code>Limit</code> gains a cross-field validation rule, so the two fields can no longer be reasoned
-  about independently, and the error message must explain the pairing rather than the field.
-- Bucket TTL derives from time-to-fill, which divides by the refill amount and is therefore
-  undefined at zero. ADR-136 confines the exposure: a bucket resolving its limits from entity
-  configuration carries no TTL at all, so an entity-level reset limit is unaffected, and only
-  resource- and system-level reset limits reach the formula. The expiry #222 owed those has
-  since landed (#532) — <code>schema._recovery_seconds</code> gives a reset-only limit its <strong>reset
-  period</strong> as the horizon rather than dividing by a rate this decision fixes at zero. Every
-  limit still needs a horizon, so the TTL gained a second shape rather than an exemption.
-- The honest "retry after" for a reset-only limit is the next reset instant, not a rate
-  computation, because such a limit has no rate to fall back on at all. That is what is now
-  reported (#530, #560): <code>schedule.retry_after_with_schedule</code> backs every
-  <code>retry_after_seconds</code>, and a reset edge it can reach is the answer outright rather than an
-  estimate divided by a rate of zero.
-- Declarative manifests have to discriminate on the reset, so the shorthand's <code>refill_amount</code>
-  default depends on a second field: <code>manifest.LimitDecl.from_dict</code> defaults it to <code>0</code> when a
-  <code>reset_schedule</code> is present and to <code>capacity</code> otherwise. That keeps the natural manifest —
-  allowance and reset, no rate — the valid one, at the cost of a defaulting rule that can no
-  longer be read off the field alone.</p>
-<h2 id="alternatives-considered">Alternatives Considered<a class="headerlink" href="#alternatives-considered" title="Permanent link">&para;</a></h2>
-<h3 id="keep-the-positive-rate-rule-and-silently-ignore-the-stored-rate-when-a-reset-is-present">Keep the positive-rate rule and silently ignore the stored rate when a reset is present<a class="headerlink" href="#keep-the-positive-rate-rule-and-silently-ignore-the-stored-rate-when-a-reset-is-present" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it leaves a configured number that does nothing, which an operator reading
-the limit will reasonably expect to apply.</p>
-<h3 id="let-both-mechanisms-run-and-document-the-interaction">Let both mechanisms run and document the interaction<a class="headerlink" href="#let-both-mechanisms-run-and-document-the-interaction" title="Permanent link">&para;</a></h3>
-<p>Rejected because: the obvious configuration silently grants double the intended allowance, and
-nothing in the system would warn the operator.</p>
-<h3 id="subtract-the-drips-contribution-at-each-reset">Subtract the drip's contribution at each reset<a class="headerlink" href="#subtract-the-drips-contribution-at-each-reset" title="Permanent link">&para;</a></h3>
-<p>Rejected because: it makes the balance depend on consumption history rather than on the
-configured allowance, and it cannot be computed from the bucket item alone.</p>
+<p>Status: Accepted</p>
+<p>A limit gets its tokens back in one of two ways. A limit that drips refills all the time, in
+proportion to the time that passes. That expresses a rate, such as 1000 requests a minute. A limit
+that resets gets its whole allowance back at one instant, and nothing before it. That expresses an
+allowance, such as 10,000 tokens a month, and a caller who has spent it waits. Such a limit is
+called a quota. An operator can also reset a bucket or add to it by hand
+(<a href="../149-reset-and-top-up/">ADR-149</a>).</p>
+<p>A limit does one of the two, never both and never neither. With both, a caller could get about twice
+the intended allowance. The reset gives a full balance, the caller spends it, and the drip then
+gives the same amount again before the next reset. With neither, a spent bucket would stay empty for
+good.</p>
+<p>A <code>refill_amount</code> of zero says that the limit does not drip. A limit with a zero refill and no reset
+cannot be created, and neither can one with a positive refill and a reset. The reset is either a set
+of calendar instants (<code>reset_schedule</code>, <a href="../138-fixed-reset-windows-only/">ADR-138</a>) or a window that
+starts at the entity's first use (<code>reset_after</code>, <a href="../139-duration-reset-windows/">ADR-139</a>), and a
+limit cannot have both. <code>Limit.quota()</code> builds the right shape in one call: the capacity is the
+whole allowance, the refill is zero, its refill period means nothing, and there is no burst. In a
+manifest, <code>refill_amount</code> defaults to zero when the limit has a reset and to the capacity when it
+has none, so a quota needs only its allowance and its reset.</p>
+<p>A schedule can change the allowance of a quota, but it must not give the quota a refill. The
+manifest refuses such a schedule. The Python API does not check it yet, and that quota drips while
+the window is open (#983).</p>
+<p>Whether a limit is a quota is read from its reset. A refill of zero alone does not prove it, because
+one shard's share of a small, scaled-down refill can round down to zero for a limit that drips.</p>
+<h2 id="considered-options">Considered Options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>A stored refill that is ignored when the limit has a reset.</strong> The config would hold a number
+  that does nothing, and an operator who reads it would expect it to apply.</li>
+<li><strong>Both at once, with a note in the documentation.</strong> The obvious config would grant about twice the
+  intended allowance, and nothing would warn the operator.</li>
+<li><strong>A reset that takes back what the drip gave since the last one.</strong> The balance would depend on
+  what the caller had consumed, and the bucket item alone does not say how much the drip gave.</li>
+</ul>
 
 
 
@@ -3868,7 +3993,7 @@ configured allowance, and it cannot be computed from the bucket item alone.</p>
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../136-entity-config-bucket-ttl/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-136 Entity Configuration Determines Bucket TTL">
+          <a href="../136-entity-config-bucket-ttl/" class="md-footer__link md-footer__link--prev" aria-label="Previous: ADR-136 Buckets on an entity&#39;s own limits never expire">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -3878,20 +4003,20 @@ configured allowance, and it cannot be computed from the bucket item alone.</p>
                 Previous
               </span>
               <div class="md-ellipsis">
-                ADR-136 Entity Configuration Determines Bucket TTL
+                ADR-136 Buckets on an entity's own limits never expire
               </div>
             </div>
           </a>
         
         
           
-          <a href="../138-fixed-reset-windows-only/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-138 Calendar reset covers fixed windows only">
+          <a href="../138-fixed-reset-windows-only/" class="md-footer__link md-footer__link--next" aria-label="Next: ADR-138 A reset schedule names the same calendar instants for every entity">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                ADR-138 Calendar reset covers fixed windows only
+                ADR-138 A reset schedule names the same calendar instants for every entity
               </div>
             </div>
             <div class="md-footer__button md-icon">
