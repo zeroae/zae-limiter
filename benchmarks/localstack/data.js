@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798519024761,
+  "lastUpdate": 1798528052892,
   "repoUrl": "https://github.com/zeroae/zae-limiter",
   "entries": {
     "Benchmark": [
@@ -44153,6 +44153,149 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.007395247484605729",
             "extra": "mean: 1.0880129752000016 sec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "patrick@zero-ae.com",
+            "name": "Patrick Sodré",
+            "username": "sodre"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1106aa469ed8d20f24237f0e4165a755266adfbc",
+          "message": "docs(adr): The other 51 ADRs are short records of a decision and its reason (#982)\n\nCloses #973\nCloses #974\nCloses #975\nCloses #976\nCloses #977\n\n## Summary\n\nA person or agent who reads the ADRs of an area before working in it now\ngets each decision and its reason in a few sentences, and meets no stale\naccount of how the code works. This rewrites the 51 ADRs that #964 left\nin the old format. A statement that the code contradicts is left out and\nlisted, and every label that code, tests and rules cite still leads\nsomewhere it led before.\n\nOnly documentation changes: `docs/adr/` and the ADR lines of the docs\nnav. The nav also gains the 11 ADRs that it did not list: 146 and 148 to\n157.\n\n```diff\n docs/adr/\n   001 to 011   # #973\n   101 to 125   # #974, without 104, 105, 118 and 122, done in #964\n   133 to 142   # #975, without 136, done in #964\n   145 to 152   # #976\n   153 to 157   # #977\n mkdocs.yml     # nav titles, and 11 ADRs added\n```\n\n**Two open pull requests will conflict with this one**: #393 in ADR-124,\nand #856 in ADR-157. Nothing is taken from either.\n\n## Evidence\n\n- **Label check**: 213 cited labels and named things before (`main` at\n`b4d275ce`), 213 after. None newly leads nowhere, and none has left its\nADR. The script and its first output are on #904\n([script](https://github.com/zeroae/zae-limiter/issues/904#issuecomment-8174766237),\n[output](https://github.com/zeroae/zae-limiter/issues/904#issuecomment-8174766542)).\n- **Lists**: the last output of the label check, and for each ticket\nwhere every citation lands, the old statements that the code\ncontradicts, the ADRs that seem to fail zae's bar, and the labels that\nlead nowhere: [#973 and\n#974](https://github.com/zeroae/zae-limiter/pull/982#issuecomment-8177397770),\n[#975 and\n#977](https://github.com/zeroae/zae-limiter/pull/982#issuecomment-8177398177),\n[#976 and the\nreview](https://github.com/zeroae/zae-limiter/pull/982#issuecomment-8177398618).\n- The strict docs build and all pre-commit hooks pass. The build's list\nof pages missing from the nav names no ADR.\n- CI runs the linters, the docs build and the documentation examples.\nThe other tests and the AWS e2e suite did not run, because no code\nchanges.\n\n## Tickets\n\n#973, ADRs 001 to 011:\n\n- [x] Each ADR meets \"When a rewritten ADR is done\"\n- [x] The label check covers all 51 ADRs, and its script and first\noutput are on #904\n- [x] Run again, it shows no label that newly leads nowhere or has left\nits ADR\n- [x] The four lists are here\n- [x] The diff touches only the ADR folder and the docs nav\n- [x] The strict docs build and the pre-commit hooks pass\n\n#974, ADRs 101 to 125: the same, and\n\n- [x] This description says that #393 will conflict in ADR-124\n\n#975, ADRs 133 to 142: the same, and\n\n- [x] ADR-139 keeps a Consequences section with the case that the code\ncites\n\n#976, ADRs 145 to 152: the same, and\n\n- [x] ADR-145 has a line for each I and R label cited from outside,\nchecked against the code, and links its design note\n- [x] ADR-151's cited decisions are under the numbers they have now\n- [x] The docs nav lists 145 to 152\n\n#977, ADRs 153 to 157: the same, and\n\n- [x] None of the six statements about ADR-157 is left as it was, and\nthe lists have them\n- [x] The docs nav lists 153 to 157\n- [x] This description says that #856 will conflict in ADR-157 and #393\nin ADR-124\n\n## New issues\n\nOlder bugs, found while checking the ADRs against the code. None is\nunder the spec, and none is dealt with here.\n\nLimits not enforced as set, or a wrong count:\n\n- #978 A limit named like a field of a usage snapshot loses all its\nusage\n- #983 A quota can still refill inside a schedule window that sets\nrefill_amount\n- #984 entity delete-limits leaves the entity's buckets on the deleted\nlimits\n- #986 A shard 0 that is created again can orphan the bucket's other\nshards\n- #988 Usage of a limit added under a bypass is not counted\n- #989 Deleting or setting an entity's limits can undo a newer change to\na resource or system limit\n- #994 Lowering a quota during its period leaves more than the new quota\non a split bucket\n\nAdmin calls, deployment and docs:\n\n- #979 The published price of a request leaves out the write to GSI2\n- #980 Limit changes made by a manifest apply write no audit event\n- #981 The audit retention an operator sets does not reach other\nprocesses\n- #985 RateLimiter ignores on_unavailable when it is given a repository\n- #987 The reset and top-up guide teaches a plan upgrade that a\ndowngrade does not undo\n- #990 A limit change that stops part-way is stored without an audit\nevent\n- #991 An admin call with an invalid principal stores its change and\nthen raises\n- #992 Resetting or topping up a bucket with more than 98 shards fails\n- #993 The CloudFormation template creates IAM roles by default, and the\nlibrary does not\n- #995 Most calls accept an entity ID with a # in it, which can put its\nlimits where an acquire-only role may write\n\n**Minor, no issue**: stale comments, docs and packaging leftovers,\nlisted in [the\nreview](https://github.com/zeroae/zae-limiter/pull/982#issuecomment-8177399815).\n\n## Tracking\n\n- Milestone: Skills move to zae\n- Spec: Refs #904, The other 51 ADRs are rewritten into zae's format\n\n## Council review\n\nRounds: 3, ended clean.\n[Report](https://github.com/zeroae/zae-limiter/pull/982#issuecomment-8177399815)\n\n| Delegate | Round 1, in three parts | Round 2 | Round 3 |\n| --- | --- | --- | --- |\n| Claude Opus | 8, 8 and 7.5/10 | 9/10 | 9.5/10 |\n| Gemini Neon | 7, 7 and 7/10 | 8.5/10 | 9.5/10 |\n\nGPT was left out on the owner's instruction.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-29T02:02:00-05:00",
+          "tree_id": "faaf5feb5fbd813254bd1600229c7a91578a8501",
+          "url": "https://github.com/zeroae/zae-limiter/commit/1106aa469ed8d20f24237f0e4165a755266adfbc"
+        },
+        "date": 1798528051524,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_acquire_release_localstack",
+            "value": 22.42871693967883,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004514564817242515",
+            "extra": "mean: 44.5856979999998 msec\nrounds: 7"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackBenchmarks::test_cascade_localstack",
+            "value": 16.336379115082764,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01228566627936321",
+            "extra": "mean: 61.21307500000031 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_realistic_latency",
+            "value": 33.97816712484291,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007707083080692762",
+            "extra": "mean: 29.43066341176645 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_acquire_two_limits_realistic_latency",
+            "value": 33.73279699035957,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006973909406511458",
+            "extra": "mean: 29.64474011110872 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_cascade_realistic_latency",
+            "value": 22.000639505789632,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00934539236751205",
+            "extra": "mean: 45.45322419999849 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackLatencyBenchmarks::test_available_realistic_latency",
+            "value": 84.34405145525236,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011276180407244854",
+            "extra": "mean: 11.856200677418693 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_batchgetitem_optimization",
+            "value": 26.185651791712537,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0046638897845553895",
+            "extra": "mean: 38.18885273333118 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_multiple_resources",
+            "value": 25.59355626597703,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012176656994152952",
+            "extra": "mean: 39.07233483333291 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestCascadeOptimizationBenchmarks::test_cascade_with_config_cache_optimization",
+            "value": 28.205482707317746,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005209776332130364",
+            "extra": "mean: 35.45409984210467 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_disabled_localstack",
+            "value": 22.66208747462347,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03383539961831198",
+            "extra": "mean: 44.12656164705829 msec\nrounds: 17"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackOptimizationComparison::test_cascade_cache_enabled_localstack",
+            "value": 28.39674010194111,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005334428950119697",
+            "extra": "mean: 35.21530980000212 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_cold_localstack",
+            "value": 22.821469734580393,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013259044006924861",
+            "extra": "mean: 43.81838731818148 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLocalStackCascadeSpeculativeComparison::test_cascade_speculative_cache_warm_localstack",
+            "value": 33.48058884722296,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0041074124726549685",
+            "extra": "mean: 29.868052935483085 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_first_invocation",
+            "value": 1.9327418604134274,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011685814817982505",
+            "extra": "mean: 517.3996696000017 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_subsequent_invocation",
+            "value": 1.9354155920029368,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016864622129064834",
+            "extra": "mean: 516.684894000008 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_cold_start_multiple_concurrent_events",
+            "value": 0.9512806310800688,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0051863606603173035",
+            "extra": "mean: 1.0512145074000045 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/benchmark/test_localstack.py::TestLambdaColdStartBenchmarks::test_lambda_warm_start_sustained_load",
+            "value": 0.8921108051878056,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08980480153766894",
+            "extra": "mean: 1.1209369891999927 sec\nrounds: 5"
           }
         ]
       }
