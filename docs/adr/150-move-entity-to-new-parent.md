@@ -1,72 +1,66 @@
-# ADR-150: Move an entity to a new parent
+# ADR-150: A move writes the new parent to every bucket of the entity
 
-**Status:** Accepted
-**Date:** 2026-10-09
-**Issue:** [#677](https://github.com/zeroae/zae-limiter/issues/677)
-**Amends:** CLAUDE.md invariant 9 (`parent_id` set once at `create_entity()` and never
-changed); [ADR-115](115-add-based-writes-lazy-refill.md) and
-[ADR-133](133-client-shard-creation.md) (a bucket create is a transaction with a
-`ConditionCheck` on the owner's META, 4 WCU, not a single `PutItem`, and a cancelled check
-is a second cause of a lost create); [ADR-146](146-per-resource-cascade-policy.md) (a
-slow-path owner stamp older than the stored generation is not written)
-**Related:** [ADR-112](112-cascade-per-entity.md), [ADR-125](125-resource-disable.md), [ADR-141](141-reset-after-version-gate.md), [ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-146](146-per-resource-cascade-policy.md), [ADR-147](147-client-side-rejection-cache.md), [#674](https://github.com/zeroae/zae-limiter/issues/674), [#684](https://github.com/zeroae/zae-limiter/issues/684), [#686](https://github.com/zeroae/zae-limiter/issues/686)
-**Design:** `docs/plans/2026-10-09-move-entity-design.md`
+Status: Accepted
 
-## Context
+When a user changes organisation, their calls must count against the new one at once (#674). An
+entity's parent used to be set once, when the entity was created. Every bucket of the entity carries
+a copy, and the fast path charges the parent that the copy names, or the one that the process
+remembers. It does not read the entity's own record.
 
-An entity's `parent_id` is written once, by `create_entity()`, onto its META record. Since
-#684 every bucket item the entity owns carries the same `parent_id` beside the resolved
-cascade policy (ADR-146), and the fast path debits whichever parent the item, or the
-process's entity cache, names — with no META read. CLAUDE.md invariant 9 states that this
-metadata never changes, and the entity cache has no expiry. The use case in #674 needs a user
-moved between organisations, effective at once.
+So one operation, `set_parent`, changes the parent on the entity's record and then on every bucket
+of the entity, with the fan-out of [ADR-146](146-per-resource-cascade-policy.md). A process that
+remembers the old parent learns the new one from the first bucket that shows it. If it charged the
+old parent on that request, it refunds it and charges the new one.
 
-ADR-146 already built most of what a move needs: an eager, two-pass fan-out that restamps an
-entity's buckets from strongly consistent reads. What it lacks is protection against stale
-writers: a slow pass, a bucket create or an aggregator shard clone that read META before the
-move can land after the fan-out and write the old parent back onto a bucket that may then
-take only the fast path, where nothing would ever correct it.
+A late writer is the danger. A slow pass, or the aggregator creating a shard, can read the old
+parent before the move and write it after. If the bucket then stays on the fast path, it charges the
+old parent for good. Two rules prevent this, so that a late writer can lose its write but cannot
+undo a move:
 
-## Decision
+- A stamp of the parent on an existing bucket carries the entity's parent generation, which every
+  move raises. It also carries a token that names this creation of the entity. A stamp with a lower
+  generation than the stored one is refused, when both belong to the same creation.
+- A write that creates a bucket carries an owner check. This is a `ConditionCheck` in the same
+  transaction, and it fails when the entity's generation or its token is not the one that the writer
+  read.
 
-An entity's parent must be changeable through one repository operation that updates its META record and restamps every bucket it owns through the ADR-146 cascade fan-out. Every write of `parent_id` to a bucket item must carry the parent generation and entity incarnation it read and must not overwrite a newer stamp, and a write that creates a bucket item must be pinned to the owner's META in the same transaction, so a stale writer can lose but never undo a move.
+What was charged to the old parent stays there, and so do the later adjustments and refunds of a
+lease that was open during the move. A move is refused unless the stack's Lambdas are at v0.17.0 or
+later, and it raises the minimum client version ([ADR-141](141-reset-after-version-gate.md)),
+because an older version stamps the parent with no generation.
+
+The [design note](../plans/2026-10-09-move-entity-design.md) has the race and the decisions D1 to D7
+that code and tests cite.
+
+## Considered Options
+
+- **Check a new bucket's parent after it is created.** We built this first, and dropped it before
+  release. Until the check ran, other processes could charge the old parent, and the check needed
+  its own handling for cancellation and failure.
+- **Read the entity's record strongly consistently on every slow pass.** A pass can still read
+  before the move and write after it.
+- **Run the fan-out once more after a delay.** A slow pass can outlast any fixed delay.
+- **Let the remembered parent expire.** Every process would read the record of every active entity
+  again and again, for a value that each bucket already returns.
+- **Delete the entity and create it under the new parent.** Its limits, balances and usage history
+  would be lost.
 
 ## Consequences
 
-**Positive:**
-- A move takes effect on the fast path of every process within one call per (process, entity): the child's item overrules a stale cache, and the old parent's debit is refunded.
-- No consumption or quota allowance moves between parents (ADR-145), and no lease is rewritten; details and costs are in the design doc.
-
-**Negative:**
-- A move is O(buckets of the entity) writes, not O(1), like a cascade-policy change. ADR-114
-  rejected merging META into buckets partly to avoid fan-out on metadata changes; denormalising
-  `parent_id` for a 0-RCU fast path makes this one metadata change pay that fan-out.
-- `set_parent` is a required `RepositoryProtocol` member, not capability-gated (ADR-109).
-- Until the fan-out reaches a shard, acquires on it debit the old parent.
-- Every bucket create becomes a transaction with one extra item, a `ConditionCheck` on the owner's META, which needs `dynamodb:ConditionCheckItem`: breaking for custom IAM.
-- Residual (GSI3 lag): a create that lands before the move's META write but is missed by both discovery passes keeps the old parent until its next slow pass or a repeat of the move.
-- Residual (recreate race): a bucket left over from a deleted entity, written by a slow pass whose eventually consistent META read still returns the predecessor within about a second of the entity's re-creation, keeps the predecessor's parent until the next slow pass reads the new incarnation.
-- Residual (leftover after a delete): a bucket the delete's GSI3 discovery missed keeps the deleted entity's parent stamp, and `create_entity` does not fan out, so the recreated entity's fast-path writes on that bucket debit the old parent until its next slow pass claims the bucket for the new incarnation.
-- Residual (fan-out across a recreate): a move's fan-out reads META once, then may overwrite another incarnation's stamp; a fan-out still running when the entity is deleted and recreated can stamp the old incarnation's parent on a new bucket, until that bucket's next slow pass.
-- Residual (ADR-147): a rejection cached before the move can reject a child against the old parent's state for up to `rejection_cache_ttl` in another process; never an admission.
-- Until it reopens the stack, a pre-0.17 process debits the old parent on every warm-path call, and its unpinned slow-pass stamp can restore the old parent from a stale read; the version ratchet refuses only its next open. Restart every client after upgrading, before the first move.
-
-## Alternatives Considered
-
-### Expire the entity cache on a TTL
-Rejected: periodic META reads on every hot entity for a value the item already returns for free.
-
-### Make the slow path read META strongly consistently
-Rejected: it doubles that read on every slow pass and still lets a pass that read before the move write after the fan-out.
-
-### Delay the fan-out's last pass past the replication window
-Rejected: a guess about timing, not a guarantee; a slow pass can outlast any fixed delay.
-
-### Delete and recreate the entity under the new parent
-Rejected: it loses the entity's config, bucket balances and audit history.
-
-### Move the old parent's consumption to the new parent
-Rejected: usage is history, and moving tokens between parents would breach ADR-145's conservation rules for quotas.
-
-### Re-check each create against META after it lands
-Rejected: a background check per create needs joining, cancellation handling and a `vu = 0` fallback, and still leaves a window in which other processes debit the old parent.
+- A move writes to every bucket of the entity. Until the fan-out reaches a bucket, a request on it
+  may still charge the old parent.
+- Every bucket creation is a transaction that holds the owner check. It costs more than a plain
+  write, and it needs the permission `dynamodb:ConditionCheckItem`, which a custom IAM policy must
+  grant.
+- The index that lists the buckets lags. A bucket that was created just before the move can be
+  missed, and it keeps the old parent until its next slow pass or until the move is repeated.
+- Deleting an entity and creating it again has the same gap. A bucket that the delete missed, or
+  that a late slow pass or an earlier move wrote, can keep the earlier parent until its next slow
+  pass.
+- A client older than v0.17.0 is refused only when it opens the stack. One that is already running
+  can still write the old parent back. So restart every client after the upgrade and before the
+  first move.
+- For up to `rejection_cache_ttl`, another process can refuse a request because of the old parent's
+  balance ([ADR-147](147-client-side-rejection-cache.md)).
+- `set_parent` is required of every storage backend. It is not an optional capability
+  ([ADR-109](109-backend-capability-matrix.md)).

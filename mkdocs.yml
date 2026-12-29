@@ -211,4 +211,10 @@ nav:
           - ADR-141 Storing a reset_after limit is gated on reader versions: adr/141-reset-after-version-gate.md
           - ADR-142 A reset_after limit's config is hidden from pre-v0.15 readers: adr/142-hide-reset-after-config.md
           - ADR-145 A sharded quota conserves its allowance: adr/145-sharded-quota-conserves-allowance.md
+          - ADR-146 A policy in config decides cascade per entity and resource: adr/146-per-resource-cascade-policy.md
           - ADR-147 Reject from the last bucket state seen, never admit from it: adr/147-client-side-rejection-cache.md
+          - ADR-148 One acquire may debit several resources, all or none: adr/148-multi-resource-acquire.md
+          - ADR-149 Reset and top-up change every shard in place, in one transaction: adr/149-reset-and-top-up.md
+          - ADR-150 A move writes the new parent to every bucket of the entity: adr/150-move-entity-to-new-parent.md
+          - ADR-151 Expiring stamps on the bucket decide soft limits and bypass: adr/151-non-enforcing-limits.md
+          - ADR-152 Acquire policies grant the item actions they write with: adr/152-acquire-policies-grant-item-actions.md

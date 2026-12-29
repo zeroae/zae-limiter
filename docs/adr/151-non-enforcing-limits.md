@@ -1,100 +1,87 @@
-# ADR-151: Soft limits and bypass, decided on the bucket item
+# ADR-151: Expiring stamps on the bucket decide soft limits and bypass
 
-**Status:** Accepted (amended by [ADR-154](154-fill-instant-fast-path.md): on the fast path a soft limit is debited after admission; by [ADR-156](156-dripping-shard-raises.md): a raise copies `bypass` and soft deadlines onto new shards)
-**Date:** 2026-10-09
-**Issue:** [#467](https://github.com/zeroae/zae-limiter/issues/467), [#311](https://github.com/zeroae/zae-limiter/issues/311)
-**Amends:** [ADR-115](115-add-based-writes-lazy-refill.md) (a soft limit may go negative on admission, not only on adjust), [ADR-125](125-resource-disable.md) (`disabled` gains a fourth value, `bypass`), [ADR-139](139-duration-reset-windows.md) (a window opens on the first *enforced* admitted request; a bypassed one does not anchor it), [ADR-147](147-client-side-rejection-cache.md) (local rejection never rejects on a soft or bypassed limit)
-**Related:** [ADR-100](100-centralized-config.md), [ADR-114](114-composite-bucket-items.md), [ADR-141](141-reset-after-version-gate.md), [ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-146](146-per-resource-cascade-policy.md), [#674](https://github.com/zeroae/zae-limiter/issues/674)
-**Design:** `docs/plans/2026-10-09-non-enforcing-limits-design.md`
+Status: Accepted
 
-## Context
+Operators need two ways to run a limit without enforcing it. A soft limit (#467) is charged like any
+other limit and may go into debt, but it does not reject. It serves a `tpm` that is only billed
+beside an `rpm` that is enforced, or a new limit that is tried out first. Bypass (#311) is a waiver
+for one entity or one resource. Its limits admit every request and count it, but they are not
+charged.
 
-Operators need two ways to run a limit without enforcing it. A **soft** limit (#467) is metered
-exactly like a hard one — tokens are debited, the bucket may go into debt — but it never causes
-`RateLimitExceeded`; billing-style `tpm` beside a hard `rpm`, and shadow rollout of a new limit,
-both need it. **Bypass** (#311) is an administrative waiver for one entity or resource: every
-request is admitted, no token is debited, and consumption is still counted. ADR-125 shipped the
-deny half of #311 (`disabled`); bypass is what remains.
+The fast path reads no config, so both are stamped on the bucket, as `disabled` is
+([ADR-125](125-resource-disable.md)). A stamp that is left behind after enforcement is restored
+would admit without limit, so every stamp expires.
 
-The two differ in kind. Soft-ness belongs to one limit and must change with the limit's own
-definition, which resolves override-not-merge through the four config levels. Bypass is an
-access decision about an (entity, resource), exactly like `disabled` and the cascade policy,
-which already resolve by one walk and are stamped on bucket items so the fast path decides with
-no config read (ADR-125, ADR-146).
+1. **Soft-ness belongs to the limit.** It is stored with the limit's other values and resolved with
+   them, and each bucket carries a stamp per soft limit. An acquire that sees the stamp does not
+   reject because of a soft limit. The rejection cache
+   ([ADR-147](147-client-side-rejection-cache.md)) and the reported wait leave the limit out too.
+   The request is still debited. On the fast path, a dripping soft limit is debited by a second
+   write after the admission ([ADR-154](154-fill-instant-fast-path.md)).
+2. **Bypass is a fourth value of the config field `disabled`,** beside `true`, `false` and no value.
+   It resolves by the same walk, in which the first level with a value wins and system config cannot
+   set one. On the bucket it is a separate stamp, `bypass`, which clients older than v0.17.0 ignore.
+   A bypassed write debits none of the entity's limits, and it adds the request to the usage
+   counters of the limits that the bucket holds. On the fast path it still debits and obeys the
+   reserved write limit `wcu`. A limit that is added to the config under a bypass is not counted
+   until the bypass is lifted (#988).
+3. **A process learns bypass from the items that its writes return.** It must know before it builds
+   a write, because a bypassed write has another shape. On the fast path, a bypassed write needs a
+   live stamp. So it fails after the bypass is lifted, and the request is sent again as an enforced
+   write. An enforced write that meets the stamp there fails without a debit, and is sent again as a
+   bypassed one. On an item from before v0.18.0 it can land instead, and its debit is then refunded.
+4. **A change is written to the existing buckets at once.** Bypass uses the fan-out of ADR-125.
+   Soft-ness goes with an entity's limit change, and by a fan-out of its own when resource or system
+   config changes it. When the slow path creates a bucket, or adds a limit to one, it takes the
+   stamps from config that it read from the table in that pass, never from the config cache. A slow
+   pass that has read config this way also corrects a stamp that disagrees with it, even when it
+   rejects the request.
+5. **Each entity resolves both for itself.** A soft limit or a bypass of a child does not extend to
+   its cascade parent.
+6. **A bypassed request touches no period.** It does not open, join or roll a session window, and it
+   does not reset a quota. A bucket created under bypass gets its share as any other does
+   ([ADR-145](145-sharded-quota-conserves-allowance.md)). The reset of a soft quota restores the
+   allowance and forgives the debt.
+7. **Storing either one is behind a version gate.** The Lambdas must be at v0.17.0 or later, and the
+   minimum client version is raised to it ([ADR-141](141-reset-after-version-gate.md)), because an
+   older limits provisioner can erase the setting on its next apply.
+8. **Every stamp has a deadline, at most T after the config read that justified it.** T is the
+   writer's `stamp_ttl`, 60 seconds by default. The fast path honours a stamp only before its
+   deadline. After it, the request takes the slow path, which renews or removes the stamp from
+   config that it reads from the table. Only a write built from config that did not come from the
+   config cache sets or extends a deadline. The aggregator, and the raise of a shard count
+   ([ADR-156](156-dripping-shard-raises.md)), copy a stamp with the deadline that it has.
 
-The fast path cannot read config, and a bypass write has a different update shape (no `tk`
-debit), so the client must know it is bypassing before it builds the write. Soft-ness, by
-contrast, can be decided by the server: the write may admit a limit when the item says it is
-soft. Either flag left stale on a bucket is dangerous in one direction only — a stale soft or
-bypass stamp after enforcement is restored admits without limit.
+The [design note](../plans/2026-10-09-non-enforcing-limits-design.md) has the sections that code and
+tests cite. Its own decisions D1 to D12 are not the eight above.
 
-## Decision
+## Considered Options
 
-1. Soft-ness must be a property of a limit: stored beside the limit's other config fields,
-   resolved with the limit, and denormalised per limit onto every bucket item that carries it.
-   The speculative write must admit a limit whose item marks it soft without testing its
-   balance, while still debiting it; no admission path, local rejection (ADR-147) or reported
-   retry hint may treat a soft limit as a reason to reject.
-2. Bypass must be a fourth value of the ADR-125 `disabled` config attribute, resolved by the
-   same single walk (first explicit value wins; no system level), and stamped on bucket items
-   as a separate attribute that pre-0.17 clients ignore. A bypassed write must debit no
-   limit's balance, must still add every declared limit's consumption to its counter, and must
-   still debit and enforce the reserved `wcu` limit.
-3. The client must learn bypass from the stamp on the items its own writes return, and every
-   bypass-shaped write must be conditioned on a live stamp, so a cleared bypass is
-   detected by the server and never admits without enforcement. A request whose write debited
-   a bucket that turns out to be bypassed must be refunded.
-4. Every change of either flag must reach existing buckets eagerly: bypass by the ADR-125
-   fan-out, soft-ness by the entity-level parameter sync and, for resource- and system-level
-   changes, by a change-only fan-out. A bucket created or seeded by the slow path must take
-   its stamps from config read uncached in that pass, never from the config cache, and a slow
-   pass must set or remove a stamp that config disagrees with.
-5. Each entity resolves both flags independently; a child's soft limit or bypass never
-   extends to its cascade parent.
-6. A bypassed pass must not open, join or roll a session window, and must not reset a quota;
-   a soft quota's reset restores its allowance and forgives its debt. ADR-145's grant rules
-   are unchanged: a bucket created under bypass is funded exactly as an enforced one.
-7. Storing a soft limit or a bypass value must pass the ADR-141 version gate at 0.17.0 and
-   ratchet `client_min_version` to 0.17.0, as ADR-146 does.
-8. Every bypass and soft stamp must carry a deadline no later than T after the config read
-   that justified it, and the fast path must honour a stamp only before its deadline; past it
-   the request takes the slow path, which renews or removes it from config read uncached. Only
-   a write built from a fresh config read may set or extend a deadline; the aggregator may copy
-   a stamp, never extend it. T is a writer-side setting, 60 seconds by default.
-
-The write shapes, fan-out paths, reporting fields, overdraw signal, surfaces and costs are in
-the design document.
+- **Let each call name the limits that do not reject (#455).** The debt that such a call leaves
+  would still reject the next caller.
+- **Resolve soft-ness by a walk of its own, as `disabled` does.** An entity's own hard `tpm` would
+  then take the soft flag of the resource's `tpm`.
+- **Give bypass its own config field beside `disabled`.** One level could then set both, and nothing
+  would say which one wins.
+- **Stamp the bucket's `disabled` for bypass too.** Every client older than v0.17.0 would refuse the
+  entity.
+- **Debit under bypass too, and reset the balance when it is lifted.** The reset would give a quota
+  its whole allowance again in the middle of a period.
+- **Let `vu` expire the stamp.** `vu` is the instant after which the fast path must not use the
+  item. Other writers move or remove it for reasons of their own, without reading config.
 
 ## Consequences
 
-**Positive:**
-- Soft limits cost nothing extra on the fast path: one more condition term per declared limit,
-  0 RCU, 1 WCU, and no client knowledge of which limits are soft.
-- Bypass on a warm process costs 0 RCU + 1 WCU and leaves `tk` untouched, so restoring
-  enforcement needs no reset and leaves no debt.
-- Usage snapshots stay correct under both, because they are built from `tc` (#179).
-- Bypass and `disabled` cannot disagree: one attribute, one walk, one precedence.
-
-**Negative:**
-- The first bypassed request per process per (entity, resource) costs one refund write, and the
-  first request after bypass is cleared costs one failed write.
-- A soft-ness change at resource or system level is O(buckets) writes, and a system-level one
-  discovers every bucket in the namespace.
-- A bypassed or soft bucket pays one slow pass per shard per T to renew its stamp, and a stamp
-  a fan-out missed keeps its old meaning for up to T plus clock skew between processes.
-- A bucket created without a stamp (an old client, a clone of an older image) enforces until the next fan-out or slow pass: under-admission, never over-admission.
-- The new `RepositoryProtocol` members and keywords are required, not capability-gated (ADR-109): a custom backend must implement them.
-- A soft limit's debt is per shard: one shard can be overdrawn while siblings hold tokens.
-- Clients older than v0.15 ignore `client_min_version` and enforce soft and bypassed limits.
-
-## Alternatives Considered
-
-- **Per-call non-gating (`consume={"tpm": None}`)**: rejected in #455; the debt gates the next caller.
-- **Soft as an independent tri-state walk**: it would detach soft-ness from the limit it modifies, so an entity override of `tpm` would silently inherit a resource's soft flag.
-- **Bypass as a sibling attribute to `disabled`**: two values per level with no defined precedence, which #311 rules out.
-- **Reuse the bucket `disabled` stamp for bypass**: every pre-0.17 client would read a bypassed bucket as disabled and return 403.
-- **Debit `tk` under bypass and reset on clear**: a reset is a `SET` that breaks ADR-145 conservation for quotas.
-- **Decide bypass by server condition only**: the update expression cannot omit the `tk` debit conditionally.
-- **Propagate resource-level soft changes by bucket TTL**: a soft-to-hard change would admit without limit for up to seven reset periods.
-- **AuditEvent per overdraw**: one extra write per overdrawn request, on the hot path.
-- **Bound the stamp with `vu`**: writers that clear or re-stamp `vu` for other reasons (the slow path's `clear_vu`, the aggregator's boundary re-stamp) would drop or extend it without reading config.
+- While it is in use, a soft or bypassed bucket pays about one slow pass per shard every T, to renew
+  its stamp.
+- A stamp that a fan-out missed keeps its old meaning until its deadline, plus the clock difference
+  between processes. In that time it can admit without limit.
+- A bucket with no stamp enforces, until a fan-out or a slow pass that reads config from the table
+  sets one.
+- A soft limit's debt is per shard. One shard can be overdrawn while others hold tokens.
+- The second write of a soft limit is given up after a few failed attempts. That request is then
+  neither debited nor counted on that limit.
+- A client older than v0.17.0 ignores both stamps and enforces. The minimum version stops it only
+  when it opens the stack, and a client older than v0.15.0 does not check it.
+- Every storage backend must implement both. They are not an optional capability
+  ([ADR-109](109-backend-capability-matrix.md)).
