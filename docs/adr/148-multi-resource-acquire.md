@@ -43,7 +43,12 @@ code and tests cite.
   never admitted.
 - Refunds are best effort, as for a cascade. A debit whose write got no reply is not refunded, and
   neither is one whose refund fails. It stays until the limit refills or resets.
+- When the fast path rejects a request, the resources that it could not settle are still checked for
+  one that is disabled, which takes extra reads. If such a check fails, the 429 stands.
 - A rejection that the cache of [ADR-147](147-client-side-rejection-cache.md) did not foresee costs
   a write per resource, and a refund for each one that landed.
 - That cache answers from the first resource that it knows is short. So for up to
   `rejection_cache_ttl`, a disabled resource named later can be hidden by a 429.
+- When the sync library uses threads, the resources of one acquire and the writes at a lease's exit
+  run on a thread pool of their own. The repository's pool has two workers. Two resources that ran
+  there could hold both while each waits for its own cascade writes, and none would finish.
