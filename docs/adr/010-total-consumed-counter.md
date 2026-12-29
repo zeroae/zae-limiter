@@ -1,53 +1,27 @@
-# ADR-010: Total Consumed Counter for Accurate Delta Tracking
+# ADR-010: Usage comes from a counter, not from the balance
 
-**Status:** Accepted
-**Date:** 2026-01-16
-**PR:** [#169](https://github.com/zeroae/zae-limiter/pull/169)
-**Issue:** [#179](https://github.com/zeroae/zae-limiter/issues/179)
-**Milestone:** v0.4.0
+Status: Accepted
 
-## Context
+The aggregator turns changes of a bucket into usage snapshots. It once took the old balance minus
+the new one as the consumption. That is wrong when the bucket refills between the two. A limit of 10
+million tokens a minute refills about 16,667 tokens in 100 ms, so a request for 1,000 tokens showed
+up as minus 15,667 (#179).
 
-The Lambda aggregator processes DynamoDB Streams to create usage snapshots. Initial implementation derived consumption from token bucket state changes:
+So a bucket item has a counter of consumed tokens for each limit. A debit adds to it, and a release
+or a refund subtracts from it. Refill does not change it. The aggregator takes the difference
+between the counter in the new and in the old version of the item.
 
-```
-consumption = old_tokens - new_tokens
-```
+The counter is a top-level attribute and not in a map, so that one update can set the bucket's other
+fields and add to the counter. In a map, the two document paths would overlap
+([ADR-006](006-flat-schema-snapshots.md)).
 
-This fails when token refill rate exceeds consumption rate. Example with 10M TPM limit:
-- Refill during 100ms operation: ~16,667 tokens
-- Actual consumption: 1,000 tokens
-- Calculated delta: -15,667 (wrong!)
+## Considered Options
 
-The fundamental problem: token bucket state conflates consumption with refill.
-
-## Decision
-
-Add `total_consumed_milli` counter that tracks net consumption independently of refill.
-
-**Implementation:**
-- Counter stored as **flat top-level attribute** (not nested in `data.M`)
-- Consume: `counter += amount * 1000`
-- Release/adjust(negative): `counter -= amount * 1000`
-- Delta calculation: `new_counter - old_counter`
-
-**Why flat attribute:** Enables atomic ADD operations in UpdateExpression without "overlapping document paths" error (same reason as ADR-006).
+- **A separate record of consumption.** It would double the writes of a request.
+- **Correct the balance for the refill between the two versions.** That needs the exact time of each
+  refill and is easy to get wrong.
 
 ## Consequences
 
-**Positive:**
-- Accurate consumption tracking regardless of refill rate
-- Works at any scale (tested with 10M+ TPM)
-- Simple delta calculation in aggregator
-- Net tracking handles both consume and release operations
-
-**Negative:**
-- Hybrid schema: most bucket fields nested, counter flat
-- Additional attribute in every bucket record
-- Existing buckets need migration (counter initialized to 0)
-
-## Alternatives Considered
-
-- **Track consumption in separate record**: Rejected; doubles write operations, transaction complexity
-- **Calculate from refill formula**: Rejected; requires knowing exact timing, error-prone
-- **Store last_consumed timestamp**: Rejected; doesn't handle variable consumption rates
+- The request that creates a bucket is missing from the snapshots, because the aggregator reads
+  usage from updates of an item and not from its creation (#967).

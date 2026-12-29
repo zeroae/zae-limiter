@@ -1,44 +1,23 @@
-# ADR-002: Integer Arithmetic with Millitokens
+# ADR-002: Token amounts in a bucket are integers, in millitokens
 
-**Status:** Accepted (amended by [ADR-154](154-fill-instant-fast-path.md): a dripping limit's state is a scaled fill instant, still an exact integer)
-**Date:** 2026-01-09
-**Commit:** [3902c8c](https://github.com/zeroae/zae-limiter/commit/3902c8c)
-**Milestone:** v0.1.0
+Status: Accepted
 
-## Context
+A bucket often refills by a fraction of a token. Floating-point numbers cannot hold most fractions
+exactly, so each update could add a small error and the balance would drift. So a bucket item stores
+its token amounts as integers, in millitokens. A millitoken is a thousandth of a token. The item
+stores the refill rate as two integers, an amount and a period, and not as one fraction.
 
-Token bucket algorithms require tracking fractional tokens during refill calculations. In distributed systems, floating-point arithmetic can cause precision issues:
+A limit that refills continuously stores no balance in a new bucket. It stores the instant at which
+the bucket is full again, scaled so that it is still an exact integer
+([ADR-154](154-fill-instant-fast-path.md)). A quota stores its balance in millitokens.
 
-- IEEE 754 floating-point has representation errors (0.1 + 0.2 ≠ 0.3)
-- Different clients/languages may have slightly different FP implementations
-- Accumulated rounding errors cause bucket drift over time
-- DynamoDB stores numbers as strings, adding serialization concerns
+`acquire()` takes whole tokens, and limit config is stored in whole tokens.
 
-## Decision
+## Considered Options
 
-Store all token values as **millitokens** (×1000) using integer arithmetic.
-
-**Implementation:**
-- Internal storage: `tokens_milli` (integer)
-- User-facing API: `tokens` (float, converted at boundary)
-- Refill stored as fraction: `refill_amount` / `refill_period_seconds`
-- All bucket math uses integer operations
+- **A finer unit, such as a millionth of a token.** A thousandth is fine enough for rate limits.
 
 ## Consequences
 
-**Positive:**
-- Exact arithmetic: no precision loss across any number of operations
-- Deterministic: same calculation yields identical results everywhere
-- Simple debugging: values are exact integers
-- DynamoDB-friendly: integers serialize cleanly
-
-**Negative:**
-- API boundary conversion required (minor complexity)
-- Sub-millitoken precision not supported (acceptable for rate limiting)
-- Developers must remember internal representation when debugging
-
-## Alternatives Considered
-
-- **Decimal type**: Rejected; Python's Decimal doesn't map cleanly to DynamoDB Number type
-- **Floating-point with rounding**: Rejected; accumulated errors in long-running buckets
-- **Fixed-point with higher precision (microtokens)**: Rejected; millitokens sufficient for rate limiting use cases
+- An amount that does not divide evenly is rounded to a whole millitoken. Examples are a shard's
+  share of a quota and a capacity scaled by a schedule.

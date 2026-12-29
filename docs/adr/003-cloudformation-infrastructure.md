@@ -1,46 +1,22 @@
-# ADR-003: CloudFormation Infrastructure Deployment
+# ADR-003: One CloudFormation template deploys the infrastructure
 
-**Status:** Accepted
-**Date:** 2026-01-10
-**PR:** [#8](https://github.com/zeroae/zae-limiter/pull/8)
-**Milestone:** v0.1.0
+Status: Accepted
 
-## Context
+The limiter needs a table, Lambda functions, IAM policies and alarms. The package ships one
+CloudFormation template for them. `zae-limiter deploy` creates the stack from it, and so does
+`Repository.open()` when the table does not exist. CloudFormation is part of AWS, so users install
+no other tool. When the creation of a stack fails, CloudFormation removes what it had created. A
+team that deploys in its own way can print the template with `zae-limiter cfn-template`.
 
-zae-limiter requires DynamoDB tables, Lambda functions, DynamoDB Streams, IAM roles, and CloudWatch resources. Users need a way to deploy and manage this infrastructure.
+## Considered Options
 
-Options considered:
-- Programmatic table creation via boto3
-- CloudFormation templates
-- CDK constructs
-- Terraform modules
-
-## Decision
-
-Use CloudFormation as the primary infrastructure deployment mechanism, with a CLI for user convenience.
-
-**Implementation:**
-- Embedded CloudFormation template (`cfn_template.yaml`)
-- CLI commands: `deploy`, `delete`, `status`, `cfn-template`
-- Stack naming convention: `ZAEL-{identifier}` prefix
-- Auto-detection of LocalStack for local development
+- **AWS calls from Python.** A failure part way leaves resources behind, and someone has to find and
+  delete each one.
+- **CDK.** It needs Node.js.
+- **Terraform.** Users would have to install it.
 
 ## Consequences
 
-**Positive:**
-- Declarative infrastructure with drift detection
-- Easy cleanup: delete entire stack removes all resources
-- Native AWS integration (no external tools required)
-- Template export for users who want customization
-- Consistent naming across all AWS resources
-
-**Negative:**
-- CloudFormation deployment is slower than direct API calls
-- Template complexity grows with features (alarms, DLQ, etc.)
-- LocalStack CloudFormation support occasionally lags AWS
-
-## Alternatives Considered
-
-- **Programmatic creation only**: Rejected; no drift detection, harder cleanup, inconsistent state on partial failures
-- **CDK-first**: Rejected; adds Node.js dependency, higher barrier for simple deployments
-- **Terraform**: Rejected; external tool dependency, different ecosystem than target users
+- Deleting the stack fails while the bucket with archived audit events holds any object.
+- A deployment takes longer than direct AWS calls would. LocalStack's CloudFormation can lag behind
+  that of AWS.

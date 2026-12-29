@@ -1,50 +1,20 @@
-# ADR-005: Categorized Exception Hierarchy
+# ADR-005: Exceptions are grouped by the kind of failure
 
-**Status:** Accepted
-**Date:** 2026-01-11
-**PR:** [#53](https://github.com/zeroae/zae-limiter/pull/53)
-**Issue:** [#29](https://github.com/zeroae/zae-limiter/issues/29)
-**Milestone:** v0.2.0
+Status: Accepted
 
-## Context
+A caller could not handle one kind of failure with one `except`. Infrastructure errors had no common
+class, and `EntityNotFoundError` was a `RateLimitError`. So the public exceptions now derive from
+`ZAELimiterError`, and most of them from a group below it: rate limits, infrastructure, entities,
+versions or invalid input. A caller can catch a group or a single exception.
 
-The initial exception design had flat inheritance from `Exception`, making it difficult to catch categories of errors. `EntityNotFoundError` inherited from `RateLimitError` despite not being a rate limit issue. Users couldn't distinguish infrastructure failures from entity errors.
+Two exceptions are not where a reader may expect them:
 
-## Decision
-
-Implement categorized exception hierarchy with semantic grouping.
-
-**Hierarchy:**
-```
-ZAELimiterError (base)
-├── RateLimitError (rate limiting)
-│   ├── RateLimitExceeded
-│   └── RateLimiterUnavailable
-├── InfrastructureError (AWS/CloudFormation)
-│   ├── StackCreationError
-│   └── InfrastructureNotFoundError
-├── EntityError (CRUD operations)
-│   ├── EntityNotFoundError
-│   └── EntityExistsError
-└── VersionError (compatibility)
-    ├── VersionMismatchError
-    └── IncompatibleSchemaError
-```
+- `RateLimiterUnavailable` is an `InfrastructureError`. So `except RateLimitError` does not catch an
+  outage.
+- `ResourceDisabled` is in no group. Waiting does not help, so it is not a `RateLimitError`
+  ([ADR-125](125-resource-disable.md)).
 
 ## Consequences
 
-**Positive:**
-- Catch broad categories (`except RateLimitError`) or specific exceptions
-- Semantic clarity: exception type indicates problem domain
-- Follows Python conventions (`requests.RequestException`, etc.)
-- Backward compatible: existing catches still work
-
-**Negative:**
-- More exception classes to maintain
-- Migration required for code catching moved exceptions (e.g., `EntityNotFoundError`)
-
-## Alternatives Considered
-
-- **Flat hierarchy**: Rejected; no category-level catching, poor semantics
-- **Error codes instead of types**: Rejected; not Pythonic, loses type checking benefits
-- **Fewer categories**: Rejected; infrastructure vs entity distinction valuable for error handling
+- Some errors are not a `ZAELimiterError`. For example, `Limit` raises `ValueError` for a capacity
+  of zero.

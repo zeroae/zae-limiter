@@ -1,51 +1,21 @@
-# ADR-007: Input Validation for Injection Prevention
+# ADR-007: IDs and names that contain `#` are refused
 
-**Status:** Accepted
-**Date:** 2026-01-12
-**PR:** [#75](https://github.com/zeroae/zae-limiter/pull/75)
-**Issue:** [#48](https://github.com/zeroae/zae-limiter/issues/48)
-**Milestone:** v0.2.0
+Status: Accepted
 
-## Context
+The table's keys join their parts with `#`. An ID with a `#` in it could therefore form the key of
+another record, and an entity ID often comes from outside, for example as an API key. So entity IDs,
+resource names and limit names each have a pattern of allowed characters, and `#` is in none of
+them. `create_entity()` and `acquire()` raise an error that names the field and the reason. A
+`Limit` checks its own name when it is created.
 
-DynamoDB keys use `#` as a delimiter (e.g., `ENTITY#user-1#BUCKET#gpt-4`). Without validation, malicious input containing `#` could:
+## Considered Options
 
-- Traverse to different record types
-- Access other entities' data
-- Corrupt key structure
-
-This is analogous to SQL injection but for DynamoDB key-based access patterns.
-
-## Decision
-
-Add comprehensive input validation at model construction time, forbidding the `#` delimiter character in all user-provided identifiers.
-
-**Validation rules:**
-
-| Field | Pattern | Max Length |
-|-------|---------|------------|
-| `entity_id`, `parent_id` | `^[a-zA-Z0-9][a-zA-Z0-9_.\-:@]*$` | 256 |
-| `limit_name`, `resource` | `^[a-zA-Z][a-zA-Z0-9_.\-]*$` | 64 |
-
-**New exceptions:**
-- `ValidationError` (base)
-- `InvalidIdentifierError` (entity_id, parent_id)
-- `InvalidNameError` (limit_name, resource)
+- **Escape the `#`.** Each reader and writer of a key would have to escape it in the same way, and
+  the stored keys would be harder to read.
 
 ## Consequences
 
-**Positive:**
-- Injection attacks impossible by construction
-- Early failure with clear error messages
-- Supports common ID formats: UUIDs, API keys, emails
-- Validation happens once at model creation, not on every operation
-
-**Negative:**
-- Some previously-valid IDs may be rejected (containing `#`)
-- Migration required for existing data with invalid characters
-
-## Alternatives Considered
-
-- **Escape/encode special characters**: Rejected; complex, error-prone, obscures data in DynamoDB console
-- **Validate only at repository layer**: Rejected; too late, models could be passed around with invalid data
-- **Allowlist specific formats (UUID only)**: Rejected; too restrictive for diverse use cases
+- The patterns also leave out characters that would do no harm. An entity ID with a `/` or a `+` is
+  refused, so the caller has to encode it first.
+- Some admin calls do not check the entity ID they are given. Examples are `set_limits()`,
+  `delete_entity()` and the calls that disable or bypass an entity.
