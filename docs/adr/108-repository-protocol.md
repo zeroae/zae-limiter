@@ -4,9 +4,9 @@ Status: Accepted
 
 `RateLimiter` once built its own DynamoDB repository. A test could not replace it, and a second
 storage backend would have needed changes inside the limiter. So storage and infrastructure are now
-the job of a separate object, the repository, which is passed to `RateLimiter`.
-`RepositoryProtocol` lists the methods a repository has. It is a Python `typing.Protocol`, so a
-class satisfies it by having those methods, with no base class to inherit from.
+the job of a separate object, the repository, which is passed to `RateLimiter`. `RepositoryProtocol`
+lists the methods a repository has. It is a Python `typing.Protocol`, so a class satisfies it by
+having those methods, with no base class to inherit from.
 
 Audit events and usage snapshots were first left out of the protocol as optional. They are in it
 now. [ADR-109](109-backend-capability-matrix.md) says what a backend may still leave out.

@@ -1,38 +1,28 @@
-# ADR-116: IAM Role Naming Convention
+# ADR-116: An IAM role is named after its stack and a short component
 
-**Status:** Accepted
-**Date:** 2026-01-30
-**Issue:** [#252](https://github.com/zeroae/zae-limiter/issues/252)
+Status: Accepted
 
-## Context
+AWS allows 64 characters for the name of an IAM role. Each of the stack's roles used to have
+`-aggregator-role` in its name, whatever the role was for, and some had another suffix after it. The
+stack's name and `role_name_format` were checked one by one and not together. So a valid stack name
+could still give a role name that was too long.
 
-IAM role names can exceed AWS's 64-character limit when using `role_name_format` with long stack names. The current implementation has two bugs:
+Now a role is named `<stack>-<component>`. The components are `aggr` for the aggregator, `prov` for
+the provisioner, and `app`, `admin` and `read` for the roles that people and applications use. When
+`role_name_format` is set, this name is put into it, and the result is checked before anything is
+deployed.
 
-1. All roles embed `-aggregator-role` in their names instead of component-specific suffixes (e.g., AppRole becomes `{format}-aggregator-role-app` instead of something shorter)
-2. Validation checks stack name and format template separately, not the combined result
+A component has at most eight characters. The name of a stack has at most 55, so with a hyphen
+between them the two always fit in 64. A component that a later release adds will fit too, for every
+stack that exists by then.
 
-With enterprise environments using permission boundaries (e.g., `role_name_format="PowerUserPB-{}"`), users hit the 64-char limit unexpectedly when derived roles append additional suffixes like `-readonly`.
+## Considered Options
 
-## Decision
-
-IAM role names must follow the pattern: `{format}.replace("{}", f"{stack_name}-{component}")` where component is one of: `aggr` (4 chars), `app` (3 chars), `admin` (5 chars), `read` (4 chars), and — added with the declarative-limits provisioner — `prov` (4 chars). All component names must be ≤ 8 characters to ensure users who choose valid stack names today won't break on library upgrades.
+- **Number the roles, as in `role-1`.** An operator could not tell from the name what a role is for.
 
 ## Consequences
 
-**Positive:**
-- Shorter role names leave room for longer stack names and format templates
-- Each role has a distinct, meaningful name (not all embedding "aggregator")
-- Validation catches length violations early with actionable error messages
-- 8-char invariant provides upgrade safety margin for future components
-
-**Negative:**
-- Breaking change: existing role names change (e.g., `{stack}-aggregator-role` → `{stack}-aggr`)
-- CloudFormation will replace IAM roles during stack updates, causing brief Lambda failures
-
-## Alternatives Considered
-
-### Keep `-aggregator-role` suffix for Lambda only
-Rejected because: The current bug embeds this verbose suffix in all roles via incorrect logic, wasting character budget.
-
-### Use numeric suffixes (role-1, role-2)
-Rejected because: Not self-documenting; operators can't identify role purpose from name.
+- With a `role_name_format` the eight characters are no guarantee. The check knows the components of
+  today, and a longer one that is added later can make a name too long.
+- The name of a component cannot change for stacks that exist. A new name means a new role, and
+  `zae-limiter upgrade` refuses a template that replaces a resource.

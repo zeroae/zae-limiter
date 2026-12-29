@@ -3,10 +3,10 @@
 Status: Accepted
 
 Storage backends differ. A SQLite backend would have no stack to deploy, and one that keeps
-everything in memory would have no stream of changes. If every feature were required, a
-backend would have to build some that make no sense for it. So `BackendCapabilities` has a flag for
-each of five features that a backend may lack: audit logging, usage snapshots, infrastructure
-management, change streams and batch operations.
+everything in memory would have no stream of changes. If every feature were required, a backend
+would have to build some that make no sense for it. So `BackendCapabilities` has a flag for each of
+five features that a backend may lack: audit logging, usage snapshots, infrastructure management,
+change streams and batch operations.
 
 Everything else in `RepositoryProtocol` ([ADR-108](108-repository-protocol.md)) is required, not
 gated by a flag, unless its description there says it is optional. Parents and cascade are required,

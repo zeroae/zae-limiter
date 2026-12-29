@@ -28,7 +28,8 @@ runs on. The modules are copied from the installed library, so a development bui
 ## Consequences
 
 - When one of the two functions starts to import another module of `zae_limiter`, that module has to
-  be added to the list its builder copies. A test reads the built zip and fails when an import is missing.
+  be added to the list its builder copies. A test reads the built zip and fails when an import is
+  missing.
 - `aws-lambda-builders` and `pip` are dependencies of every install, also of one that never deploys.
 - The packages are chosen for the Python version of the machine that deploys, and the function can
   run another version (#792).

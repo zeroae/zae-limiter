@@ -5,8 +5,8 @@ Status: Accepted
 Those who use the table need different permissions. An application calls `acquire()`, an operator
 changes config, and monitoring only reads. When each user had to write the policies, some of them
 allowed too much and others missed an action that was needed. So the stack can create three roles:
-app, admin and read-only. Each has the managed policy that fits it, which the stack creates
-anyway ([ADR-117](117-managed-policies-by-default.md)): acquire-only, full access or read-only
+app, admin and read-only. Each has the managed policy that fits it, which the stack creates anyway
+([ADR-117](117-managed-policies-by-default.md)): acquire-only, full access or read-only
 ([ADR-124](124-policy-rename-clarity.md)).
 
 The roles are created only on request, with `create_iam_roles=True` or `--create-iam-roles`. They
