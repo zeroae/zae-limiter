@@ -1,100 +1,79 @@
-# ADR-157: Collapse an over-sharded bucket under a bucket generation
+# ADR-157: A collapse takes a bucket back to one shard, under a generation that clients follow
 
-**Status:** Accepted
-**Date:** 2026-12-14
-**Issue:** Refs [#747](https://github.com/zeroae/zae-limiter/issues/747), [#858](https://github.com/zeroae/zae-limiter/issues/858), [#859](https://github.com/zeroae/zae-limiter/issues/859), [#874](https://github.com/zeroae/zae-limiter/issues/874)
-**Amends:** [ADR-156](156-dripping-shard-raises.md) (a raise requires shard 0 to still store the count it raises from, pinned on the generation)
-**Related:** [ADR-133](133-client-shard-creation.md), [ADR-145](145-sharded-quota-conserves-allowance.md), [ADR-149](149-reset-and-top-up.md), [ADR-153](153-admission-contract-for-dripping-limits.md), [ADR-155](155-fill-instant-writers.md)
-**Design:** [Collapse plan](../plans/2026-12-14-collapse-over-sharded-buckets-plan.md), whose section 9 holds the mechanism and the full list of residuals
+Status: Accepted
 
-## Context
+An aggregator from before #745 doubled shard counts on light traffic, up to 2048 shards (#747). Each
+shard holds its share of the capacity, so a bucket with that many shards rejects almost every
+request. Nothing lowered a count. To repair a bucket by hand, every client had to stop, because a
+running client created the deleted shards again at the count it had cached.
 
-A pre-#745 aggregator doubled an entity's `shard_count` on light traffic until it reached 2048.
-Each shard holds `capacity // shard_count`, so almost every request exceeds a shard's share and the
-entity is blocked. No writer lowers the count, and the manual runbook (stop every client, delete
-every bucket item, restart) needs downtime: a client left running recreates the deleted shards at
-the count it cached. A repair must move the balance off the shards it removes and make every
-running process forget the count.
+So each bucket has a generation, which is a time in milliseconds. Shard 0 gets a new one when the
+bucket is created and when it is collapsed, and a shard created beside it carries the same one. An
+item without one is generation 0, the oldest. Two rules make it safe to lower a count:
 
-## Decision
+- **Clients follow shard 0.** Shard 0 holds the count and the generation of the bucket. A client
+  that sees a newer generation on it takes its count, even a lower one. A client that knows shard
+  0's generation admits nothing on a shard of another generation. With shard 0 gone, a request that
+  creates it again can take both from the highest shard left.
+- **The guard.** When the client or the aggregator creates another shard that is missing, the same
+  transaction checks shard 0. Shard 0 must have the generation the writer knows and a count above
+  the number of the new shard. So a writer with the old count cannot bring back a deleted shard.
 
-A bucket carries a generation, an epoch-millisecond stamp that only goes up, written on shard 0 when
-the bucket is created or collapsed and copied onto every shard created beside it. A client replaces
-its cached shard count only on a newer generation, or on shard 0's own answer to a consistent read;
-any other image of an equal generation only raises it. A shard N>0 must be created in a transaction
-that checks shard 0 still holds a count above N at the generation the creator knows.
+`Repository.collapse_shards` lowers a bucket to one shard in three steps:
 
-`Repository.collapse_shards` lowers a bucket to one shard in three steps (#859). It closes the
-bucket: shard 0, then every shard below its count of its generation or an earlier one, takes a
-fence, an ADR-156 raise marker that never lapses, until one strongly consistent read shows them all
-closed. One write then flips shard 0 to count 1 at a newer generation and reopens it: its dripping
-balances re-expressed with what each closed shard of its generation held or owed added in, every
-quota reset as an operator reset (ADR-149), and the generation it replaced recorded. Later
-transactions delete the closed shards. No balance the flip counted moves after it, so a collapse
-stopped at any write, or whose reply is lost (#874), is finished by a re-run from what shard 0
-records, and no write to shard 0 in between can count one twice. Before its first write a collapse
-must check that the flip fits one DynamoDB expression, and refuse the bucket otherwise.
+1. **Close.** Shard 0, and then the other shards, get a fence. It is a raise marker
+   ([ADR-156](156-dripping-shard-raises.md)) that never lapses. A closed shard admits nothing, so
+   what it holds can be read once. A limit change still passes the fence. On shard 0 the refunds and
+   debits of open leases pass it too.
+2. **Flip.** One write gives shard 0 a count of one and a new generation, adds to its dripping
+   limits what the closed shards held or owed, and reopens it. Quotas are reset, as an operator
+   reset does ([ADR-149](149-reset-and-top-up.md)).
+3. **Drain.** The closed shards are deleted.
 
-The fence refuses every request's write on a shard N>0, so the read the flip folds stays what the
-shard holds, and a closed shard answers the contended 429. A refund or a debit whose shard a
-collapse closed or deleted is written to shard 0, and a request drawn to a closed shard is served
-by shard 0 once the flip has landed. A lease's writes that admit nothing pass the fence on shard 0;
-a limit change passes it on every shard. A stray the flip did not count (recreated without the
-guarded create, or of an earlier generation) is deleted with its balance dropped and what it owes
-charged to shard 0 in the same transaction; a lease's debit for a closed one is charged to shard 0
-and its refund dropped. A raise or doubling is refused while shard 0 is closed or still draining.
+What the flip has added does not move again. So a collapse that stops part-way can be run again
+without losing that balance or adding it twice (#859, #874). A lease that was open on a closed shard
+settles on shard 0, apart from the cases in section 9.4 of the
+[collapse plan](../plans/2026-12-14-collapse-over-sharded-buckets-plan.md). The count cannot be
+raised until the closed shards are deleted.
 
-Each write an acquire or its lease makes to an existing bucket item, and each shard count written to
-a sibling (#876), must be pinned on the generation it was planned in (#858). Only shard 0 says a
-bucket's generation and count: a sibling of another generation is not written, teaches nothing and
-joins no quota plan; a plan above shard 0's count is made again and never raises shard 0 (#877); a
-fresh grant first reads every slot consistently (#878). A refund that finds another generation is
-dropped, except on shard 0 after its own bucket's collapse. An item with no `sgen` is generation 0.
+A write planned on one bucket must not land on another bucket that took over its key. So most writes
+of an acquire and its lease also check the generation they were planned in (#858), and so does a
+shard count written to a shard other than shard 0 (#876). A refund that finds another generation is
+dropped. The exception is a dripping limit's refund on shard 0 after a collapse of its own bucket. A
+positive adjustment is a debt that must be kept ([ADR-155](155-fill-instant-writers.md)), so it
+lands on whichever bucket holds the key. A quota plan does not raise shard 0's count (#877), and it
+reads all shards consistently before it grants new allowance (#878).
+
+A collapse needs Lambdas of v0.19.0 or later, and raises the minimum client version
+([ADR-141](141-reset-after-version-gate.md)).
+
+## Considered Options
+
+- **Delete all shards and create shard 0 full.** It grants up to one extra allowance of every limit.
+- **Let a client take any count that differs from its own, or any lower one.** A shard that is not
+  deleted yet, or that is behind on the count, would turn the client back.
+- **Add up the quota balances too.** What each quota shard was granted
+  ([ADR-145](145-sharded-quota-conserves-allowance.md)) is hard to add up exactly, and operators
+  already accept a reset.
+- **Delete each shard, then add its balance to shard 0.** A run that was killed in between (#859),
+  or that lost the reply of a delete (#874), lost the balance.
+- **Flip first, then move each balance as its shard is deleted.** Shard 0 refills at the whole rate
+  and takes refunds and resets in between, so a balance that arrived later could be spent twice. Up
+  to 1499 were admitted against 1000.
+- **Fence and flip in one transaction, without closing shard 0.** Traffic keeps breaking its pins,
+  and a bucket of more than 100 shards does not fit one transaction.
+- **Close shard 0 with a marker that lapses.** A collapse that stopped would reopen shard 0 at the
+  old count, beside closed shards.
 
 ## Consequences
 
-**Positive:**
-- A running client recovers on its own: its first write after the flip shows it the newer
-  generation, and its create of a drained shard is refused.
-- No shard below the count admits beside shard 0's full rate, and a collapse conserves dripping
-  balances and debts to a millitoken a shard, whatever is written to shard 0 before the drain.
-- A collapse stopped after its flip leaves a working bucket and has lost nothing; a lease open on a
-  closed shard settles on shard 0, and never on an item that replaced its bucket.
-
-**Negative:**
-- The bucket admits less and then nothing from the close until the flip: a round trip per 64
-  shards, two per 100 and three more (77 at 2048 shards). A collapse stopped in that window leaves
-  it answering the contended 429, and resets and top-ups refused, until it is run again.
-- A quota is reset, not conserved: up to one extra allowance in the period of the collapse, audited
-  (ADR-149). A drained quota shard's balance, and a quota's refund after it, are dropped.
-- A refund sent to a closed shard 0 is capped at its share, not spread as after a raise; a lease
-  on a pre-v0.18 item does not follow its shard (#896), a limit change landing between the walk's
-  last read and the flip is not seen by it, and closed shards with no shard 0 are deleted.
-- A collapse costs about four write units a shard, a shard N>0 create 2 more WCU, a sibling of an
-  unknown or another generation one consistent read of shard 0, a fresh quota grant one per slot.
-- A process without the guarded create can recreate drained shards, and a stray at or above the
-  count stays open until the drain; discovery is a CLI-only table scan.
-
-## Alternatives Considered
-
-### Delete every shard and recreate shard 0 full
-Rejected because: it grants up to one extra allowance of every limit and restarts every quota.
-
-### A token that replaces the cached count whenever it differs, or accepting any lower count
-Rejected because: a shard not yet deleted, or one lagging its siblings, flips a client back.
-
-### Fold quota balances exactly onto shard 0
-Rejected because: ADR-145's grant bookkeeping is intricate, and operators already accept a reset.
-
-### Delete each shard on its own, then add the deleted balances to shard 0
-Rejected because: a run killed in between, or a lost delete reply (#874), lost the balance (#859).
-
-### Flip first, and move each closed shard's balance onto shard 0 when it is deleted
-Rejected because: shard 0 refills at the whole rate and takes refunds, resets, top-ups and limit
-changes in between, so a balance added later was spendable twice (up to 1499 against 1000).
-
-### Fence and flip in one transaction pinned on every sibling's balance, never closing shard 0
-Rejected because: under traffic it keeps losing, and past 99 siblings it cannot fit.
-
-### Close shard 0 with a marker that lapses
-Rejected because: a stopped collapse would reopen shard 0 at the old count beside closed shards.
+- Between the close and the flip, requests get a 429, first on some shards and then on all. A
+  collapse that stops there leaves the bucket like that, and refuses its resets and top-ups, until
+  it is run again.
+- A quota can admit up to one extra allowance in the period of the collapse.
+- A client from before v0.19.0 that keeps running does not use the guard and can create a deleted
+  shard again. The next collapse deletes such a stray shard, drops its balance and charges what it
+  owes to shard 0.
+- A bucket with so many limits that its flip does not fit one write is refused before the first
+  write.
+- No index lists over-sharded buckets, so `Repository.list_over_sharded_buckets` scans the table.
