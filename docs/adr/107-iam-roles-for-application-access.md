@@ -1,41 +1,19 @@
-# ADR-107: IAM Roles for Application Access
+# ADR-107: The stack can create one IAM role for each kind of access
 
-**Status:** Accepted (IAM defaults partially superseded by [ADR-117](117-managed-policies-by-default.md))
-**Date:** 2026-01-19
-**Issue:** [#132](https://github.com/zeroae/zae-limiter/issues/132)
+Status: Accepted
 
-## Context
+Those who use the table need different permissions. An application calls `acquire()`, an operator
+changes config, and monitoring only reads. When each user had to write the policies, some of them
+allowed too much and others missed an action that was needed. So the stack can create three roles:
+app, admin and read-only. Each has the managed policy that fits it, which the stack creates
+anyway ([ADR-117](117-managed-policies-by-default.md)): acquire-only, full access or read-only
+([ADR-124](124-policy-rename-clarity.md)).
 
-Users deploying zae-limiter must create their own IAM policies to access the DynamoDB table. This requires understanding the exact DynamoDB actions needed for different use cases (applications vs. administrators vs. monitoring), leading to either overly permissive policies or trial-and-error debugging of permission errors.
+The roles are created only on request, with `create_iam_roles=True` or `--create-iam-roles`. They
+give access to the whole table. There is no role for the policies that are limited to one namespace.
 
-The CloudFormation stack currently only creates the Lambda execution role for the aggregator. Different deployment patterns require different access levels: applications need transactional write access for `acquire()`, administrators need full CRUD for configuration management, and monitoring systems need read-only access.
+## Considered Options
 
-## Decision
-
-The CloudFormation stack creates three optional IAM roles (AppRole, AdminRole, ReadOnlyRole) with least-privilege DynamoDB permissions, enabled by default and controlled via `--no-iam-roles` flag or `StackOptions.create_iam_roles=False`.
-
-> **Partially superseded by [ADR-117](117-managed-policies-by-default.md):** managed *policies* are now created by default and IAM *roles* are opt-in (`create_iam_roles=True` / `--create-iam-roles`). The "enabled by default / `--no-iam-roles`" default above no longer reflects current behavior. The three-tier app/admin/read-only access model is retained; [ADR-124](124-policy-rename-clarity.md) later renamed the policies to AcquireOnly/FullAccess/ReadOnly.
-
-## Consequences
-
-**Positive:**
-- Easy onboarding with correct IAM permissions out-of-the-box
-- Least-privilege security enforced by default
-- Clear separation between app/admin/monitoring access patterns
-- Roles respect existing `permission_boundary` and `role_name_format` options
-- No new IAM permission requirements (stack already needs `iam:CreateRole` for Lambda)
-
-**Negative:**
-- Three additional IAM roles per stack increases IAM resource count
-- Users with existing IAM setup may have redundant roles (use `--no-iam-roles`)
-
-## Alternatives Considered
-
-### Inline IAM policies in documentation only
-Rejected because: Users still need to create and maintain policies manually, defeating the goal of easy onboarding.
-
-### Single role with configurable permissions
-Rejected because: A single role can't satisfy least-privilege for different access patterns; applications shouldn't have config deletion rights.
-
-### IAM policies attached to user-provided roles
-Rejected because: Increases deployment complexity by requiring users to pre-create roles and pass ARNs as parameters.
+- **The three roles by default.** We did this, and dropped it because many users have roles of their
+  own and need only the policies ([ADR-117](117-managed-policies-by-default.md)).
+- **One role for every use.** An application would then have the right to delete config.

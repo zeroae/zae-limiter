@@ -1,51 +1,31 @@
-# ADR-108: Repository Protocol Design
+# ADR-108: A storage backend is any class with the methods of `RepositoryProtocol`
 
-**Status:** Accepted
-**Date:** 2026-01-19
-**Issue:** [#150](https://github.com/zeroae/zae-limiter/issues/150)
-**Milestone:** v0.5.0
+Status: Accepted
 
-## Context
+`RateLimiter` once built its own DynamoDB repository. A test could not replace it, and a second
+storage backend would have needed changes inside the limiter. So storage and infrastructure are now
+the job of a separate object, the repository, which is passed to `RateLimiter`.
+`RepositoryProtocol` lists the methods a repository has. It is a Python `typing.Protocol`, so a class
+satisfies it by having those methods, with no base class to inherit from.
 
-`RateLimiter` tightly couples business logic to DynamoDB by constructing its own `Repository` internally. This creates testing friction, backend lock-in, and misplaced infrastructure concerns. Users wanting alternative backends (Redis #149, SQLite #156, In-Memory #157) would need invasive changes, and third-party packages cannot implement backends without depending on zae-limiter.
+Audit events and usage snapshots were first left out of the protocol as optional. They are in it
+now. [ADR-109](109-backend-capability-matrix.md) says what a backend may still leave out.
 
-## Decision
+The sync limiter has a protocol of its own, `SyncRepositoryProtocol`. It is generated from the async
+one ([ADR-121](121-native-sync-unasync.md)).
 
-Use Python's `typing.Protocol` with `@runtime_checkable` decorator to define `RepositoryProtocol`. This enables duck typing, third-party backends without zae-limiter dependency, and easy mock injection for testing.
+## Considered Options
 
-**Key design choices:**
-
-1. **Protocol over ABC**: Any object with matching methods satisfies the protocol—no inheritance required
-2. **Infrastructure ownership**: Repository owns data access and infrastructure (`StackOptions`); RateLimiter owns business logic only
-3. **Method categorization**:
-   - Required: entity CRUD, bucket operations, transactions, limit config, lifecycle
-   - Optional: audit events, usage snapshots (backend-specific, not in protocol)
-   - Capability-gated: batch operations (detected via `capabilities` property)
-4. **Infrastructure API**: `ensure_infrastructure()` replaces `create_stack()`; `stack_options` passed to constructor, not method
-
-See [#150](https://github.com/zeroae/zae-limiter/issues/150) for implementation details and method signatures.
+- **An abstract base class.** Every backend and every test double would have to inherit from it.
+- **One protocol for async and sync.** We did this while the sync limiter wrapped the async one, and
+  dropped it when the sync code became code of its own.
 
 ## Consequences
 
-**Positive:**
-- Clean separation of concerns (data vs business logic)
-- Backend flexibility without breaking changes
-- Third-party extensibility without zae-limiter dependency
-- Testability via mock injection
-- Type safety with `@runtime_checkable`
-
-**Negative:**
-- More verbose construction (two objects instead of one)
-- Deprecation period requires maintaining both constructor signatures
-- Optional methods require type narrowing to access
-
-## Alternatives Considered
-
-### Abstract Base Class (ABC)
-Rejected: Requires inheritance, preventing duck typing; less Pythonic for interfaces.
-
-### Keep StackOptions on RateLimiter
-Rejected: Conflates business logic with infrastructure; violates single responsibility.
-
-### Separate Sync and Async Protocols
-Rejected: Increases surface area; `SyncRateLimiter` can wrap async with `asyncio.run()`.
+- The protocol is not frozen before version 1.0.0 (#260). A release can add a method or a keyword
+  that `RateLimiter` needs, as version 0.17.0 did, and a backend without it then fails.
+- The protocol was written around DynamoDB, and some of its members, such as `table_name` and
+  `transact_write()`, have DynamoDB's names.
+- A backend in another package still imports types from `zae_limiter`, such as `Limit` and
+  `BucketState`.
+- `isinstance()` with the protocol checks that the members exist, and not what arguments they take.
