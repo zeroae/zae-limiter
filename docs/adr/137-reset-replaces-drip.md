@@ -1,86 +1,40 @@
 # ADR-137: A limit drips or resets, never both
 
-**Status:** Accepted (zero-rate clause partially superseded by [ADR-139](139-duration-reset-windows.md))
-**Date:** 2026-09-15
-**Issue:** [#222](https://github.com/zeroae/zae-limiter/issues/222)
+Status: Accepted
 
-> **Partially superseded by [ADR-139](139-duration-reset-windows.md):** a `refill_amount` of zero is
-> accepted when exactly one of `reset_schedule` or `reset_after` is present, not `reset_schedule`
-> alone. A limit still recovers by drip or by reset, never both and never neither; a duration
-> window is the second kind of reset. The same reading applies to ADR-136's "a limit that neither
-> drips nor resets". The rest of this decision is unchanged.
+A limit gets its tokens back in one of two ways. A limit that drips refills all the time, in
+proportion to the time that passes. That expresses a rate, such as 1000 requests a minute. A limit
+that resets gets its whole allowance back at one instant, and nothing before it. That expresses an
+allowance, such as 10,000 tokens a month, and a caller who has spent it waits. Such a limit is
+called a quota. An operator can also reset a bucket or add to it by hand
+([ADR-149](149-reset-and-top-up.md)).
 
-## Context
+A limit does one of the two, never both and never neither. With both, a caller could get about twice
+the intended allowance. The reset gives a full balance, the caller spends it, and the drip then
+gives the same amount again before the next reset. With neither, a spent bucket would stay empty for
+good.
 
-The token bucket refills continuously and in proportion to elapsed time, so any positive
-refill rate returns tokens constantly. `reset_schedule` (design §3.6) instead sets the balance
-to the effective capacity at a calendar instant. Both mechanisms are refill; they were
-specified independently and their interaction was never stated.
+A `refill_amount` of zero says that the limit does not drip. A limit with a zero refill and no reset
+cannot be created, and neither can one with a positive refill and a reset. The reset is either a set
+of calendar instants (`reset_schedule`, [ADR-138](138-fixed-reset-windows-only.md)) or a window that
+starts at the entity's first use (`reset_after`, [ADR-139](139-duration-reset-windows.md)), and a
+limit cannot have both. `Limit.quota()` builds the right shape in one call: the capacity is the
+whole allowance, the refill is zero, its refill period means nothing, and there is no burst. In a
+manifest, `refill_amount` defaults to zero when the limit has a reset and to the capacity when it
+has none, so a quota needs only its allowance and its reset.
 
-With both active on one limit, a caller obtains roughly twice the intended allowance in a
-period: the reset grants a full balance, the caller spends it, and the drip then returns the
-same allowance again over the remainder of the period. The reset is not at fault — it is a
-set, not an add, so repeated or missed edges apply once. The surplus comes from the drip
-running underneath it.
+A schedule can change the allowance of a quota, but it must not give the quota a refill. The
+manifest refuses such a schedule. The Python API does not check it yet, and that quota drips while
+the window is open (#983).
 
-The two express different products. A drip expresses a **rate**: "no more than N per minute,
-smoothed, and you recover gradually." A reset expresses an **allowance**: "N per calendar
-period, and when it is gone you wait." The motivating case is a paid plan with session and
-weekly caps, where exhausting a cap stops the caller until the reset rather than returning a
-trickle. Configuration cannot currently express the second, because `Limit` requires
-`refill_amount` to be positive, and lengthening the refill period only makes the drip slower,
-never absent.
+Whether a limit is a quota is read from its reset. A refill of zero alone does not prove it, because
+one shard's share of a small, scaled-down refill can round down to zero for a limit that drips.
 
-## Decision
+## Considered Options
 
-A `refill_amount` of zero is valid, and means the limit does not drip; it is accepted only
-when `reset_schedule` is non-empty, and rejected otherwise. A limit therefore recovers by drip
-or by reset edge, never by both and never by neither.
-
-## Consequences
-
-**Positive:**
-- Calendar allowances become expressible, which they were not before at any configuration.
-- "No drip" is stated in the configuration rather than inferred from the presence of a reset,
-  so a reader of `refill_amount` is never misled by a value that silently does nothing.
-- Pairing the two in validation makes a bucket that can never recover unconstructible, and
-  fails at construction rather than at the first exhausted acquire.
-- Widening `> 0` to `>= 0` is additive: every existing caller passes a positive value and is
-  unaffected, and no limit without a `reset_schedule` changes behaviour.
-- Satisfies the project requirement that one bucket carry exactly one dynamic rate-limit
-  mechanism.
-
-**Negative:**
-- `Limit` gains a cross-field validation rule, so the two fields can no longer be reasoned
-  about independently, and the error message must explain the pairing rather than the field.
-- Bucket TTL derives from time-to-fill, which divides by the refill amount and is therefore
-  undefined at zero. ADR-136 confines the exposure: a bucket resolving its limits from entity
-  configuration carries no TTL at all, so an entity-level reset limit is unaffected, and only
-  resource- and system-level reset limits reach the formula. The expiry #222 owed those has
-  since landed (#532) — `schema._recovery_seconds` gives a reset-only limit its **reset
-  period** as the horizon rather than dividing by a rate this decision fixes at zero. Every
-  limit still needs a horizon, so the TTL gained a second shape rather than an exemption.
-- The honest "retry after" for a reset-only limit is the next reset instant, not a rate
-  computation, because such a limit has no rate to fall back on at all. That is what is now
-  reported (#530, #560): `schedule.retry_after_with_schedule` backs every
-  `retry_after_seconds`, and a reset edge it can reach is the answer outright rather than an
-  estimate divided by a rate of zero.
-- Declarative manifests have to discriminate on the reset, so the shorthand's `refill_amount`
-  default depends on a second field: `manifest.LimitDecl.from_dict` defaults it to `0` when a
-  `reset_schedule` is present and to `capacity` otherwise. That keeps the natural manifest —
-  allowance and reset, no rate — the valid one, at the cost of a defaulting rule that can no
-  longer be read off the field alone.
-
-## Alternatives Considered
-
-### Keep the positive-rate rule and silently ignore the stored rate when a reset is present
-Rejected because: it leaves a configured number that does nothing, which an operator reading
-the limit will reasonably expect to apply.
-
-### Let both mechanisms run and document the interaction
-Rejected because: the obvious configuration silently grants double the intended allowance, and
-nothing in the system would warn the operator.
-
-### Subtract the drip's contribution at each reset
-Rejected because: it makes the balance depend on consumption history rather than on the
-configured allowance, and it cannot be computed from the bucket item alone.
+- **A stored refill that is ignored when the limit has a reset.** The config would hold a number
+  that does nothing, and an operator who reads it would expect it to apply.
+- **Both at once, with a note in the documentation.** The obvious config would grant about twice the
+  intended allowance, and nothing would warn the operator.
+- **A reset that takes back what the drip gave since the last one.** The balance would depend on
+  what the caller had consumed, and the bucket item alone does not say how much the drip gave.

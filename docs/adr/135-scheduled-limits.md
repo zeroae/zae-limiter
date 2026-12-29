@@ -19,9 +19,9 @@ reset schedule, which says when its whole allowance comes back.
 
 The fast path reads no config for this, because the item has the schedule. The first request that
 reaches a shard after a window opens or closes takes the slow path, which brings the shard up to
-date. A limit that drips refills at the rate of each window it passed through. On the slow path, such
-a limit uses the schedule on its item, and a quota uses the one in the config. A changed schedule is
-written to the buckets in use, as any other change of a limit is
+date. A limit that drips refills at the rate of each window it passed through. On the slow path,
+such a limit uses the schedule on its item, and a quota uses the one in the config. A changed
+schedule is written to the buckets in use, as any other change of a limit is
 ([ADR-153](153-admission-contract-for-dripping-limits.md)).
 
 ## Considered Options
