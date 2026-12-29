@@ -206,8 +206,8 @@ nav:
           - ADR-136 Entity Configuration Determines Bucket TTL: adr/136-entity-config-bucket-ttl.md
           - ADR-137 A limit drips or resets, never both: adr/137-reset-replaces-drip.md
           - ADR-138 A reset schedule names the same calendar instants for every entity: adr/138-fixed-reset-windows-only.md
-          - ADR-139 Duration reset windows anchored to first use: adr/139-duration-reset-windows.md
-          - ADR-140 Shards of one entity share one duration window: adr/140-duration-window-shard-coherence.md
+          - ADR-139 A session quota's window starts at the entity's own first use: adr/139-duration-reset-windows.md
+          - ADR-140 The shards of a bucket share one session window: adr/140-duration-window-shard-coherence.md
           - ADR-141 Storing a reset_after limit is gated on reader versions: adr/141-reset-after-version-gate.md
           - ADR-142 A reset_after limit's config is hidden from pre-v0.15 readers: adr/142-hide-reset-after-config.md
           - ADR-145 A sharded quota conserves its allowance: adr/145-sharded-quota-conserves-allowance.md
