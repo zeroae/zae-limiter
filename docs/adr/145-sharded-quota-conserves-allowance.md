@@ -56,9 +56,10 @@ quota's capacity in force and `S` is the shard count. A share is `C // S`.
 - **R7.** This label has two meanings. A shard whose create lands after a doubling that it did not
   plan for is raised to the new count at once. In that period one new share can be granted twice,
   once. If the raise fails, this can repeat each period until a later raise reaches the shard. It is
-  also how an item with no grant count is read: as granted at the shard count it stores. When the
-  item holds more than one share at that count, a new grant is planned, and the size of the old one
-  recorded, from the smaller count that its balance implies.
+  also how an item with no grant count is read: as granted at the shard count it stores. An item
+  that holds more than one share at that count may have been granted at a smaller one. Whoever funds
+  another shard from it, or records the size of that old grant, uses the count that its balance
+  implies.
 
 ## Considered Options
 

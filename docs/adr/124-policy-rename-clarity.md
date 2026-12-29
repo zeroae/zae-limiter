@@ -18,7 +18,7 @@ The policies for a single namespace come in the same three kinds, named `-ns-acq
 
 [ADR-152](152-acquire-policies-grant-item-actions.md) later changed what acquire-only allows. It now
 allows writes under the partition key of a bucket, and none to config, entity, audit or version
-records, with one exception that ADR-152 names.
+records, apart from a gap that ADR-152 names.
 
 ## Considered Options
 

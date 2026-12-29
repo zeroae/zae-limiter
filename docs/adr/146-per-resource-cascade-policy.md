@@ -39,7 +39,7 @@ has the decisions in detail.
 
 ## Consequences
 
-- Changing a policy writes to every bucket of the resource or the entity, as disabling does.
+- Changing a policy costs a write for each bucket that it reaches, as disabling does.
 - An acquire that read config before the change can create a bucket that the fan-out misses. That
   bucket keeps the old policy until its next slow-path write.
 - A client process follows the last stamp that it saw for the entity and resource, or the entity's

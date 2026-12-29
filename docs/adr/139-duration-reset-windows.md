@@ -31,9 +31,10 @@ their own, and the end is worked out from the two. Changing the limit does not m
 [ADR-140](140-duration-window-shard-coherence.md) says how the shards of a bucket agree on one
 window, and [ADR-141](141-reset-after-version-gate.md) says when a session quota may be stored.
 
-The [plan of the work](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-session-quotas-plan.md)
-and the [study before it](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-rolling-session-windows-analysis.md)
-are in `docs/plans/`.
+See the
+[plan of the work](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-session-quotas-plan.md)
+and the
+[study before it](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-15-rolling-session-windows-analysis.md).
 
 ## Considered Options
 

@@ -11,9 +11,9 @@ reader works it out from `rf`, the time of the last refill, and a writer may sto
 condition that `rf` is still what it read. Of two writers that saw the same refill, one stores it
 and the other's write fails.
 
-Most requests are admitted by a single conditional write, with no read before it. A request that
-this write cannot express takes one of the first three paths below. A lease that later corrects its
-use or gives tokens back takes the fourth:
+Most requests are admitted by a single conditional write, with no read before it. The first three
+paths below are for a request that this write does not settle. A lease that later corrects its use
+or gives tokens back takes the fourth:
 
 - Path 1, create. The first request on a bucket writes the whole item, on the condition that there
   is none yet. A check of the entity's own record is in the same transaction

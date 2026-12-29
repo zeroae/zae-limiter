@@ -13,7 +13,7 @@ every resource, and each bucket gets the limits that apply to its own resource. 
 balance, or is cut to its new ceiling when that is lower. A higher limit adds no tokens at once.
 
 `RateLimiter.delete_limits()` does the same with the limits the entity falls back to, if it has any.
-The last two consequences below name the exceptions.
+Some gaps are left (#921, #984, #989), and the consequences below name them.
 
 Two later decisions build on this one. [ADR-153](153-admission-contract-for-dripping-limits.md) does
 the same for the limits of a resource and of the system. The first version wrote the new limits to a
@@ -37,5 +37,6 @@ changed ([ADR-155](155-fill-instant-writers.md)).
 - `Repository.delete_limits()` and `zae-limiter entity delete-limits` leave the deleted limits on
   the buckets (#984). So does `RateLimiter.delete_limits()` for all of an entity's resources, when
   the system has no default limits (#921).
-- The limits that a bucket falls back to are read through the config cache. So a call can write ones
-  that another process has just replaced (#989).
+- When `set_limits()` or `RateLimiter.delete_limits()` has to work out which limits apply to a
+  bucket, it reads them through the config cache. So it can write ones that another process has just
+  replaced (#989).
