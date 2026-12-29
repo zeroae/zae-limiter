@@ -212,3 +212,8 @@ nav:
           - ADR-142 A reset_after limit's config is hidden from pre-v0.15 readers: adr/142-hide-reset-after-config.md
           - ADR-145 A sharded quota conserves its allowance: adr/145-sharded-quota-conserves-allowance.md
           - ADR-147 Reject from the last bucket state seen, never admit from it: adr/147-client-side-rejection-cache.md
+          - ADR-153 A dripping limit admits within one stated bound over any window: adr/153-admission-contract-for-dripping-limits.md
+          - ADR-154 A dripping limit stores when it is full again, and two writes admit against it: adr/154-fill-instant-fast-path.md
+          - ADR-155 Every write of a fill instant is exact, in one of three forms: adr/155-fill-instant-writers.md
+          - ADR-156 A raise splits a dripping balance between the old shards and the new: adr/156-dripping-shard-raises.md
+          - ADR-157 A collapse takes a bucket back to one shard, under a generation that clients follow: adr/157-collapse-over-sharded-buckets.md
