@@ -52,7 +52,7 @@ would admit without limit, so every stamp expires.
    config cache sets or extends a deadline. The aggregator, and the raise of a shard count
    ([ADR-156](156-dripping-shard-raises.md)), copy a stamp with the deadline that it has.
 
-The [design note](../plans/2026-10-09-non-enforcing-limits-design.md) has the sections that code and
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-non-enforcing-limits-design.md) has the sections that code and
 tests cite. Its own decisions D1 to D12 are not the eight above.
 
 ## Considered Options

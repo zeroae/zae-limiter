@@ -21,7 +21,7 @@ still too large is made again without quota moves
 `ResourceDisabled` on one resource outranks `RateLimitExceeded` on another, because waiting does not
 help. The lease's own methods act on the resource named first, as they do on any lease, and
 `lease.resource(name)` reaches each of the others. The
-[design note](../plans/2026-10-09-multi-resource-acquire-design.md) has the decisions D1 to D8 that
+[design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-multi-resource-acquire-design.md) has the decisions D1 to D8 that
 code and tests cite.
 
 ## Considered Options

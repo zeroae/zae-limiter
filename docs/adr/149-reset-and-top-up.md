@@ -27,7 +27,7 @@ A reset of a session quota ends its window, and the next admitted request opens 
 of a session quota with no open window opens one, so that the purchase starts the session. Here an
 operator opens the window, not a request ([ADR-139](139-duration-reset-windows.md)).
 
-The [design note](../plans/2026-10-09-reset-and-top-up-design.md) has the decisions D1 to D7 and the
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-reset-and-top-up-design.md) has the decisions D1 to D7 and the
 sections that code and tests cite. By its D3, a plan upgrade is a new limit followed by a reset, not
 by a top-up, because a top-up would survive a downgrade until the next reset.
 

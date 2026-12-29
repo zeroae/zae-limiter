@@ -24,7 +24,7 @@ by the same rule. Such a child is rejected for its own shortfall only while its 
 to be disabled, because a disabled parent must answer with `ResourceDisabled`
 ([ADR-125](125-resource-disable.md)).
 
-The [design note](../plans/2026-10-06-rejection-cache-design.md) has the numbered decisions that the
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-06-rejection-cache-design.md) has the numbered decisions that the
 code cites. The rule for cascades is its phase 2.
 
 ## Considered Options
@@ -32,7 +32,7 @@ code cites. The rule for cascades is its phase 2.
 - **Admit through one write built from the cached state (phase 3).** We built this (#700), and
   withdrew it before a release, because we reproduced ten over-admissions. Each came from a change
   or an input that the write's condition did not cover. It also saved little. The
-  [withdrawal record](../plans/2026-10-07-adr147-phase3-withdrawn.md) lists them, and says what a
+  [withdrawal record](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-07-adr147-phase3-withdrawn.md) lists them, and says what a
   new proposal must show.
 - **Trust the state with no age limit.** One refund that the process did not see could then block a
   quota until its next reset.

@@ -33,7 +33,7 @@ item without one is generation 0, the oldest. Two rules make it safe to lower a 
 What the flip has added does not move again. So a collapse that stops part-way can be run again
 without losing that balance or adding it twice (#859, #874). A lease that was open on a closed shard
 settles on shard 0, apart from the cases in section 9.4 of the
-[collapse plan](../plans/2026-12-14-collapse-over-sharded-buckets-plan.md). The count cannot be
+[collapse plan](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-12-14-collapse-over-sharded-buckets-plan.md). The count cannot be
 raised until the closed shards are deleted.
 
 A write planned on one bucket must not land on another bucket that took over its key. So most writes

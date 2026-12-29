@@ -16,7 +16,7 @@ covers its slot. It gets a fresh share only when no such sibling exists. The agg
 quota shards that it creates by the same rule, and leaves a shard to the client when it cannot size
 the funding safely.
 
-The [design note](../plans/2026-09-28-quota-shard-grant-design.md) has the model, the races and the
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-09-28-quota-shard-grant-design.md) has the model, the races and the
 numbers. Code and tests cite the rules below by label. `C` is the quota's capacity in force and `S`
 is the shard count. A share is `C // S`.
 

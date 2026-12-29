@@ -27,7 +27,7 @@ later), and it raises the minimum client version of the stack
 ([ADR-141](141-reset-after-version-gate.md)). An older provisioner would erase the policy on its
 next apply, and an older client would ignore it.
 
-The [design note](../plans/2026-10-05-cascade-policy-design.md) has the decisions in detail.
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-05-cascade-policy-design.md) has the decisions in detail.
 
 ## Considered Options
 

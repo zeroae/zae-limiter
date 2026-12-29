@@ -29,7 +29,7 @@ lease that was open during the move. A move is refused unless the stack's Lambda
 later, and it raises the minimum client version ([ADR-141](141-reset-after-version-gate.md)),
 because an older version stamps the parent with no generation.
 
-The [design note](../plans/2026-10-09-move-entity-design.md) has the race and the decisions D1 to D7
+The [design note](https://github.com/zeroae/zae-limiter/blob/main/docs/plans/2026-10-09-move-entity-design.md) has the race and the decisions D1 to D7
 that code and tests cite.
 
 ## Considered Options
