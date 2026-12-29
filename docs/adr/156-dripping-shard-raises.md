@@ -23,8 +23,9 @@ the raise correct and not the marker.
 
 A shard can also go missing on its own, because each shard has its own TTL
 ([ADR-136](136-entity-config-bucket-ttl.md)). A missing shard that a request creates holds its
-dripping limits empty, and earns its share by refill. The one exception is shard 0 of a bucket for
-which the client knows a count of one and a look-up finds no other shard. It starts full.
+dripping limits empty, and earns its share by refill. It is stored even when the request is then
+refused, because it has to exist to refill. The one exception is shard 0 of a bucket for which the
+client knows a count of one and a look-up finds no other shard. It starts full.
 
 The reserved `wcu` limit is not split. It is the write budget of one partition, so every new shard
 starts with a full one. Quotas are not split either. A new shard carries none, and its first slow
