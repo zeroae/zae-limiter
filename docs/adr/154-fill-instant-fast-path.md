@@ -15,8 +15,8 @@ to move `z` to `max(z, t) + c/r`. One DynamoDB write cannot record that maximum
 which side of `t` the fill instant lies, so there are two writes:
 
 - **The not-full write** adds `c/r` to `z`, on the condition `t ≤ z ≤ t + (C − c)/r`.
-- **The full write** sets `z` to `t + c/r`, on the condition `z < t`. It does not test the amount, so
-  the client does not send it for a request larger than the shard's share.
+- **The full write** sets `z` to `t + c/r`, on the condition `z < t`. It does not test the amount,
+  so the client does not send it for a request larger than the shard's share.
 
 The client predicts the side of each hard limit from the last image it saw of the shard, and from
 how often earlier requests found it full. When a write fails, it chooses again from the image that
@@ -44,8 +44,9 @@ rounded down, so a bucket with many shards does not end up with a refill rate of
   the capacity.
 - **Read the bucket before every write.** Every request would take two round trips. The two writes
   take a second one only after a wrong prediction.
-- **Store the fill instant as an offset from the moment it was computed.** That needs an image before
-  any write, and one more value to pin. It is the remedy if the largest limits allowed (#570) grow.
+- **Store the fill instant as an offset from the moment it was computed.** That needs an image
+  before any write, and one more value to pin. It is the remedy if the largest limits allowed (#570)
+  grow.
 - **A store that can take a maximum on the server, such as Redis.** It would replace DynamoDB and
   not repair the use of it (#149).
 
@@ -61,6 +62,7 @@ rounded down, so a bucket with many shards does not end up with a refill rate of
   integer that DynamoDB stores exactly is just under 1e38. To keep that headroom, an amount above
   `MAX_TOKENS` raises `ValidationError`. A number that would still not fit is refused, also under
   `on_unavailable=ALLOW` (#824).
-- An item from before v0.18.0 keeps its balance until its next slow pass converts it. An older client
-  or Lambda on the same table would store a balance beside the fill instant and admit against it as
-  well, and v0.18.0 does not refuse one ([ADR-153](153-admission-contract-for-dripping-limits.md)).
+- An item from before v0.18.0 keeps its balance until its next slow pass converts it. An older
+  client or Lambda on the same table would store a balance beside the fill instant and admit against
+  it as well, and v0.18.0 does not refuse one
+  ([ADR-153](153-admission-contract-for-dripping-limits.md)).

@@ -11,9 +11,9 @@ So each bucket has a generation, which is a time in milliseconds. Shard 0 gets a
 bucket is created and when it is collapsed, and a shard created beside it carries the same one. An
 item without one is generation 0, the oldest. Two rules make it safe to lower a count:
 
-- **Clients follow shard 0.** Shard 0 holds the count and the generation of the bucket. A client that
-  sees a newer generation on it takes its count, even a lower one. A client that knows shard 0's
-  generation admits nothing on a shard of another generation. With shard 0 gone, a request that
+- **Clients follow shard 0.** Shard 0 holds the count and the generation of the bucket. A client
+  that sees a newer generation on it takes its count, even a lower one. A client that knows shard
+  0's generation admits nothing on a shard of another generation. With shard 0 gone, a request that
   creates it again can take both from the highest shard left.
 - **The guard.** When the client or the aggregator creates another shard that is missing, the same
   transaction checks shard 0. Shard 0 must have the generation the writer knows and a count above
@@ -25,9 +25,9 @@ item without one is generation 0, the oldest. Two rules make it safe to lower a 
    ([ADR-156](156-dripping-shard-raises.md)) that never lapses. A closed shard admits nothing, so
    what it holds can be read once. A limit change still passes the fence. On shard 0 the refunds and
    debits of open leases pass it too.
-2. **Flip.** One write gives shard 0 a count of one and a new generation, adds to its dripping limits
-   what the closed shards held or owed, and reopens it. Quotas are reset, as an operator reset does
-   ([ADR-149](149-reset-and-top-up.md)).
+2. **Flip.** One write gives shard 0 a count of one and a new generation, adds to its dripping
+   limits what the closed shards held or owed, and reopens it. Quotas are reset, as an operator
+   reset does ([ADR-149](149-reset-and-top-up.md)).
 3. **Drain.** The closed shards are deleted.
 
 What the flip has added does not move again. So a collapse that stops part-way can be run again
@@ -40,9 +40,9 @@ A write planned on one bucket must not land on another bucket that took over its
 of an acquire and its lease also check the generation they were planned in (#858), and so does a
 shard count written to a shard other than shard 0 (#876). A refund that finds another generation is
 dropped. The exception is a dripping limit's refund on shard 0 after a collapse of its own bucket. A
-positive adjustment is a debt that must be kept ([ADR-155](155-fill-instant-writers.md)), so it lands
-on whichever bucket holds the key. A quota plan does not raise shard 0's count (#877), and it reads
-all shards consistently before it grants new allowance (#878).
+positive adjustment is a debt that must be kept ([ADR-155](155-fill-instant-writers.md)), so it
+lands on whichever bucket holds the key. A quota plan does not raise shard 0's count (#877), and it
+reads all shards consistently before it grants new allowance (#878).
 
 A collapse needs Lambdas of v0.19.0 or later, and raises the minimum client version
 ([ADR-141](141-reset-after-version-gate.md)).
@@ -55,8 +55,8 @@ A collapse needs Lambdas of v0.19.0 or later, and raises the minimum client vers
 - **Add up the quota balances too.** What each quota shard was granted
   ([ADR-145](145-sharded-quota-conserves-allowance.md)) is hard to add up exactly, and operators
   already accept a reset.
-- **Delete each shard, then add its balance to shard 0.** A run that was killed in between (#859), or
-  that lost the reply of a delete (#874), lost the balance.
+- **Delete each shard, then add its balance to shard 0.** A run that was killed in between (#859),
+  or that lost the reply of a delete (#874), lost the balance.
 - **Flip first, then move each balance as its shard is deleted.** Shard 0 refills at the whole rate
   and takes refunds and resets in between, so a balance that arrived later could be spent twice. Up
   to 1499 were admitted against 1000.
@@ -68,8 +68,8 @@ A collapse needs Lambdas of v0.19.0 or later, and raises the minimum client vers
 ## Consequences
 
 - Between the close and the flip, requests get a 429, first on some shards and then on all. A
-  collapse that stops there leaves the bucket like that, and refuses its resets and top-ups, until it
-  is run again.
+  collapse that stops there leaves the bucket like that, and refuses its resets and top-ups, until
+  it is run again.
 - A quota can admit up to one extra allowance in the period of the collapse.
 - A client from before v0.19.0 that keeps running does not use the guard and can create a deleted
   shard again. The next collapse deletes such a stray shard, drops its balance and charges what it
