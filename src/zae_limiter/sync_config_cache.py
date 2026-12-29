@@ -10,12 +10,12 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from .config_cache import CacheStats as CacheStats
 from .limiter import OnUnavailable as OnUnavailable
+from .models import ConfigSource as ConfigSource
 
-ConfigSource = Literal["entity", "entity_default", "resource", "system"]
 if TYPE_CHECKING:
     from .models import Limit, OnUnavailableAction
 _NO_CONFIG: object = object()
