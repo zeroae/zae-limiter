@@ -1,88 +1,50 @@
-# ADR-146: Per-resource cascade policy, resolved like `disabled`
+# ADR-146: A policy in config decides cascade per entity and resource
 
-**Status:** Accepted (amended by [ADR-150](150-move-entity-to-new-parent.md): an owner stamp older than the stored generation is not written)
-**Date:** 2026-10-05
-**Issue:** [#676](https://github.com/zeroae/zae-limiter/issues/676)
-**Supersedes:** [ADR-112](112-cascade-per-entity.md) in part (where the cascade decision comes from)
-**Related:** [ADR-112](112-cascade-per-entity.md), [ADR-125](125-resource-disable.md), [ADR-141](141-reset-after-version-gate.md), [#674](https://github.com/zeroae/zae-limiter/issues/674), [#675](https://github.com/zeroae/zae-limiter/issues/675), [#677](https://github.com/zeroae/zae-limiter/issues/677), [#684](https://github.com/zeroae/zae-limiter/issues/684), [#686](https://github.com/zeroae/zae-limiter/issues/686)
+Status: Accepted
 
-## Context
+An entity's `cascade` flag is set when the entity is created and covers every resource that it uses
+([ADR-112](112-cascade-per-entity.md)). One entity can need both answers (#674). A model's resource
+should cascade, because the organisation's limit on that model protects the provider's quota. A cost
+budget per user should not, because the parent has no such budget to check, and charging it costs a
+write on every call.
 
-`cascade` is set once per entity at `create_entity()`, stored on the entity's META record,
-copied onto every bucket item the entity owns, and cached per entity in
-`Repository._entity_cache` as `(cascade, parent_id, shard_counts)`. It applies to **every**
-resource the entity acquires and cannot be changed.
+So the config of a resource, and of an entity, can hold a cascade policy: on, off, or absent, which
+means inherit. It is resolved in the order that `disabled` uses
+([ADR-125](125-resource-disable.md)): the entity's config for the resource, the entity's `_default_`
+config, then the resource's config. The first level that sets a policy decides, whichever level
+supplies the limits. When none sets one, the entity's own flag decides, so nothing changes for a
+stack that has no policy. An entity with no parent never cascades. System config cannot hold a
+policy.
 
-The LLM gateway use case (#674) needs it to differ by resource for the same entity:
+The fast path reads no config, so each bucket carries the policy that applies to its entity and
+resource. A bucket in constant use may never leave the fast path, so changing a policy also writes
+to every bucket that it can reach. This fan-out resolves the policy for each bucket's own entity and
+resource, so a change on a resource does not overwrite an entity's own policy. A bucket is also
+stamped when it is created, and again by most slow-path writes.
 
-| Resource | Cascade | Why |
-|----------|---------|-----|
-| One per model (`gpt-4`, `claude-sonnet`, …) | **on** | The org's per-model limit protects the provider's quota |
-| `llm` (the shared cost budget) | **off** | The budget is per user; cascading it costs a write per call for nothing |
+Storing a policy is refused unless the stack's Lambdas are known to understand it (v0.16.0 or
+later), and it raises the minimum client version of the stack
+([ADR-141](141-reset-after-version-gate.md)). An older provisioner would erase the policy on its
+next apply, and an older client would ignore it.
 
-The same shape is already solved for `disabled` (ADR-125): a tri-state value on config
-items, resolved by an independent walk, denormalised onto bucket items so the fast path
-decides with no config read, and stamped eagerly by a fan-out when it changes.
+The [design note](../plans/2026-10-05-cascade-policy-design.md) has the decisions in detail.
 
-Three facts about the current code shape the decision:
+## Considered Options
 
-- `resolve_disabled()` already reads, in full, the three config items the walk needs
-  (entity(resource), entity(`_default_`), resource), on every slow path. A second value
-  on those items costs no extra read.
-- Every bucket item already carries `cascade` and `parent_id`, and since #684 the slow
-  path's rf-locked write re-stamps both from the owner's META on every pass.
-- The aggregator never reads `cascade`; its Path 2 clone copies the item verbatim.
-
-## Decision
-
-`cascade` must be decided per (entity, resource): a tri-state policy on resource and entity
-config items (absent inherits; not on system config) resolved by the ADR-125 walk, falling
-back to the entity's META `cascade` when no level sets one, and never cascading for an entity
-without a parent. The effective policy must be stamped on every bucket item by every
-slow-path write and by an eager fan-out on each change (resolving each bucket's own entity
-and resource from strongly consistent reads), and the fast path must decide from that stamp
-with no config read. Writing a policy must pass the ADR-141 version gate at 0.16.0 and raise
-`client_min_version` to at least 0.16.0, capped at a development writer's own build and never
-lowering it. The repository methods it adds are required members of `RepositoryProtocol`, not
-a capability-gated option (ADR-109).
-
-**Partially supersedes ADR-112.** Whether the parent is included is decided per
-(entity, resource) by the resolved policy; ADR-112's META `cascade` remains the default when
-no level sets one. ADR-112's other decisions stand: no per-call parameter, the child decides,
-and `cascade` is aliased as a reserved word.
-
-The decisions in detail — cache, self-healing stamps, fan-out, gate, surfaces, the
-`limits plan` warning, #677 — and the cost table are in
-`docs/plans/2026-10-05-cascade-policy-design.md`. They were agreed with the owner on
-2026-10-04 during the v0.16.0 planning for #674.
+- **A flag on the entity that can be changed.** One value per entity cannot say that models cascade
+  and the budget does not.
+- **A policy on the resource only.** It could not exempt one entity, and reading the entity levels
+  costs nothing more, since the slow path already reads those items for `disabled`.
 
 ## Consequences
 
-**Positive**
-- Cascade can differ per resource for one entity, with no new mechanism: the same
-  config shape, walk, stamp and fan-out as `disabled`.
-- Fully backward compatible when no policy is set.
-- No cost on the fast or slow path.
-
-**Negative**
-- A policy change is O(buckets), not O(1), like disabling.
-- The ADR-125 race remains: an acquire that read config before a policy write can create
-  a bucket the fan-out misses. It is corrected on that bucket's next slow pass, but a
-  bucket that only takes the fast path keeps the old policy until then.
-- A v0.14 client ignores `client_min_version` and would decide cascade from META. A
-  pre-0.16 admin's full-replace config write drops the policy (same accepted risk as
-  ADR-142's hidden config).
-- A cache entry per (entity, resource) is larger than one per entity.
-
-## Alternatives considered
-
-- **Make the entity flag mutable (`set_cascade(entity_id, bool)`)**: one value per entity
-  cannot express "models cascade, budget does not", which is the whole use case.
-- **Cascade as a property of the resource only**: cannot exempt or include one entity;
-  the walk costs nothing extra, so there is no reason to give up per-entity control.
-- **Two `acquire()` calls (one cascading, one not)**: two leases, two round trips and
-  two reconciles per request; rejected by the owner during #674 planning.
-- **Read the policy on the fast path**: adds a config read to every call; the item
-  stamp already exists for this purpose.
-- **Lazy, self-healing only (no fan-out)**: a bucket that only takes the fast path
-  would never pick up the change.
+- Changing a policy writes to every bucket of the resource or the entity, as disabling does.
+- An acquire that read config before the change can create a bucket that the fan-out misses. That
+  bucket keeps the old policy until its next slow-path write.
+- A client process follows the last stamp that it saw for the entity and resource, or the entity's
+  flag when it has seen none. When that is wrong, the bucket's own stamp corrects it. The correction
+  costs one write to refund the parent, or one more round trip to charge it.
+- The repository methods behind the policy are required of every storage backend. They are not an
+  optional capability ([ADR-109](109-backend-capability-matrix.md)).
+- A v0.14 client ignores the minimum version. It decides by the entity's flag, and when it replaces
+  a config item, the policy on that item is lost.
