@@ -68,9 +68,9 @@ Four rules follow from the bound:
 
 ## Consequences
 
-- Another process can act on the old limits until its config cache expires. If it creates a bucket
-  from them and both discovery passes of the change miss that bucket, the bucket keeps the old
-  limits and schedule until the level changes again or its TTL runs out.
+- One residual is accepted. Another process can act on the old limits until its config cache expires.
+  If it creates a bucket from them and both discovery passes of the change miss that bucket, the
+  bucket keeps the old limits and schedule until the level changes again or its TTL runs out.
 - The bound needs v0.18.0 or later in every client and Lambda that shares the table. That release
   did not raise the minimum client version ([ADR-141](141-reset-after-version-gate.md)), because
   there was no deployment to protect. So an older client can join, and break the bound.
