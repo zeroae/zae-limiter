@@ -95,7 +95,7 @@ observable check that catches a violation of any of the others.
 | # | Invariant | If broken |
 |---|---|---|
 | I1 | Within a period, quota tokens only **move** between shards; they are created only by a reset / roll (one slot's `C // S`) or by a grant for an uncovered slot | over-admission (#587, #642) |
-| I2 | Current-period grants cover **disjoint** slot classes, so `Σ 1/gc_i ≤ 1` | a slot paid twice |
+| I2 | The grants made this period by a reset, a roll or as a fresh share cover **disjoint** slot classes, so over those `Σ 1/gc_i ≤ 1`. A grant made by a move lies inside its donor's, so over all current grants the sum can pass 1 | a slot paid twice |
 | I3 | Only a reset, roll, create or seed writes `gc`, and only as the count that grant was sized at; the fast path never writes it | coverage wrong in either direction |
 | I4 | Every write that sets `gc` on an existing item is pinned on `shard_count <= gc` | R5 reopens |
 | I5 | A move is atomic: donor debit and recipient credit in one write | tokens lost or duplicated |
@@ -218,9 +218,10 @@ Costs this design adds that did not exist before:
 
 - `refill_bucket` trims a quota shard to `cp // gc`.
 - A mid-period **capacity decrease** still takes effect: the param sync sets
-  `vu = 0`, the next pass trims each shard to `C_new // gc_i`, and because
-  coverage classes are disjoint `Σ 1/gc_i ≤ 1`, so the total stays ≤ `C_new`. An
-  increase applies at the next reset, as today.
+  `vu = 0`, and the next pass trims each shard to `C_new // gc_i`. The total stays
+  ≤ `C_new` only when no shard was funded by a move this period: a donor keeps its
+  `gc`, so a bucket split since its reset can keep more than `C_new` until the next
+  one (#994). An increase applies at the next reset, as today.
 - `Limit.per_shard` reports a quota's per-shard capacity as `C // gc` at all four
   `LimitStatus` sites (`gc` is on the item image already; no extra read), so a 429
   never shows `available > capacity`. Rate limits, `retry_after_seconds`,
